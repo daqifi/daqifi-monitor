@@ -7,9 +7,9 @@ The board records to its own SD card, so a break of the network costs nothing. A
 ## Scope
 
 Start with one board, one computer beside it and one owner. Record analog inputs and the digital port to the card over WiFi. Bring the files here, show them as charts and save them as tables.
-Tailscale carries the page to the phone of the owner. The monitor has no account and no server for data.
+Tailscale carries the page to the phone of the owner. Whoever does not want Tailscale can put the web version on a server of their own. It has one owner with a password, and it only shows.
 
-Do not add live values, outputs, several boards, alarms or firmware updates yet.
+Do not add live values, outputs, several boards, alarms on measured values or firmware updates yet.
 
 ## How we will check the result
 
@@ -20,7 +20,6 @@ Do not add live values, outputs, several boards, alarms or firmware updates yet.
 
 ## Later
 
-A web version with a login, so that no Tailscale is needed.
 A board that connects to a server by itself, so that no computer is needed beside it. That needs new firmware.
 
 Track scope and release decisions in [GitHub Issues](https://github.com/daqifi/daqifi-monitor/issues). The [evidence](evidence.md) separates what was measured from what is assumed.

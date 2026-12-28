@@ -59,6 +59,16 @@ async function act(answerId, action) {
 async function refresh() {
   try {
     const answer = await fetch('api/state');
+    if (answer.status === 401) {
+      state = null;
+      opened.clear();
+      document.querySelector('main').hidden = true;
+      $('login').hidden = false;
+      $('link').textContent = '';
+      $('link').className = '';
+      $('lost').hidden = true;
+      return;
+    }
     if (!answer.ok) throw new Error();
     state = await answer.json();
     $('lost').hidden = true;
@@ -70,6 +80,12 @@ async function refresh() {
 
 function render() {
   if (!state) return;
+  document.querySelector('main').hidden = false;
+  $('login').hidden = true;
+  if (state.web) {
+    renderWeb();
+    return;
+  }
   const m = state.monitor;
   const lost = !$('lost').hidden;
   const link = $('link');
@@ -89,6 +105,34 @@ function render() {
   for (const button of document.querySelectorAll('.actions button, #start, #find, #address-form button, #card-section button')) {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
+}
+
+// On a server: the same page, but it only shows. The monitor beside the board sends the state once a minute.
+function renderWeb() {
+  const { reportedAt, isSilent } = state.web;
+  const m = state.monitor;
+  const lost = !$('lost').hidden;
+  const old = isSilent && !!m;
+  const link = $('link');
+  link.textContent = lost ? 'No connection' : !m ? 'No monitor' : isSilent ? 'Monitor silent' : !m.host ? 'No board' : m.online ? 'Board online' : 'Board offline';
+  link.className = 'chip' + (lost || old || m?.problem ? ' problem' : m?.online ? ' good' : '');
+  $('no-report').hidden = !!m;
+  $('board-section').hidden = !m?.host;
+  if (m) {
+    renderBoard(m);
+    renderEvents(m.events);
+  }
+  if (old) {
+    $('headline').textContent = 'The monitor is silent';
+    $('activity').hidden = true;
+    $('facts').replaceChildren();
+    say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${m.plan && m.current ? ' At that time the board was recording, and it goes on without the computer.' : ''}`);
+  }
+  $('collect').hidden = $('stop').hidden = true;
+  $('start-form').hidden = $('card-section').hidden = $('address-section').hidden = true;
+  $('web-end').hidden = false;
+  $('reported').textContent = reportedAt ? `Last report ${when(reportedAt)}` : '';
+  renderRecordings();
 }
 
 function renderBoard(m) {
@@ -346,10 +390,19 @@ $('find').addEventListener('click', () => act('address-answer', async () => {
   if (!boards.length) throw new Error('No board answered. Check that it is on and in this network, or type its address.');
 }));
 
+$('login').addEventListener('submit', e => {
+  e.preventDefault();
+  act('login-answer', async () => {
+    await ask('api/login', { password: $('password').value });
+    $('password').value = '';
+  });
+});
+$('logout').addEventListener('click', () => act('answer', () => ask('api/logout')));
+
 // Often while something happens, and not at all while nobody looks.
 async function keepFresh() {
   if (!document.hidden) await refresh();
-  setTimeout(keepFresh, state?.monitor.activity || busy ? 1000 : 5000);
+  setTimeout(keepFresh, state?.monitor?.activity || busy ? 1000 : 5000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 keepFresh();

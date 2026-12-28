@@ -5,6 +5,7 @@ persona Owner
 context Board
 context Recording
 context Library
+context Web
 
 storyline "Record and collect" {
   slice "Connect Board" {
@@ -190,5 +191,101 @@ storyline "Copy a file of another program" after "Record and collect" {
   slice "Recordings after a copy" {
     view Recordings again from "Card File Copied"
     ui Recording List @Owner
+  }
+}
+
+storyline "See it on the web" after "Record and collect" {
+  slice "Set Up Web Version" {
+    ui Setup Questions @Owner
+    command Set Up Web Version note "slices/set-up-web-version.md" {
+      password
+      "alert address"?
+    }
+    event Web Version Set Up @Web {
+      "key of the monitor" assigned
+      "alert address"?
+    }
+  }
+
+  slice "Keep Web Settings" {
+    view Web Settings from "Web Version Set Up" note "slices/set-up-web-version.md" {
+      "key of the monitor"
+      "alert address"?
+    }
+    ui Setup Answer @Owner
+  }
+
+  slice "Send Report" {
+    processor Report Clock from "Board Overview", "Current Recording"
+    command Send Report note "slices/send-report.md" {
+      "is recording"
+      "last contact"
+      "names of the files"
+    }
+    event Report Received @Web {
+      "is recording"
+      "last contact"
+      "names of the files"
+      time assigned
+    }
+  }
+
+  slice "Find Missing Recordings" {
+    view Missing Recordings from "Report Received" note "slices/send-recording.md" {
+      "names of the files"
+    }
+  }
+
+  slice "Send Recording" {
+    processor Recording Sender from "Missing Recordings"
+    command Send Recording note "slices/send-recording.md" {
+      file
+    }
+    event Recording Received @Web {
+      file
+    }
+  }
+
+  slice "Log In" {
+    ui Login Form @Owner
+    command Log In note "slices/log-in.md" {
+      password
+    }
+    event Owner Logged In @Web {
+      time assigned
+    }
+  }
+
+  slice "Show Web Overview" {
+    view Web Overview from "Report Received", "Recording Received", "Owner Logged In" note "slices/show-web-overview.md" {
+      "is recording"
+      "last contact"
+      file
+      time
+    }
+    ui Web Page @Owner
+  }
+
+  slice "Watch from the Web" {
+    view Trouble from "Report Received" note "slices/send-alert.md" {
+      "is recording"
+      "last contact"
+      time
+    }
+  }
+
+  slice "Send Alert" {
+    processor Watchman from "Trouble"
+    command Send Alert note "slices/send-alert.md" {
+      reason
+    }
+    event Alert Sent @Web {
+      reason
+      time assigned
+    }
+  }
+
+  slice "Trouble after an alert" {
+    view Trouble again from "Alert Sent"
   }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Hashing;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Daqifi.Core.Device.SdCard;
@@ -154,6 +155,52 @@ public sealed partial class RecordingLibrary
             File.Move(part, PathOf(name), overwrite: true);
             await File.WriteAllTextAsync(InfoPathOf(name), JsonSerializer.Serialize(info, _json), ct);
             return info;
+        }
+        finally
+        {
+            File.Delete(part);
+        }
+    }
+
+    /// <summary>Takes a recording that another monitor has. The library has it only if it arrived in full.</summary>
+    public async Task ReceiveAsync(RecordingInfo info, Stream source, CancellationToken ct)
+    {
+        if (!IsSafeName(info.Name) || info.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || info.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Not the name of a recording.");
+        }
+
+        // Each transfer has its own part, because a broken one can still be open on the server.
+        var part = string.Create(CultureInfo.InvariantCulture, $"{PathOf(info.Name)}.{Guid.NewGuid():N}.part");
+        try
+        {
+            var crc = new Crc32();
+            long size = 0;
+            await using (var target = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+            {
+                var buffer = new byte[1 << 16];
+                int count;
+                while ((count = await source.ReadAsync(buffer, ct)) > 0)
+                {
+                    size += count;
+                    if (size > info.Size)
+                    {
+                        break;
+                    }
+
+                    crc.Append(buffer.AsSpan(0, count));
+                    await target.WriteAsync(buffer.AsMemory(0, count), ct);
+                }
+            }
+
+            if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
+            {
+                throw new InvalidDataException($"{info.Name} did not arrive as it was sent.");
+            }
+
+            File.Delete(PreviewPathOf(info.Name));
+            File.Move(part, PathOf(info.Name), overwrite: true);
+            await File.WriteAllTextAsync(InfoPathOf(info.Name), JsonSerializer.Serialize(info, _json), CancellationToken.None);
         }
         finally
         {

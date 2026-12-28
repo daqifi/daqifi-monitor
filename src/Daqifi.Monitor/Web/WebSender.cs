@@ -1,0 +1,116 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Threading.Channels;
+using Daqifi.Monitor.Recordings;
+
+namespace Daqifi.Monitor.Web;
+
+/// <summary>
+/// Sends the state and the recordings to the web version. It has its own loops, so that a slow or lost
+/// server never holds up the board, and a long file never holds up the reports.
+/// </summary>
+public sealed class WebSender(
+    WebLink link, MonitorEngine engine, RecordingLibrary library, HttpClient http, TimeSpan every, ILogger<WebSender> log) : BackgroundService
+{
+    /// <summary>The info of a recording, as base64 of its JSON.</summary>
+    public const string InfoHeader = "X-DAQiFi-Recording";
+
+    // The newest list of what is missing replaces an older one.
+    private readonly Channel<(long AskedAt, IReadOnlyList<string> Names)> _missing =
+        Channel.CreateBounded<(long, IReadOnlyList<string>)>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+
+    private bool _wasRefused;
+
+    public async Task<IReadOnlyList<string>> ReportAsync(CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        var view = engine.View();
+        var report = new WebReport(
+            view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
+            library.List().Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32)).ToList());
+        using var request = NewRequest(HttpMethod.Post, "link/report");
+        request.Content = JsonContent.Create(report);
+        using var answer = await http.SendAsync(request, limit.Token);
+        answer.EnsureSuccessStatusCode();
+        return (await answer.Content.ReadFromJsonAsync<WebWishes>(limit.Token))?.Missing ?? [];
+    }
+
+    public async Task SendAsync(string name, CancellationToken ct)
+    {
+        if (library.Find(name) is not { } info)
+        {
+            return;
+        }
+
+        await using var file = File.OpenRead(library.PathOf(info.Name));
+        using var request = NewRequest(HttpMethod.Put, $"link/recordings/{Uri.EscapeDataString(info.Name)}");
+        request.Headers.Add(InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(info, JsonSerializerOptions.Web)));
+        request.Content = new StreamContent(file);
+        using var answer = await http.SendAsync(request, ct);
+        answer.EnsureSuccessStatusCode();
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(ReportLoopAsync(stoppingToken), SendLoopAsync(stoppingToken));
+
+    private async Task ReportLoopAsync(CancellationToken ct)
+    {
+        await Task.Yield();
+        using var timer = new PeriodicTimer(every);
+        do
+        {
+            await TryAsync(async () =>
+            {
+                var askedAt = Stopwatch.GetTimestamp();
+                _missing.Writer.TryWrite((askedAt, await ReportAsync(ct)));
+            }, ct);
+        }
+        while (await timer.WaitForNextTickAsync(ct));
+    }
+
+    private async Task SendLoopAsync(CancellationToken ct)
+    {
+        var sentAt = new Dictionary<string, long>();
+        await foreach (var (askedAt, names) in _missing.Reader.ReadAllAsync(ct))
+        {
+            // A list from before the end of a transfer still names that file.
+            foreach (var name in names.Where(n => !sentAt.TryGetValue(n, out var at) || at < askedAt))
+            {
+                // One file that the server refuses must not keep the others from it.
+                await TryAsync(async () =>
+                {
+                    await SendAsync(name, ct);
+                    sentAt[name] = Stopwatch.GetTimestamp();
+                }, ct);
+            }
+        }
+    }
+
+    private async Task TryAsync(Func<Task> action, CancellationToken ct)
+    {
+        try
+        {
+            await action();
+            _wasRefused = false;
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or JsonException or TimeoutException
+                                      or OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            // Once, and not each minute of a night without internet.
+            if (!_wasRefused)
+            {
+                log.LogWarning("The web version could not be reached: {Reason}", e.Message);
+            }
+
+            _wasRefused = true;
+        }
+    }
+
+    private HttpRequestMessage NewRequest(HttpMethod method, string path) =>
+        new(method, $"{link.Address.TrimEnd('/')}/{path}")
+        {
+            Headers = { Authorization = new AuthenticationHeaderValue("Bearer", link.Key) },
+        };
+}

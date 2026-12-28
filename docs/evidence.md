@@ -8,6 +8,12 @@
 - The page was opened in Chromium, at the size of a phone and of a computer.
 - Three files that two real boards recorded were read, charted and exported. The simulated board served them. They are not in this repository, because they contain a serial number.
 
+## The web version, on one computer only
+
+- On 2026-12-28, a monitor with the simulated board sent its state and a recording to a web version on the same computer. The file arrived without a difference.
+- Tests cover the login, a wrong key, damaged files, a server that was off, and the alerts.
+- It has not run on a public server, behind a proxy or with a real webhook.
+
 ## From the firmware source, version 3.10.0
 
 - During a recording to the card, the board answers only questions about its state. It refuses the list of files, the free space and a download.

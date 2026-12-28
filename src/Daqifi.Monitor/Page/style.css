@@ -26,7 +26,8 @@ main { display: grid; gap: 14px; }
 .chip.good { color: var(--good); background: var(--good-surface); border-color: transparent; }
 .chip.problem { color: var(--problem); background: var(--problem-surface); border-color: transparent; }
 .notice { border-radius: 8px; padding: 9px 12px; margin: 12px 0 0; }
-.notice.problem { color: var(--problem); background: var(--problem-surface); }
+.notice { background: var(--card); border: 1px solid var(--line); }
+.notice.problem { border-color: transparent; color: var(--problem); background: var(--problem-surface); }
 dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 16px 0 0; }
 .actions:has(> :not([hidden])) { margin-top: 16px; }
 li .actions:has(> :not([hidden])) { margin-top: 0; }

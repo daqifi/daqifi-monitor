@@ -1,4 +1,5 @@
 using Daqifi.Monitor;
+using Daqifi.Monitor.Web;
 
 var options = MonitorOptions.Parse(args, out var fault);
 if (options is null)
@@ -13,6 +14,26 @@ if (options.ShowHelp)
     return 0;
 }
 
-await using var app = await MonitorApp.CreateAsync(options);
-await app.RunAsync();
-return 0;
+try
+{
+    if (options.WebSetup)
+    {
+        WebApp.SetUp(options, Console.In, Console.Out);
+        return 0;
+    }
+
+    if (options.LinkTo is not null)
+    {
+        WebApp.Link(options, Console.In, Console.Out);
+        return 0;
+    }
+
+    await using var app = options.Web ? WebApp.Create(options) : await MonitorApp.CreateAsync(options);
+    await app.RunAsync();
+    return 0;
+}
+catch (MonitorException e)
+{
+    Console.Error.WriteLine(e.Message);
+    return 1;
+}
