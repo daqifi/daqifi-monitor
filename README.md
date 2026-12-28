@@ -1,0 +1,47 @@
+# DAQiFi Monitor
+
+Records on a DAQiFi Nyquist board, and brings the recordings to you wherever you are.
+
+The board writes to its own SD card, so a recording goes on when the network fails. A small program on a computer in the same network collects the files. You open its page on your phone or on another computer.
+
+This is the first version. It is tested on a simulated board, not yet on a real one.
+
+## Start it
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), or its ASP.NET Core runtime for the packaged version, and a board with firmware 3.10.0 or newer, an SD card (FAT32) and a WiFi connection.
+
+```sh
+dotnet run --project src/Daqifi.Monitor -- --demo   # a look at it, with a simulated board
+dotnet run --project src/Daqifi.Monitor             # with your board
+```
+
+Open <http://localhost:8787>, choose "Find boards" and connect. Recordings and settings are in the folder `DAQiFi Monitor` in your home folder.
+
+On a Mac, `start.command` of the packaged version starts it and keeps the Mac awake.
+
+## Use it from anywhere
+
+The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices, and to nobody else:
+
+```sh
+tailscale serve --bg 8787
+```
+
+It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. Do not use `tailscale funnel`, which makes the page public.
+
+## What to expect
+
+- The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.
+- During a recording you see the state of the board, but not its readings. They come with the next collection.
+- Without a network the board goes on recording. The monitor collects the file when the board is back.
+- After a restart of the board or of the computer, the monitor starts the recording again.
+- A file counts as collected only if the board sent all of it. Nothing on the SD card is deleted or written over.
+- The monitor leaves the board alone while another program streams from it.
+
+## Work on it
+
+```sh
+dotnet test
+```
+
+No test needs a board. `src/Daqifi.Monitor/Simulation/SimulatedBoard.cs` follows the rules of firmware 3.10.0. `MonitorEngine` decides what happens and when, `Boards/Board.cs` has the commands of the board, and `Recordings/RecordingLibrary.cs` keeps the files. Files are read and exported with [Daqifi.Core](https://github.com/daqifi/daqifi-core).

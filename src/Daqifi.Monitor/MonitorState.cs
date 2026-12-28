@@ -1,0 +1,90 @@
+using System.Text.Json;
+using Daqifi.Monitor.Boards;
+
+namespace Daqifi.Monitor;
+
+/// <summary>What the user asked the board to record. It stays until the user stops it.</summary>
+public sealed record RecordingPlan
+{
+    public required IReadOnlyList<int> Channels { get; init; }
+    public bool Digital { get; init; }
+    public required int RateHz { get; init; }
+    public string? Label { get; init; }
+
+    /// <summary>How often the files are collected. Null: only when the user asks.</summary>
+    public int? CollectEveryMinutes { get; init; }
+
+    /// <summary>What is wrong with the plan, or null.</summary>
+    public string? FindFault(int analogChannels) => this switch
+    {
+        { Channels.Count: 0 } => "Choose at least one input.",
+        _ when Channels.Distinct().Count() != Channels.Count || Channels.Any(c => c < 0 || c >= analogChannels) =>
+            $"The board has the inputs AI0 to AI{analogChannels - 1}.",
+        { RateHz: < 1 or > 1000 } => "Choose a rate from 1 to 1000 samples per second.",
+        { CollectEveryMinutes: < 5 or > 1440 } => "Choose 5 minutes to 24 hours between two collections.",
+        { Label.Length: > 80 } => "Choose a name of 80 characters at most.",
+        _ => null,
+    };
+}
+
+/// <summary>A recording that the monitor started, by the name of its file.</summary>
+public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? Label)
+{
+    /// <summary>How often its download broke off, with no other download that worked since.</summary>
+    public int BrokenDownloads { get; init; }
+}
+
+public sealed record MonitorEvent(DateTimeOffset At, bool IsProblem, string Text);
+
+/// <summary>What survives a restart of the monitor.</summary>
+public sealed record SavedState
+{
+    public string? Host { get; init; }
+    public int Port { get; init; } = BoardSession.DefaultPort;
+
+    /// <summary>The serial number of the board. It finds the board again when its address changes.</summary>
+    public string? Serial { get; init; }
+
+    public RecordingPlan? Plan { get; init; }
+
+    /// <summary>The file that the board writes now, as far as the monitor knows.</summary>
+    public StartedFile? Current { get; init; }
+
+    /// <summary>Files that the monitor started and does not have yet.</summary>
+    public IReadOnlyList<StartedFile> ToCollect { get; init; } = [];
+
+    public DateTimeOffset? LastCollectedAt { get; init; }
+
+    public IReadOnlyList<MonitorEvent> Events { get; init; } = [];
+}
+
+/// <summary>Keeps the state in one file. A stop of the computer in the middle leaves the old file.</summary>
+public sealed class StateStore(string path)
+{
+    private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    public SavedState Load()
+    {
+        if (!File.Exists(path))
+        {
+            return new SavedState();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<SavedState>(File.ReadAllText(path), _json) ?? new SavedState();
+        }
+        catch (JsonException)
+        {
+            File.Move(path, path + ".unreadable", overwrite: true);
+            return new SavedState();
+        }
+    }
+
+    public void Save(SavedState state)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path + ".new", JsonSerializer.Serialize(state, _json));
+        File.Move(path + ".new", path, overwrite: true);
+    }
+}

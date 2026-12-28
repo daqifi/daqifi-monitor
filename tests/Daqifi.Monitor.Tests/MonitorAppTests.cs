@@ -1,0 +1,69 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Daqifi.Monitor.Boards;
+using Microsoft.AspNetCore.Builder;
+
+namespace Daqifi.Monitor.Tests;
+
+public sealed class MonitorAppTests : IAsyncLifetime
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("monitor-app-").FullName;
+    private readonly HttpClient _client = new();
+    private WebApplication _app = null!;
+
+    public async Task InitializeAsync()
+    {
+        _app = await MonitorApp.CreateAsync(new MonitorOptions { Demo = true, Port = 0, DataFolder = _folder }, new ListFinder());
+        await _app.StartAsync();
+        _client.BaseAddress = new Uri(_app.Urls.First());
+    }
+
+    public async Task DisposeAsync()
+    {
+        _client.Dispose();
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        Directory.Delete(_folder, recursive: true);
+    }
+
+    [Fact]
+    public async Task From_the_page_a_recording_starts_stops_and_is_downloaded()
+    {
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        (await _client.PostAsJsonAsync("/api/start", TestSetup.Plan() with { RateHz = 100 })).EnsureSuccessStatusCode();
+        await Task.Delay(300);
+        (await _client.PostAsync("/api/stop", null)).EnsureSuccessStatusCode();
+
+        var state = await _client.GetFromJsonAsync<JsonElement>("/api/state");
+        var name = Assert.Single(state.GetProperty("recordings").EnumerateArray()).GetProperty("name").GetString();
+
+        Assert.Equal(JsonValueKind.Null, state.GetProperty("monitor").GetProperty("plan").ValueKind);
+        Assert.NotEmpty(await _client.GetByteArrayAsync($"/api/recordings/{name}"));
+        Assert.StartsWith("Time,AI0 (V),AI5 (V)", await _client.GetStringAsync($"/api/recordings/{name}/csv"));
+        Assert.Equal(2, (await _client.GetFromJsonAsync<JsonElement>($"/api/recordings/{name}/preview")).GetProperty("series").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task A_page_of_another_site_can_not_control_the_board()
+    {
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync("/api/stop", null)).StatusCode);
+
+        using var renamed = new HttpRequestMessage(HttpMethod.Get, "/api/state") { Headers = { Host = "evil.example" } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(renamed)).StatusCode);
+
+        using var tailscale = new HttpRequestMessage(HttpMethod.Get, "/api/state") { Headers = { Host = "mac.tail1234.ts.net" } };
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(tailscale)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_request_that_can_not_be_done_says_why()
+    {
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+
+        var answer = await _client.PostAsJsonAsync("/api/start", TestSetup.Plan() with { Channels = [] });
+
+        Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
+        Assert.Contains("at least one input", await answer.Content.ReadAsStringAsync());
+    }
+}
