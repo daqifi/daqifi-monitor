@@ -6,6 +6,8 @@ using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 using Daqifi.Monitor.Web;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace Daqifi.Monitor;
@@ -23,6 +25,8 @@ public static class MonitorApp
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
+    private const string DoorItem = "board door";
+
     public static async Task<WebApplication> CreateAsync(
         MonitorOptions options, IBoardFinder? finder = null, TimeProvider? time = null, TimeSpan? lookEvery = null, TimeSpan? reportEvery = null)
     {
@@ -33,6 +37,18 @@ public static class MonitorApp
         builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
         builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(data, "recordings")));
         builder.Services.AddSingleton<MonitorEngine>();
+        if (options.Door is { } doorPort)
+        {
+            var key = PrivateFile.Read<BoardKey>(DoorPath(options))
+                      ?? throw new MonitorException("There is no key for the board yet. Run the monitor once with --door-setup.");
+            builder.Services.AddSingleton(new BoardDoor(key));
+            builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, doorPort, l => l.Use(next => connection =>
+            {
+                connection.Items[DoorItem] = true;
+                return next(connection);
+            })));
+        }
+
         builder.Services.AddHostedService(s => new MonitorLoop(
             s.GetRequiredService<MonitorEngine>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
 
@@ -46,6 +62,7 @@ public static class MonitorApp
         }
 
         var app = builder.Build();
+        app.UseWhen(IsAtDoor, atDoor => atDoor.Run(ReceiveBoardAsync));
         app.Use((context, next) => GuardAsync(context, next, null));
         MapPage(app);
         MapApi(app);
@@ -74,6 +91,43 @@ public static class MonitorApp
 
     /// <summary>Where the monitor keeps the address and the key of the web version.</summary>
     public static string LinkPath(MonitorOptions options) => Path.Combine(options.Folder, "web-link.json");
+
+    /// <summary>Makes a new key for the board. The old one stops working.</summary>
+    public static void SetUpDoor(MonitorOptions options, TextWriter output)
+    {
+        var key = BoardKey.Create();
+        PrivateFile.Write(DoorPath(options), key);
+        output.WriteLine($"""
+            Done. Send this to the board over USB, with the public name of this server in place of the example:
+
+              SYSTem:COMMunicate:LAN:LINK "monitor.example.com",443,"{key.Key}"
+
+            Then start the monitor with --door and a port number.
+            """);
+    }
+
+    private static string DoorPath(MonitorOptions options) => Path.Combine(options.Folder, "board-key.json");
+
+    private static bool IsAtDoor(HttpContext context) =>
+        context.Features.Get<IConnectionItemsFeature>()?.Items.ContainsKey(DoorItem) == true;
+
+    /// <summary>The port for the board has nothing else: no page, and no word about what is here.</summary>
+    private static async Task ReceiveBoardAsync(HttpContext context)
+    {
+        var upgrade = context.Features.Get<IHttpUpgradeFeature>();
+        if (context.Request.Path != "/link/board" || upgrade is not { IsUpgradableRequest: true }
+            || context.Request.Headers.Upgrade != BoardDoor.Protocol)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var stopping = context.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        using var ends = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        context.Response.Headers.Upgrade = BoardDoor.Protocol;
+        await using var stream = await upgrade.UpgradeAsync();
+        await context.RequestServices.GetRequiredService<BoardDoor>().ReceiveAsync(stream, ends.Token);
+    }
 
     internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
     {

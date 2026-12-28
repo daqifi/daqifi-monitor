@@ -20,6 +20,6 @@ Do not add live values, outputs, several boards, alarms on measured values or fi
 
 ## Later
 
-A board that connects to a server by itself, so that no computer is needed beside it. That needs new firmware.
+A board that connects to a server by itself, so that no computer is needed beside it. That needs new firmware. The server side is a [draft](../model/slices/receive-board.md).
 
 Track scope and release decisions in [GitHub Issues](https://github.com/daqifi/daqifi-monitor/issues). The [evidence](evidence.md) separates what was measured from what is assumed.
