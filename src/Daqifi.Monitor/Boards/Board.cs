@@ -38,6 +38,15 @@ public sealed record Downloaded(long Size, uint Crc32);
 public sealed class Board(BoardSession session)
 {
     private const int SdInterface = 2;
+
+    /// <summary>
+    /// The largest file of a recording. The board goes on in a second file then. It can't send a file of 1 GB.
+    /// </summary>
+    public const long MaxFileSize = 500_000_000;
+
+    /// <summary>The board has at most 64 files in a folder, and puts the next ones into P001 to P064.</summary>
+    public const int MaxFolder = 64;
+
     private const string EndOfList = "__END_OF_LIST__";
     private const string EndOfFile = "__END_OF_FILE__";
 
@@ -92,6 +101,8 @@ public sealed class Board(BoardSession session)
         await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"ENA:VOLT:DC {mask}"), ct);
         await session.DoAsync($"DIO:PORT:ENA {(request.Digital ? 1 : 0)}", ct);
 
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {MaxFileSize}"), ct);
+
         // Right after SD:ENA the card can still be busy. A name that is refused and not noticed would
         // send the recording into the file of an earlier one, so the board has to repeat the name.
         await WhenCardIsFreeAsync(() => session.DoAsync($"SYST:STOR:SD:FILE \"{request.FileName}\"", ct), ct);
@@ -117,7 +128,10 @@ public sealed class Board(BoardSession session)
         }
     }
 
-    /// <summary>Lists the recordings on the card. The checksum files that the board writes beside them are left out.</summary>
+    /// <summary>
+    /// Lists the recordings on the card, without the checksum files that the board writes beside them. Over WiFi
+    /// a long list can come cut off, and a board stopped answering after that. So only the user asks for it.
+    /// </summary>
     public async Task<IReadOnlyList<CardFile>> ListFilesAsync(CancellationToken ct)
     {
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
@@ -195,9 +209,14 @@ public sealed class Board(BoardSession session)
         if (end != string.Create(CultureInfo.InvariantCulture, $"{EndOfFile} OK {total}"))
         {
             // The end line is right: the board could not read its card, and the connection is still good.
-            throw end.StartsWith(EndOfFile + " FAILED", StringComparison.Ordinal)
-                ? new BoardRefusedException($"the download of {path}", end[EndOfFile.Length..].Trim())
-                : new BoardUnreachableException($"The board did not send all of {path}.");
+            if (!end.StartsWith(EndOfFile + " FAILED", StringComparison.Ordinal))
+            {
+                throw new BoardUnreachableException($"The board did not send all of {path}.");
+            }
+
+            // The error queue has the reason for a file that did not open. It must be empty for the next command too.
+            var reason = await session.EmptyErrorQueueAsync(ct);
+            throw new BoardRefusedException($"the download of {path}", reason ?? end[EndOfFile.Length..].Trim());
         }
 
         return new Downloaded(total, crc.GetCurrentHashAsUInt32());

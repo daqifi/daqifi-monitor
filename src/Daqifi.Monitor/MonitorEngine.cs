@@ -138,7 +138,7 @@ public sealed class MonitorEngine : IDisposable
         Note($"Connected to the board at {host}.");
         if (!status.Recording && !status.StreamsElsewhere)
         {
-            await UseBoardAsync(board => ReadCardAsync(board, ct), ct);
+            await UseBoardAsync(board => ReadSpaceAsync(board, ct), ct);
         }
     }, ct);
 
@@ -207,10 +207,29 @@ public sealed class MonitorEngine : IDisposable
                 throw new MonitorException("The board can't send files while it records. Use \"Collect now\".");
             }
 
-            var files = await ReadCardAsync(board, ct);
-            var file = files.FirstOrDefault(f => f.Path == cardPath)
-                       ?? throw new MonitorException("This file is not on the card any more.");
-            await CopyAsync(board, file, null, status, ct);
+            var file = _cardFiles?.FirstOrDefault(f => f.Path == cardPath)
+                       ?? throw new MonitorException("Read the list of the card first.");
+            await CopyAsync(board, file.Path, file.Size, null, status, ct);
+        }, ct),
+        ct);
+
+    /// <summary>Reads which files are on the card. The monitor does not need it: it knows the names of its own files.</summary>
+    public Task ListCardAsync(CancellationToken ct) => WithBoardAsync(
+        () => UseBoardAsync(async board =>
+        {
+            var status = Seen(await board.GetStatusAsync(ct));
+            ThrowIfInUse(status);
+            if (status.Recording)
+            {
+                throw new MonitorException("The board can't read its card while it records.");
+            }
+
+            Show("Reading the card");
+            var files = await board.ListFilesAsync(ct);
+            lock (_lock)
+            {
+                _cardFiles = files;
+            }
         }, ct),
         ct);
 
@@ -236,9 +255,9 @@ public sealed class MonitorEngine : IDisposable
                 {
                     await CollectAsync(board, retryBroken: false, ct);
                 }
-                else if (!status.Recording && _cardFiles is null)
+                else if (!status.Recording && _space is null)
                 {
-                    await ReadCardAsync(board, ct);
+                    await ReadSpaceAsync(board, ct);
                 }
 
                 return;
@@ -284,26 +303,13 @@ public sealed class MonitorEngine : IDisposable
             ? s with { Current = null, ToCollect = [.. s.ToCollect, current] }
             : s);
 
-        Show("Reading the card");
-        var files = await ReadCardAsync(board, ct);
         foreach (var started in _saved.ToCollect.Where(f => retryBroken || f.BrokenDownloads < MaxBrokenDownloads))
         {
-            // A recording that reached the largest file size goes on in log_…-1.bin, log_…-2.bin and so on.
-            var stem = Path.GetFileNameWithoutExtension(started.Name);
-            var parts = files.Where(f => IsPartOf(f.Name, stem)).ToList();
-            if (parts.Count == 0)
-            {
-                Note($"{started.Name} is not on the card.", isProblem: true);
-            }
-
             // Counted before the try, so that it also holds when the connection ends or the computer stops.
             CountBroken(started.Name);
             try
             {
-                foreach (var file in parts.Where(f => !_library.Has(f)))
-                {
-                    await CopyAsync(board, file, file.Name == started.Name ? started : started with { StartedAt = default }, status, ct);
-                }
+                await CopyRecordingAsync(board, started, status, ct);
             }
             catch (BoardRefusedException e)
             {
@@ -318,7 +324,55 @@ public sealed class MonitorEngine : IDisposable
             });
         }
 
+        await ReadSpaceAsync(board, ct);
         Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
+    }
+
+    /// <summary>
+    /// Copies a recording of the monitor by its name, without the list of the card. One that reached the largest
+    /// file size goes on in log_…-1.bin, log_…-2.bin and so on.
+    /// </summary>
+    private async Task CopyRecordingAsync(Board board, StartedFile started, BoardStatus status, CancellationToken ct)
+    {
+        var stem = Path.GetFileNameWithoutExtension(started.Name);
+        for (var part = 0; ; part++)
+        {
+            var name = part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
+            var size = _library.FindCardName(name)?.Size
+                       ?? await CopyFromAnyFolderAsync(board, name, part == 0 ? started : started with { StartedAt = default }, status, ct);
+            if (size is null && part == 0)
+            {
+                Note($"{name} is not on the card.", isProblem: true);
+            }
+
+            // The board begins the next file a little before or after the limit.
+            if (size is null || size < Board.MaxFileSize * 9 / 10)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>A full folder makes the board use the next one: none, P001, P002 and so on. The search begins at the last one.</summary>
+    private async Task<long?> CopyFromAnyFolderAsync(Board board, string name, StartedFile started, BoardStatus status, CancellationToken ct)
+    {
+        for (var i = 0; i <= Board.MaxFolder; i++)
+        {
+            var folder = (_saved.CardFolder + i) % (Board.MaxFolder + 1);
+            var path = folder == 0 ? name : string.Create(CultureInfo.InvariantCulture, $"P{folder:000}/{name}");
+            try
+            {
+                var info = await CopyAsync(board, path, null, started, status, ct);
+                Change(s => s with { CardFolder = folder });
+                return info.Size;
+            }
+            catch (BoardRefusedException e) when (e.IsMissingFile)
+            {
+                // Then it is in the next one.
+            }
+        }
+
+        return null;
     }
 
     private void CountBroken(string name) => Change(s => s with
@@ -335,27 +389,23 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private static bool IsPartOf(string name, string stem) =>
-        name.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
-        && name[stem.Length..] is var rest
-        && (rest.Equals(".bin", StringComparison.OrdinalIgnoreCase)
-            || (rest.StartsWith('-') && rest.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(rest[1..^4], NumberStyles.None, CultureInfo.InvariantCulture, out _)));
-
-    private async Task CopyAsync(Board board, CardFile file, StartedFile? started, BoardStatus status, CancellationToken ct)
+    private async Task<RecordingInfo> CopyAsync(
+        Board board, string cardPath, long? size, StartedFile? started, BoardStatus status, CancellationToken ct)
     {
-        Show($"Downloading {file.Name}", 0, file.Size);
-        var progress = new ActivityProgress(this, $"Downloading {file.Name}");
-        await _library.AddAsync(
+        var name = cardPath[(cardPath.LastIndexOf('/') + 1)..];
+        Show($"Downloading {name}");
+        var info = await _library.AddAsync(
             board,
-            file,
+            cardPath,
+            size,
             started?.Label,
             started is null || started.StartedAt == default ? null : started.StartedAt,
             status.Configuration,
             _time.GetUtcNow(),
-            progress,
+            new ActivityProgress(this, $"Downloading {name}"),
             ct);
-        Note($"{file.Name} is here ({Bytes(file.Size)}).");
+        Note($"{name} is here ({Bytes(info.Size)}).");
+        return info;
     }
 
     private async Task StartFileAsync(Board board, RecordingPlan plan, CancellationToken ct)
@@ -378,16 +428,13 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<CardFile>> ReadCardAsync(Board board, CancellationToken ct)
+    private async Task ReadSpaceAsync(Board board, CancellationToken ct)
     {
-        var files = await board.ListFilesAsync(ct);
         var space = await board.GetSpaceAsync(ct);
         lock (_lock)
         {
-            (_cardFiles, _space) = (files, space);
+            _space = space;
         }
-
-        return files;
     }
 
     /// <summary>The board has another address after a restart of the router. Its serial number finds it again.</summary>

@@ -95,8 +95,9 @@ public sealed partial class RecordingLibrary
     public RecordingInfo? Find(string name) =>
         IsSafeName(name) && File.Exists(PathOf(name)) ? ReadInfo(InfoPathOf(name)) : null;
 
-    /// <summary>Whether this file of the card is here in the same size.</summary>
-    public bool Has(CardFile file) => Find(LocalName(file.Path)) is { } info && info.Size == file.Size;
+    /// <summary>Finds a recording by its name on the card, in whichever folder of the card it was.</summary>
+    public RecordingInfo? FindCardName(string fileName) =>
+        List().FirstOrDefault(i => i.CardPath == fileName || i.CardPath.EndsWith("/" + fileName, StringComparison.Ordinal));
 
     public string PathOf(string name) =>
         IsSafeName(name) ? Path.Combine(Folder, name) : throw new ArgumentException("Not the name of a recording.", nameof(name));
@@ -113,7 +114,8 @@ public sealed partial class RecordingLibrary
     /// <summary>Copies a file from the board. The library has it only if it arrived in full.</summary>
     public async Task<RecordingInfo> AddAsync(
         Board board,
-        CardFile file,
+        string cardPath,
+        long? expectedSize,
         string? label,
         DateTimeOffset? startedAt,
         SdCardDeviceConfiguration configuration,
@@ -121,26 +123,26 @@ public sealed partial class RecordingLibrary
         IProgress<(long, long)>? progress,
         CancellationToken ct)
     {
-        var name = LocalName(file.Path);
+        var name = LocalName(cardPath);
         var part = PathOf(name) + ".part";
         try
         {
             Downloaded result;
             await using (var target = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             {
-                result = await board.DownloadAsync(file.Path, target, progress, ct);
+                result = await board.DownloadAsync(cardPath, target, progress, ct);
             }
 
-            if (result.Size != file.Size)
+            if (expectedSize is { } size && result.Size != size)
             {
                 throw new BoardUnreachableException(
-                    string.Create(CultureInfo.InvariantCulture, $"{name} has {file.Size} bytes on the card, but {result.Size} arrived."));
+                    string.Create(CultureInfo.InvariantCulture, $"{name} has {size} bytes on the card, but {result.Size} arrived."));
             }
 
             var info = new RecordingInfo
             {
                 Name = name,
-                CardPath = file.Path,
+                CardPath = cardPath,
                 Size = result.Size,
                 Crc32 = result.Crc32.ToString("X8", CultureInfo.InvariantCulture),
                 Label = label,

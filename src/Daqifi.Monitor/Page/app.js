@@ -86,7 +86,7 @@ function render() {
   renderCard(m);
   renderEvents(m.events);
   $('address-now').textContent = m.host ?? '';
-  for (const button of document.querySelectorAll('.actions button, #start, #find, #address-form button, #card-files button')) {
+  for (const button of document.querySelectorAll('.actions button, #start, #find, #address-form button, #card-section button')) {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
 }
@@ -197,17 +197,19 @@ function renderRecordings() {
 }
 
 function renderCard(m) {
-  const here = new Set(state.recordings.map(r => `${r.cardPath} ${r.size}`));
-  const files = (m.cardFiles ?? []).filter(f => !here.has(`${f.path} ${f.size}`));
-  $('card-section').hidden = files.length === 0;
-  $('card-count').textContent = `(${files.length})`;
-  const canCopy = !m.plan && !m.board?.recording;
+  // The monitor names a file without the folder of the recordings, and the list has it.
+  const plain = path => path.replace(/^\/?DAQiFi\//i, '');
+  const here = new Set(state.recordings.map(r => `${plain(r.cardPath)} ${r.size}`));
+  const files = (m.cardFiles ?? []).filter(f => !here.has(`${plain(f.path)} ${f.size}`));
+  const canCopy = !!m.board && !m.plan && !m.board.recording && !m.board.streamsElsewhere;
+  $('card-section').hidden = !canCopy;
+  $('card-count').textContent = m.cardFiles ? `(${files.length})` : '';
   list('card-files', files, f => [f.path, f.size, canCopy], f => {
     const item = make('li', null, { class: 'row' });
     item.append(make('span', `${f.name}, ${bytes(f.size)}`));
     if (canCopy) {
       const copy = make('button', 'Copy', { type: 'button', 'aria-label': `Copy ${f.name}` });
-      copy.addEventListener('click', () => act('answer', () => ask('api/fetch', { path: f.path })));
+      copy.addEventListener('click', () => act('card-answer', () => ask('api/fetch', { path: f.path })));
       item.append(copy);
     }
     return item;
@@ -306,6 +308,11 @@ const moment = (seconds, preview) => preview.startedAt
 $('collect').addEventListener('click', () => act('answer', () => ask('api/collect')));
 $('stop').addEventListener('click', () => {
   if (window.confirm('Stop the recording? The last file is collected first.')) act('answer', () => ask('api/stop'));
+});
+$('read-card').addEventListener('click', () => {
+  if (window.confirm('Read the list now? With many files on the card, the WiFi of a board can stop until someone turns the board off and on. Do this only if someone is near it.')) {
+    act('card-answer', () => ask('api/card'));
+  }
 });
 $('start-form').addEventListener('input', renderEstimate);
 $('start-form').addEventListener('submit', e => {

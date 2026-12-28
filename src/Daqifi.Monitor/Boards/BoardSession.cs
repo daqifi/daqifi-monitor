@@ -16,6 +16,9 @@ public sealed class BoardRefusedException(string command, string error)
 
     /// <summary>-200 is what the board says while its card is busy, so the same command can work a moment later.</summary>
     public bool MayPass => Error.StartsWith("-200", StringComparison.Ordinal);
+
+    /// <summary>-256 is what the board says of a file, or of a folder, that is not on its card.</summary>
+    public bool IsMissingFile => Error.StartsWith("-256", StringComparison.Ordinal);
 }
 
 /// <summary>

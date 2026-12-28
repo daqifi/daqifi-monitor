@@ -53,6 +53,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
     public int BatteryPercent { get; set; } = 87;
 
+    /// <summary>Where new files go: 0 is the folder of the recordings. When it has 64 files, the board uses P001 in it.</summary>
+    public int Folder { get; set; }
+
     public ulong SerialNumber { get; init; } = 1234;
 
     /// <summary>The next downloads end after this many bytes, and the connection with them.</summary>
@@ -69,6 +72,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
     /// <summary>Bytes that the next client gets before anything else, like the end of a cut-off download.</summary>
     public byte[]? Leftover { get; set; }
+
+    /// <summary>Whether the next recording does not reach the card.</summary>
+    public bool LosesNextFile { get; set; }
 
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
@@ -273,6 +279,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
             case "SYST:STOR:SD:ENA":
                 _sdEnabled = arguments == "1";
                 return "";
+            case "SYST:STOR:SD:MAXS":
+                return "";
             case "SYST:STR:INT":
                 Interface = int.Parse(arguments, CultureInfo.InvariantCulture);
                 return "";
@@ -338,13 +346,18 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
     private void Finish()
     {
-        if (Streaming && Interface == 2)
+        if (LosesNextFile)
         {
+            LosesNextFile = false;
+        }
+        else if (Streaming && Interface == 2)
+        {
+            var folder = Folder > 0 ? string.Create(CultureInfo.InvariantCulture, $"P{Folder:000}/") : "";
             var content = Record(_startedAt, _time.GetUtcNow() - _startedAt, _mask, _rate, _digital);
-            _files["DAQiFi/" + _file] = content;
+            _files["DAQiFi/" + folder + _file] = content;
             _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(string.Create(
                 CultureInfo.InvariantCulture,
-                $"DAQiFi/{_file},{content.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(content):X8}\n"));
+                $"DAQiFi/{folder}{_file},{content.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(content):X8}\n"));
         }
 
         Streaming = false;
@@ -362,8 +375,10 @@ public sealed class SimulatedBoard : IAsyncDisposable
         }
 
         var header = $"#SDGET {tag}\r\n";
-        if (!_files.TryGetValue(path, out var content))
+        // A path is one in the folder of the recordings, with or without that folder in front.
+        if (!_files.TryGetValue(path, out var content) && !_files.TryGetValue("DAQiFi/" + path, out content))
         {
+            _errors.Enqueue("-256,\"File name not found\"");
             return Encoding.ASCII.GetBytes(header + "#10__END_OF_FILE__ FAILED open\r\n");
         }
 

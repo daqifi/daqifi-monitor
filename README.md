@@ -36,6 +36,7 @@ It prints an address that ends in `.ts.net`. Open it on a phone that is signed i
 - Without a network the board goes on recording. The monitor collects the file when the board is back.
 - After a restart of the board or of the computer, the monitor starts the recording again.
 - A file counts as collected only if the board sent all of it. Nothing on the SD card is deleted or written over.
+- The monitor fetches its own files by name. It reads the list of the card only when you ask: with many files, that list can come cut off over WiFi, and a board has stopped answering after one.
 - The monitor leaves the board alone while another program streams from it.
 
 ## Work on it

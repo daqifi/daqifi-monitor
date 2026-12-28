@@ -229,19 +229,64 @@ public sealed class MonitorEngineTests
     }
 
     [Fact]
-    public async Task A_recording_in_several_files_comes_in_full()
+    public async Task A_full_folder_on_the_card_does_not_hide_a_recording()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Folder = 2;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await setup.PassAsync(_hour);
+        setup.Board.Folder = 3;
+        await setup.PassAsync(_hour);
+
+        Assert.Equal(["P003_log_20261231_060000.bin", "P002_log_20261231_050000.bin"], setup.Library.List().Select(r => r.Name));
+        Assert.All(setup.Library.List(), r => Assert.NotNull(r.StartedAt));
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact]
+    public async Task The_monitor_never_asks_for_the_list_of_the_card_by_itself()
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        setup.Board.AddFile("DAQiFi/log_20261231_050000-1.bin", [1, 2]);
-        setup.Board.AddFile("DAQiFi/log_20261231_050000-x.bin", [1, 2]);
-
+        await setup.PassAsync(_hour);
+        await setup.PassAsync(_minute);
+        await setup.Engine.CollectNowAsync(default);
+        await setup.Engine.StopAsync(default);
         await setup.PassAsync(_hour);
 
-        Assert.Equal(
-            ["log_20261231_050000-1.bin", "log_20261231_050000.bin"],
-            setup.Library.List().Select(r => r.Name).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("SYST:STOR:SD:LIS?", setup.Board.Commands);
+    }
+
+    [Fact]
+    public async Task A_recording_that_is_gone_from_the_card_is_reported_once()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.LosesNextFile = true;
+
+        await setup.PassAsync(_hour);
+        await setup.PassAsync(_hour);
+
+        Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("not on the card"));
+        Assert.Single(setup.Library.List());
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact]
+    public async Task A_file_of_another_program_can_be_copied_from_the_list()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.AddRecording(new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.Zero), _minute, [3], 10);
+        await setup.ConnectAsync();
+
+        await setup.Engine.ListCardAsync(default);
+        await setup.Engine.FetchAsync(Assert.Single(setup.Engine.View().CardFiles!).Path, default);
+
+        Assert.Equal("log_20261230_080000.bin", Assert.Single(setup.Library.List()).Name);
     }
 
     [Theory]

@@ -53,6 +53,9 @@ public sealed record SavedState
     /// <summary>Files that the monitor started and does not have yet.</summary>
     public IReadOnlyList<StartedFile> ToCollect { get; init; } = [];
 
+    /// <summary>Where on the card the last file was: 0 is the folder of the recordings, 1 is P001 in it, and so on.</summary>
+    public int CardFolder { get; init; }
+
     public DateTimeOffset? LastCollectedAt { get; init; }
 
     public IReadOnlyList<MonitorEvent> Events { get; init; } = [];
