@@ -44,9 +44,10 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.Equal(2, (await _client.GetFromJsonAsync<JsonElement>($"/api/recordings/{name}/preview")).GetProperty("series").GetArrayLength());
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-010, INV-011: A page of another site can not control the board")]
     public async Task A_page_of_another_site_can_not_control_the_board()
     {
+        Assert.StartsWith("http://127.0.0.1:", Assert.Single(_app.Urls));
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync("/api/stop", null)).StatusCode);
 
         using var renamed = new HttpRequestMessage(HttpMethod.Get, "/api/state") { Headers = { Host = "evil.example" } };

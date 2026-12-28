@@ -1,11 +1,13 @@
 using System.Globalization;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Monitor.Recordings;
+using Google.Protobuf;
 
 namespace Daqifi.Monitor.Tests;
 
 public sealed class RecordingLibraryTests
 {
-    [Fact]
+    [Fact(DisplayName = "INV-026, INV-027, INV-028: The table has volts real times and the inputs that were chosen")]
     public async Task The_table_has_volts_real_times_and_the_inputs_that_were_chosen()
     {
         await using var setup = new TestSetup();
@@ -40,19 +42,45 @@ public sealed class RecordingLibraryTests
         Assert.All(preview.Series, s => Assert.All(s.Low.Zip(s.High), v => Assert.True(v.First <= v.Second)));
     }
 
-    [Theory]
+    [Theory(DisplayName = "INV-030: A name from the card stays in the folder")]
     [InlineData("DAQiFi/log_1.bin", "log_1.bin")]
     [InlineData("/DAQiFi/P001/log_1.bin", "P001_log_1.bin")]
     [InlineData("DAQiFi/../../.ssh/x", "_.._.ssh_x")]
     public void A_name_from_the_card_stays_in_the_folder(string cardPath, string expected) =>
         Assert.Equal(expected, RecordingLibrary.LocalName(cardPath));
 
-    [Fact]
+    [Fact(DisplayName = "INV-030: A name from the web stays in the folder")]
     public async Task A_name_from_the_web_stays_in_the_folder()
     {
         await using var setup = new TestSetup();
 
         Assert.Null(setup.Library.Find("../monitor.json"));
         Assert.Null(setup.Library.Find(".."));
+    }
+
+    [Fact(DisplayName = "INV-029: One sample that is a peak is in the chart of a long recording")]
+    public async Task One_sample_that_is_a_peak_is_in_the_chart_of_a_long_recording()
+    {
+        await using var setup = new TestSetup();
+        using var file = new MemoryStream();
+        new DaqifiOutMessage { TimestampFreq = 1000, AnalogInPortNum = 16, AnalogInRes = 4096 }.WriteDelimitedTo(file);
+        for (uint row = 0; row < 20_000; row++)
+        {
+            new DaqifiOutMessage { MsgTimeStamp = row + 1, AnalogInData = { row == 7777 ? 4000 : 100 } }.WriteDelimitedTo(file);
+        }
+
+        setup.Board.AddFile("DAQiFi/peak.bin", file.ToArray());
+        await setup.ConnectAsync();
+        await setup.Engine.ListCardAsync(default);
+        await setup.Engine.FetchAsync("DAQiFi/peak.bin", default);
+
+        var info = setup.Library.List()[0];
+        var preview = await setup.Library.GetPreviewAsync(info, default);
+        using var table = new StringWriter();
+        await setup.Library.WriteCsvAsync(info, table, default);
+
+        Assert.Single(preview.Series[0].High, v => v > 4.8);
+        // The file has no date, so the table has none either (INV-027).
+        Assert.StartsWith("Relative Time (s)", table.ToString());
     }
 }

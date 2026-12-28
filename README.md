@@ -41,6 +41,8 @@ It prints an address that ends in `.ts.net`. Open it on a phone that is signed i
 
 ## Work on it
 
+Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules of each step, and [model.svg](model/model.svg) shows how they fit together.
+
 ```sh
 dotnet test
 ```

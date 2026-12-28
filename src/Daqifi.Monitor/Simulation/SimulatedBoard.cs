@@ -56,6 +56,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Where new files go: 0 is the folder of the recordings. When it has 64 files, the board uses P001 in it.</summary>
     public int Folder { get; set; }
 
+    /// <summary>The size at which the next file of a recording begins. A real board keeps its samples whole there.</summary>
+    public long SplitsAt { get; init; } = Boards.Board.MaxFileSize;
+
     public ulong SerialNumber { get; init; } = 1234;
 
     /// <summary>The next downloads end after this many bytes, and the connection with them.</summary>
@@ -354,7 +357,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
         {
             var folder = Folder > 0 ? string.Create(CultureInfo.InvariantCulture, $"P{Folder:000}/") : "";
             var content = Record(_startedAt, _time.GetUtcNow() - _startedAt, _mask, _rate, _digital);
-            _files["DAQiFi/" + folder + _file] = content;
+            for (var (part, at) = (0, 0L); at < content.Length; part++, at += SplitsAt)
+            {
+                var name = part == 0 ? _file : _file.Replace(".bin", string.Create(CultureInfo.InvariantCulture, $"-{part}.bin"), StringComparison.Ordinal);
+                _files["DAQiFi/" + folder + name] = content[(int)at..(int)Math.Min(content.Length, at + SplitsAt)];
+            }
+
             _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(string.Create(
                 CultureInfo.InvariantCulture,
                 $"DAQiFi/{folder}{_file},{content.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(content):X8}\n"));

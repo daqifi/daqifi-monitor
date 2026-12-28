@@ -65,6 +65,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>The size at which the board goes on in the next file.</summary>
+    public long SplitsAt { get; init; } = Board.MaxFileSize;
+
     public MonitorView View()
     {
         lock (_lock)
@@ -346,7 +349,7 @@ public sealed class MonitorEngine : IDisposable
             }
 
             // The board begins the next file a little before or after the limit.
-            if (size is null || size < Board.MaxFileSize * 9 / 10)
+            if (size is null || size < SplitsAt * 9 / 10)
             {
                 return;
             }

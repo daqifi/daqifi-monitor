@@ -8,7 +8,7 @@ public sealed class MonitorEngineTests
     private static readonly TimeSpan _minute = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan _hour = TimeSpan.FromHours(1);
 
-    [Fact]
+    [Fact(DisplayName = "INV-017, INV-019, INV-021: Each hour the file comes here and the recording goes on")]
     public async Task Each_hour_the_file_comes_here_and_the_recording_goes_on()
     {
         await using var setup = new TestSetup();
@@ -29,7 +29,7 @@ public sealed class MonitorEngineTests
         Assert.Equal(new DateTimeOffset(2026, 12, 31, 15, 0, 0, TimeSpan.Zero), setup.Engine.View().NextCollectionAt);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-017, INV-031: Stop brings the last file here")]
     public async Task Stop_brings_the_last_file_here()
     {
         await using var setup = new TestSetup();
@@ -47,7 +47,7 @@ public sealed class MonitorEngineTests
         Assert.Null(setup.Engine.View().Plan);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-033, INV-034: A board that stopped by itself records again and its file is kept")]
     public async Task A_board_that_stopped_by_itself_records_again_and_its_file_is_kept()
     {
         await using var setup = new TestSetup();
@@ -63,7 +63,7 @@ public sealed class MonitorEngineTests
         Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("by itself"));
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-007, INV-009, INV-035: The recording goes on while the board can not be reached and is collected later")]
     public async Task The_recording_goes_on_while_the_board_can_not_be_reached_and_is_collected_later()
     {
         await using var setup = new TestSetup();
@@ -86,7 +86,7 @@ public sealed class MonitorEngineTests
         Assert.Equal(((5 * 3600) + 60) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]
     public async Task A_restart_of_the_computer_does_not_lose_the_recording()
     {
         await using var setup = new TestSetup();
@@ -100,7 +100,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]
     public async Task A_download_that_breaks_off_leaves_no_file_and_is_tried_again()
     {
         await using var setup = new TestSetup();
@@ -117,7 +117,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-022: Downloads that always break off do not keep the board from recording")]
     public async Task Downloads_that_always_break_off_do_not_keep_the_board_from_recording()
     {
         await using var setup = new TestSetup();
@@ -142,7 +142,7 @@ public sealed class MonitorEngineTests
         Assert.Equal(3, setup.Library.List().Count);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-023: A file that the card can not read does not hold up the others")]
     public async Task A_file_that_the_card_can_not_read_does_not_hold_up_the_others()
     {
         await using var setup = new TestSetup();
@@ -159,7 +159,7 @@ public sealed class MonitorEngineTests
         Assert.Equal(2, setup.Library.List().Count);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-005: A stream of another program is left alone")]
     public async Task A_stream_of_another_program_is_left_alone()
     {
         await using var setup = new TestSetup();
@@ -176,7 +176,7 @@ public sealed class MonitorEngineTests
         Assert.DoesNotContain("SYST:STR:STOP", setup.Board.Commands);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-015: A start that the board refuses leaves no plan")]
     public async Task A_start_that_the_board_refuses_leaves_no_plan()
     {
         await using var setup = new TestSetup();
@@ -189,7 +189,7 @@ public sealed class MonitorEngineTests
         Assert.Null(setup.Engine.View().Current);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-032: A stop holds also when the board can not be reached")]
     public async Task A_stop_holds_also_when_the_board_can_not_be_reached()
     {
         await using var setup = new TestSetup();
@@ -206,7 +206,7 @@ public sealed class MonitorEngineTests
         Assert.Single(setup.Library.List());
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-003, INV-036, INV-037: A board with a new address is found by its serial number")]
     public async Task A_board_with_a_new_address_is_found_by_its_serial_number()
     {
         await using var setup = new TestSetup();
@@ -228,7 +228,7 @@ public sealed class MonitorEngineTests
         Assert.False(other.Streaming);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-024: A full folder on the card does not hide a recording")]
     public async Task A_full_folder_on_the_card_does_not_hide_a_recording()
     {
         await using var setup = new TestSetup();
@@ -245,7 +245,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-024: The monitor never asks for the list of the card by itself")]
     public async Task The_monitor_never_asks_for_the_list_of_the_card_by_itself()
     {
         await using var setup = new TestSetup();
@@ -260,7 +260,7 @@ public sealed class MonitorEngineTests
         Assert.DoesNotContain("SYST:STOR:SD:LIS?", setup.Board.Commands);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-024: A recording that is gone from the card is reported once")]
     public async Task A_recording_that_is_gone_from_the_card_is_reported_once()
     {
         await using var setup = new TestSetup();
@@ -276,7 +276,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-042: A file of another program can be copied from the list")]
     public async Task A_file_of_another_program_can_be_copied_from_the_list()
     {
         await using var setup = new TestSetup();
@@ -289,7 +289,7 @@ public sealed class MonitorEngineTests
         Assert.Equal("log_20261230_080000.bin", Assert.Single(setup.Library.List()).Name);
     }
 
-    [Theory]
+    [Theory(DisplayName = "INV-012: A plan that the board can not do is refused")]
     [InlineData(new int[0], 10, 60)]
     [InlineData(new[] { 16 }, 10, 60)]
     [InlineData(new[] { 1, 1 }, 10, 60)]
@@ -298,4 +298,78 @@ public sealed class MonitorEngineTests
     [InlineData(new[] { 1 }, 10, 4)]
     public void A_plan_that_the_board_can_not_do_is_refused(int[] channels, int rate, int minutes) =>
         Assert.NotNull(new RecordingPlan { Channels = channels, RateHz = rate, CollectEveryMinutes = minutes }.FindFault(16));
+
+    [Fact(DisplayName = "INV-004: Another board is refused while a recording runs")]
+    public async Task Another_board_is_refused_while_a_recording_runs()
+    {
+        await using var setup = new TestSetup();
+        await using var other = new SimulatedBoard(setup.Time);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.ConnectAsync("127.0.0.1", other.Port, default));
+
+        Assert.Equal(setup.Board.Port, setup.Engine.View().Port);
+        Assert.Empty(other.Commands);
+    }
+
+    [Fact(DisplayName = "INV-001: An address without a board does not replace the board that was chosen")]
+    public async Task An_address_without_a_board_does_not_replace_the_board_that_was_chosen()
+    {
+        await using var setup = new TestSetup();
+        await using var other = new SimulatedBoard(setup.Time);
+        await other.GoOfflineAsync();
+        await setup.ConnectAsync();
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.ConnectAsync("127.0.0.1", other.Port, default));
+        Assert.Equal(setup.Board.Port, setup.Engine.View().Port);
+        await setup.PassAsync(_minute);
+
+        Assert.True(setup.Engine.View().Online);
+    }
+
+    [Fact(DisplayName = "INV-006: A look during a recording asks only what the board answers then")]
+    public async Task A_look_during_a_recording_asks_only_what_the_board_answers_then()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        var before = setup.Board.Commands.Count;
+
+        await setup.PassAsync(_minute);
+
+        Assert.Equal(
+            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STR:INT?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
+            setup.Board.Commands.Skip(before).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    [Fact(DisplayName = "INV-025: A recording in several files comes in full")]
+    public async Task A_recording_in_several_files_comes_in_full()
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await setup.PassAsync(_hour);
+
+        Assert.Equal(
+            ["log_20261231_050000-1.bin", "log_20261231_050000-2.bin", "log_20261231_050000.bin"],
+            setup.Library.List().Select(r => r.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact(DisplayName = "INV-039, INV-043: The card is neither read nor copied while the board records")]
+    public async Task The_card_is_neither_read_nor_copied_while_the_board_records()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.AddFile("DAQiFi/x.bin", [1, 2, 3]);
+        await setup.ConnectAsync();
+        await setup.Engine.ListCardAsync(default);
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.ListCardAsync(default));
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.FetchAsync("DAQiFi/x.bin", default));
+
+        Assert.True(setup.Board.Streaming);
+        Assert.True(setup.Engine.View().Online);
+    }
 }
