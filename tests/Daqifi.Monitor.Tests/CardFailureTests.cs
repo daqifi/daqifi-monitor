@@ -155,6 +155,27 @@ public sealed class CardFailureTests
         Assert.Equal(6, setup.Library.List().Count);
     }
 
+    [Fact(DisplayName = "INV-022: A file that the card refuses for hours still comes, without a new recording")]
+    public async Task A_file_that_the_card_refuses_for_hours_still_comes()
+    {
+        await using var setup = await RecordingAsync();
+        await setup.PassMinutesAsync(10);
+        for (var i = 0; i < 5; i++)
+        {
+            setup.Board.FailedDownloads.Enqueue("read 16384");
+        }
+
+        await setup.StopAsync();
+        await setup.PassMinutesAsync(30);
+        // Three tries at once. The next ones come after 1 and 2 hours, and the one after 4 hours gets the file.
+        Assert.Equal(2, setup.Board.FailedDownloads.Count);
+        await setup.PassMinutesAsync(4 * 60);
+        Assert.Empty(setup.Library.List());
+        await setup.PassMinutesAsync(4 * 60);
+
+        Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
+    }
+
     [Theory(DisplayName = "INV-031, INV-090: Stop does not wait for the copy, which follows with the next look")]
     [InlineData(false)]
     [InlineData(true)]

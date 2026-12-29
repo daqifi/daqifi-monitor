@@ -36,6 +36,8 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     /// <summary>How often its download broke off, with no other download that worked since.</summary>
     public int BrokenDownloads { get; init; }
 
+    public DateTimeOffset? LastTriedAt { get; init; }
+
     public int RateHz { get; init; }
 
     /// <summary>Whether it comes straight to this computer, and not to the card.</summary>
