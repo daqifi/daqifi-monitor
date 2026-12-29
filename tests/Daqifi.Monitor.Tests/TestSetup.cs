@@ -62,6 +62,13 @@ internal sealed class TestSetup : IAsyncDisposable
         await Engine.TickAsync(default);
     }
 
+    /// <summary>Stops the recording, and lets the next look copy the files.</summary>
+    public async Task StopAsync()
+    {
+        await Engine.StopAsync(default);
+        await Engine.TickAsync(default);
+    }
+
     /// <summary>One look a minute, as the monitor does it.</summary>
     public async Task PassMinutesAsync(int count)
     {

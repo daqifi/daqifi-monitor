@@ -16,7 +16,7 @@ The board can't send a file while it records. A collection stops the recording, 
 - INV-020 — Count a file as collected only if the board said that it sent all of it and as many bytes arrived. Keep no part of a file.
 - INV-021 — Never delete or change a file on the card.
 - INV-022 — Try a broken download again. After three, record on and wait for a better connection or for the owner.
-- INV-023 — If the card can't give one file, continue with the next file and report it.
+- INV-023 — If the card can't give one file, continue with the next file, also of the same recording, and report it.
 - INV-024 — Find a file by its name, in each folder that the board uses. Never ask for the list of the card without the owner.
 - INV-025 — Collect every file that belongs to a recording, by the note that the board writes beside the first one. Without a note, try the next names. The board begins a new file at the largest size and after each write error.
 

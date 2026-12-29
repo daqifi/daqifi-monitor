@@ -38,7 +38,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(TimeSpan.FromHours(3));
         Assert.Empty(setup.Library.List());
 
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
 
         Assert.Single(setup.Library.List());
         Assert.False(setup.Board.Streaming);
@@ -255,7 +255,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_hour);
         await setup.PassAsync(_minute);
         await setup.Engine.CollectNowAsync(default);
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         await setup.PassAsync(_hour);
 
         Assert.DoesNotContain("SYST:STOR:SD:LIS?", setup.Board.Commands);

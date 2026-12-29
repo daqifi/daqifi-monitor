@@ -13,6 +13,7 @@ The owner must not trust a recording with gaps. So the monitor reads each one, a
 ## Invariants
 
 - INV-077 — Call a recording complete only if the clock of the board shows no gap in its files, the board counted no loss and no write error, and at most the last second of its samples is missing. Else say what is missing, or that nobody knows.
+- INV-089 — Give each file that arrived a mark, also while other files of its recording are still on the card. Then say so, and check again when they are here.
 
 ## Scenarios
 
@@ -21,6 +22,7 @@ The owner must not trust a recording with gaps. So the monitor reads each one, a
 | An hour at 10 Hz without a fault | The files are here | Call it complete. |
 | Two writes failed, and 8 seconds are missing | The files are here | Say that 80 of 36,000 samples are missing. |
 | The board had no power | Its file is here | Say that the end is missing. |
+| One of three files can't be read | The other two are here | Say that some files are still on the card, so nobody knows if it is complete. |
 | The connection broke off during a recording without the card | The file is finished | Say that data is missing after it. |
 
 ## Not known yet

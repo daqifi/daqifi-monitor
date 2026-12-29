@@ -264,7 +264,7 @@ public sealed partial class RecordingLibrary
     /// Reads the files of a recording, and says if samples are missing. The clock of the board shows a gap inside of a
     /// file. Its counter shows what is missing at the end, or between two files.
     /// </summary>
-    public async Task<RecordingHealth> CheckAsync(string recording, CancellationToken ct)
+    public async Task<RecordingHealth> CheckAsync(string recording, bool isWhole, CancellationToken ct)
     {
         var parts = List().Where(i => i.Recording == recording).ToList();
         long rows = 0, missing = 0;
@@ -293,7 +293,7 @@ public sealed partial class RecordingLibrary
         }
 
         var first = parts[0];
-        if (first.Counted is { } counted)
+        if (isWhole && first.Counted is { } counted)
         {
             // The board counts a sample a moment before it writes it. A second at the end is not a gap.
             var atEnd = counted - rows - missing;
@@ -307,6 +307,7 @@ public sealed partial class RecordingLibrary
         }
 
         var health = faults.Count > 0 ? new RecordingHealth(HealthState.Gaps, string.Join(' ', faults))
+            : !isWhole ? new RecordingHealth(HealthState.Unknown, "Some of its files are still on the SD card.")
             : rows > 0 && (first.IsLive || first.Counted is not null) ? new RecordingHealth(HealthState.Complete)
             : new RecordingHealth(HealthState.Unknown, "The board lost its counters, so the monitor can't tell if the end is missing.");
         foreach (var part in parts)
@@ -315,6 +316,15 @@ public sealed partial class RecordingLibrary
         }
 
         return health;
+    }
+
+    /// <summary>The next check looks at this recording again, because more of it is known now.</summary>
+    public void ForgetHealth(string recording)
+    {
+        foreach (var part in List().Where(i => i.Recording == recording && i.Health is not null))
+        {
+            SaveInfo(part with { Health = null });
+        }
     }
 
     /// <summary>Takes a recording that another monitor has. The library has it only if it arrived in full.</summary>

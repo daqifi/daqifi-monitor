@@ -27,7 +27,7 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Directory.Delete(_folder, recursive: true);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-031: From the page, a recording starts, stops and is downloaded")]
     public async Task From_the_page_a_recording_starts_stops_and_is_downloaded()
     {
         _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
@@ -35,7 +35,14 @@ public sealed class MonitorAppTests : IAsyncLifetime
         await Task.Delay(300);
         (await _client.PostAsync("/api/stop", null)).EnsureSuccessStatusCode();
 
-        var state = await _client.GetFromJsonAsync<JsonElement>("/api/state");
+        // The copy begins at once, not with the look of the next minute.
+        JsonElement state = default;
+        for (var i = 0; i < 100 && (i == 0 || state.GetProperty("recordings").GetArrayLength() == 0); i++)
+        {
+            await Task.Delay(100);
+            state = await _client.GetFromJsonAsync<JsonElement>("/api/state");
+        }
+
         var name = Assert.Single(state.GetProperty("recordings").EnumerateArray()).GetProperty("name").GetString();
 
         Assert.Equal(JsonValueKind.Null, state.GetProperty("monitor").GetProperty("plan").ValueKind);

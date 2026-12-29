@@ -74,6 +74,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The next downloads end with this reason in place of OK.</summary>
     public Queue<string> FailedDownloads { get; } = new();
 
+    /// <summary>The answer to a download waits for this, as with a large file or a slow connection.</summary>
+    public Task HoldsDownloads { get; set; } = Task.CompletedTask;
+
     /// <summary>How many of the next card commands find the card busy.</summary>
     public int BusyAnswers { get; set; }
 
@@ -391,6 +394,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
                     ? Delimited(State())
                     : Encoding.ASCII.GetBytes(Answer(line, command, arguments));
             }
+        }
+
+        if (command == "SYST:STOR:SD:GET")
+        {
+            await HoldsDownloads.WaitAsync(_stop.Token);
         }
 
         // In parts, so that a client has to put them together.

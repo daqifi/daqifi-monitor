@@ -26,7 +26,11 @@ More runs that night: with the module off, 8 of 8 clean. With it on and the boar
 
 Version 0.2.0 ran on a real board over USB the same night. Six of six files from the card and two of two that came straight to the Mac are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. On the same board, three starts in a row worked, and the module was on again after each stop. Two recordings at 1,000 Hz straight to the Mac are complete. So is one whose monitor was killed and started again 45 seconds later.
 
-Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. That ran only with the simulated board.
+Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. The next paragraphs have the results on a real board.
+
+Version 0.2.3 ran on that board over USB on 2026-12-29. The board was restarted five times during a recording. Each time the monitor went on by itself within about a minute and marked the gap. After three restarts without a recording, all files were complete. The WiFi module was off in all nine recordings. A long run began that morning and has no result yet.
+
+Over WiFi only, 0.2.3 started five of five recordings on the card, and all five lost data. It warned in four of them and stayed on the card. One recording straight to the computer, 2 minutes at 10 Hz, was complete. Some small files had no mark, and two of six stops got no answer within 100 seconds. Version 0.2.4 moves to the computer after the first loss, marks each file and answers a stop before the copy. That ran only with the simulated board.
 
 After a restart of the board, 0.2.2 copied the file that was cut, marked its missing end and recorded again after 9 seconds. The recording had been stopped before the restart, so a real loss of power is not tested. Right after a restart, the board can refuse to switch its WiFi module off (-200). Version 0.2.3 then tries again, and does not record to the card while the module is on.
 

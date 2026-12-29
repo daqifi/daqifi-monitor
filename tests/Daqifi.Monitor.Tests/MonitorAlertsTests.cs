@@ -24,7 +24,7 @@ public sealed class MonitorAlertsTests
     [Fact(DisplayName = "INV-079: A failed card is reported at the look that finds it, once, and once when it is good")]
     public async Task A_failed_card_is_reported_at_once()
     {
-        await using var setup = new TestSetup();
+        await using var setup = new TestSetup(isUsb: true);
         var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
         var messages = new Messages();
         await setup.ConnectAsync();
