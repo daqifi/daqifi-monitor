@@ -75,6 +75,9 @@ public sealed class Board(BoardSession session)
     /// <summary>The time between two tries of a command that the board refuses while its card is busy.</summary>
     public TimeSpan BusyRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>The card needs a moment after the WiFi module went off. Without it, 1 of 3 recordings did not start.</summary>
+    public TimeSpan WifiOffDelay => 2 * BusyRetryDelay;
+
     public async Task<BoardStatus> GetStatusAsync(CancellationToken ct)
     {
         var info = await GetInfoAsync(ct);
@@ -171,6 +174,11 @@ public sealed class Board(BoardSession session)
         for (var i = 0; i < 10 && await session.AskAsync("SYST:COMM:LAN:POW?", ct) != wanted; i++)
         {
             await Task.Delay(BusyRetryDelay, ct);
+        }
+
+        if (!isOn)
+        {
+            await Task.Delay(WifiOffDelay, ct);
         }
     }
 

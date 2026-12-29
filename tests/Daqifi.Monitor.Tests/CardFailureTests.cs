@@ -256,6 +256,22 @@ public sealed class CardFailureTests
         Assert.True(setup.Board.WifiHasPower);
     }
 
+    [Fact(DisplayName = "INV-085: Over USB the WiFi module is off while the card is read")]
+    public async Task Over_USB_the_WiFi_module_is_off_while_the_card_is_read()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        setup.Board.LosePower();
+        await setup.PassMinutesAsync(1);
+        await setup.PassMinutesAsync(61);
+        await setup.Engine.StopAsync(default);
+        await setup.Engine.ListCardAsync(default);
+        var file = setup.Engine.View().CardFiles![0];
+        await setup.Engine.FetchAsync(file.Path, default);
+
+        Assert.Equal(0, setup.Board.CardReadsWithWifi);
+        Assert.True(setup.Board.WifiHasPower);
+    }
+
     [Fact(DisplayName = "INV-078: Over WiFi the module stays on")]
     public async Task Over_WiFi_the_module_stays_on()
     {
