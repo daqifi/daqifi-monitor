@@ -16,11 +16,15 @@ On 2026-12-29, only on Linux and with the simulated board:
 - The monitor recorded over a serial port (a Linux pseudo terminal), to the card and straight to the computer at 1,000 Hz.
 - The clock check was run on seven files that two real boards recorded at 100 and 1,000 Hz. No step between two samples differed from the rate, so good data raises no false alarm there.
 
-Not checked: a real board with this version, a real USB port, a Mac, Windows and a real webhook.
+Not checked: a card that fails on a real board, Windows and a real webhook.
 
 Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with stand-ins for `launchctl`, `caffeinate` and `xattr`: install, update and uninstall worked, also with a space and an `&` in the path. It has not run on a Mac.
 
 From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
+
+More runs that night: with the module off, 8 of 8 clean. With it on and the board in a home network, 29 of 29 had errors or did not start. With it on and the board as its own access point, 4 of 4 were clean. The module is on again 2.5 seconds after a restart (3 of 3).
+
+Version 0.2.0 ran on a real board over USB the same night. Its first four files are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. That ran only with the simulated board.
 
 ## The web version, on one computer only
 

@@ -606,7 +606,7 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>The module has no power while the monitor records over USB. After it, the board is in the network again.</summary>
+    /// <summary>Over USB, the module has no power while the monitor records or reads the card. After it, the board is in the network again.</summary>
     private Task RestoreWifiAsync(Board board, CancellationToken ct) => SetWifiPowerAsync(board, true, ct);
 
     private async Task SetWifiPowerAsync(Board board, bool isOn, CancellationToken ct)
@@ -679,6 +679,8 @@ public sealed class MonitorEngine : IDisposable
             Change(s => s with { Current = null, ToCollect = [.. s.ToCollect, ended] });
         }
 
+        // After a loss of power the module is on, and it disturbs the reading of the card too.
+        await SetWifiPowerAsync(board, false, ct);
         foreach (var started in _saved.ToCollect.Where(f => retryBroken || f.BrokenDownloads < MaxBrokenDownloads))
         {
             // Counted before the try, so that it also holds when the connection ends or the computer stops.
@@ -923,7 +925,18 @@ public sealed class MonitorEngine : IDisposable
                 throw new MonitorException(refusal);
             }
 
-            await use(board, status);
+            await SetWifiPowerAsync(board, false, ct);
+            try
+            {
+                await use(board, status);
+            }
+            catch (BoardRefusedException)
+            {
+                await RestoreWifiAsync(board, ct);
+                throw;
+            }
+
+            await RestoreWifiAsync(board, ct);
         }, ct);
     }, ct);
 

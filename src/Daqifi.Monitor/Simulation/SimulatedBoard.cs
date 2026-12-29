@@ -106,6 +106,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
     public bool WifiHasPower => _wifiPower;
 
+    /// <summary>How often the card was read while the WiFi module had power. On a real board that fails at times.</summary>
+    public int CardReadsWithWifi { get; private set; }
+
     /// <summary>Whether the slot is empty for the board.</summary>
     public bool HasNoCard { get; set; }
 
@@ -360,6 +363,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
             if (CardLastsFor is { } lasts && Streaming && Interface == 2 && _time.GetUtcNow() >= _startedAt + lasts)
             {
                 LoseCardAt(_startedAt + lasts);
+            }
+
+            if (_wifiPower && command is "SYST:STOR:SD:GET" or "SYST:STOR:SD:LIS?")
+            {
+                CardReadsWithWifi++;
             }
 
             if (command == "SYST:STOR:SD:GET")
