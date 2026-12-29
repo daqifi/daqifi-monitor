@@ -15,8 +15,9 @@ The board records to its own card. A recording needs neither the network nor thi
 - INV-012 — Refuse a recording without inputs, with an input that the board does not have, or with a rate outside 1 to 1,000 samples per second.
 - INV-013 — Give each file a new name. Never write over a file on the card.
 - INV-014 — Say that a recording started only after the board confirmed it.
-- INV-015 — Keep no plan after the board refused a start. Do not try it again without the owner.
+- INV-015 — Keep no plan after the board refused the start on its card and straight to this computer. Do not try it again without the owner.
 - INV-016 — Keep the plan on the disk, so that a restart of the computer does not lose the recording.
+- INV-086 — When the card refuses the start, open it anew and try two more times. Then send the samples straight to this computer, and say so.
 
 ## Scenarios
 
@@ -24,7 +25,9 @@ The board records to its own card. A recording needs neither the network nor thi
 | --- | --- | --- |
 | The board is ready | The owner starts 3 inputs at 10 Hz | Record them to a file named by the time of the start. |
 | The card has a file with that name | The board gets the start | Refuse. Leave the file as it is. |
-| The card can't be written | The owner starts | Show the refusal. Record nothing and keep no plan. |
+| The card refuses the first start | The second one works | Record to the card. |
+| The card can't be written | The owner starts | Record straight to this computer, see [record without the card](record-without-card.md). |
+| The board refuses that too | The owner starts | Show the first refusal. Record nothing and keep no plan. |
 | A recording runs | The computer starts again | Go on with the same plan. Collect the file when it is due. |
 
 ## Board settings

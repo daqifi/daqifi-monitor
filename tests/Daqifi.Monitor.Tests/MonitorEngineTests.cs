@@ -187,6 +187,7 @@ public sealed class MonitorEngineTests
 
         Assert.Null(setup.Engine.View().Plan);
         Assert.Null(setup.Engine.View().Current);
+        Assert.Null(setup.Engine.View().CardTrouble);
     }
 
     [Fact(DisplayName = "INV-032: A stop holds also when the board can not be reached")]

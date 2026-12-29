@@ -24,7 +24,9 @@ From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0
 
 More runs that night: with the module off, 8 of 8 clean. With it on and the board set to join a network, 29 of 29 had errors or did not start. It also fails when the board finds no network. With it on and the board as its own access point, 4 of 4 were clean. The module is on again 2.5 seconds after a restart (3 of 3).
 
-Version 0.2.0 ran on a real board over USB the same night. Six of six files from the card and two of two that came straight to the Mac are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. On the same board, three starts in a row worked, and the module was on again after each stop.
+Version 0.2.0 ran on a real board over USB the same night. Six of six files from the card and two of two that came straight to the Mac are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. On the same board, three starts in a row worked, and the module was on again after each stop. Two recordings at 1,000 Hz straight to the Mac are complete. So is one whose monitor was killed and started again 45 seconds later.
+
+Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. That ran only with the simulated board.
 
 ## The web version, on one computer only
 

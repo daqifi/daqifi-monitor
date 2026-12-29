@@ -150,7 +150,19 @@ public sealed class LiveRecording
                 frame[1] = high;
             }
 
-            for (var done = prefix; done < frame.Length;)
+            var done = prefix;
+            if (low == '*')
+            {
+                // It can also be "**ERROR: ...". A sample begins with its time, never with another '*'.
+                frame[done] = await session.ReadByteAsync(_silence, ct);
+                if (frame[done++] == '*')
+                {
+                    var text = await session.ReadLineAsync(_silence, ct);
+                    throw new BoardRefusedException("the start of the recording", text.Replace("ERROR:", "", StringComparison.Ordinal).Trim());
+                }
+            }
+
+            while (done < frame.Length)
             {
                 var part = await session.ReadSomeAsync(frame.Length - done, _silence, ct);
                 part.CopyTo(frame.AsMemory(done));

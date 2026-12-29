@@ -272,6 +272,42 @@ public sealed class CardFailureTests
         Assert.True(setup.Board.WifiHasPower);
     }
 
+    [Theory(DisplayName = "INV-086: A card that refuses the first starts still gets the recording")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_card_that_refuses_the_first_starts_still_gets_the_recording(bool isUsb)
+    {
+        await using var setup = new TestSetup(isUsb: isUsb);
+        await setup.ConnectAsync();
+        setup.Board.CardRefusals = 2;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(2, setup.Board.Interface);
+        await setup.PassMinutesAsync(61);
+        Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
+    }
+
+    [Theory(DisplayName = "INV-086: When the card refuses every start, the samples come straight here")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task When_the_card_refuses_every_start_the_samples_come_straight_here(bool isUsb)
+    {
+        await using var setup = new TestSetup(isUsb: isUsb);
+        await setup.ConnectAsync();
+        setup.Board.CardRefusals = 3;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(isUsb ? 0 : 1, setup.Board.Interface);
+        Assert.NotNull(setup.Engine.View().Plan);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+
+        // The card gets its next try after an hour.
+        await setup.PassMinutesAsync(62);
+        Assert.Equal(2, setup.Board.Interface);
+    }
+
     [Fact(DisplayName = "INV-078: Over WiFi the module stays on")]
     public async Task Over_WiFi_the_module_stays_on()
     {
