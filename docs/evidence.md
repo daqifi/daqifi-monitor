@@ -18,6 +18,8 @@ On 2026-12-29, only on Linux and with the simulated board:
 
 Not checked: a real board with this version, a real USB port, a Mac, Windows and a real webhook.
 
+Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with stand-ins for `launchctl`, `caffeinate` and `xattr`: install, update and uninstall worked, also with a space and an `&` in the path. It has not run on a Mac.
+
 From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
 
 ## Shared recordings
