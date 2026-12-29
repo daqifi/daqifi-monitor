@@ -18,6 +18,7 @@ When the card fails again and again, the samples come straight to the computer, 
 - INV-076 — If the connection breaks off, finish the file, say what happened and start the next one at the next look.
 - INV-078 — Over a USB cable, switch the WiFi module of the board off before each recording, and on again after the stop. Wait 2 seconds before the start.
 - INV-085 — Over a USB cable, keep the module off while the monitor copies files from the card or reads its list.
+- INV-087 — Over a USB cable, start no recording on the card while the module is on. If the board refuses to switch it off, try again. After three failed starts, record straight to this computer.
 
 ## Scenarios
 

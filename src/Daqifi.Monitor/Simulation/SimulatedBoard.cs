@@ -89,6 +89,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>So many commands that switch the WiFi module off are still refused, as by a board that has just started.</summary>
+    public int WifiOffRefusals { get; set; }
+
     /// <summary>So many starts of a recording to the card are still refused, as a real board did over WiFi.</summary>
     public int CardRefusals { get; set; }
 
@@ -445,6 +448,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
             case "SYST:STOR:SD:ENA":
                 _sdEnabled = arguments == "1";
                 return "";
+            case "SYST:COMM:LAN:POW" when arguments == "0" && WifiOffRefusals > 0:
+                WifiOffRefusals--;
+                return Refuse("-200,\"Execution error\"");
             case "SYST:COMM:LAN:POW":
                 _wifiPower = arguments == "1";
                 return "";

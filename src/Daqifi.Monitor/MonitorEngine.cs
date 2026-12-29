@@ -667,7 +667,7 @@ public sealed class MonitorEngine : IDisposable
         }
         catch (BoardRefusedException e)
         {
-            // The recording can still work. If the card fails, the monitor sees that.
+            // For a copy or after a recording. A copy is checked, so it can be tried with the module on.
             Note(e.Message, isProblem: true);
         }
     }
@@ -890,8 +890,12 @@ public sealed class MonitorEngine : IDisposable
         Change(s => s with { Current = file });
         try
         {
-            // The module disturbs the card, and nobody needs it with a cable.
-            await SetWifiPowerAsync(board, false, ct);
+            // The module disturbs the card, and nobody needs it with a cable. If it stays on, the card gets no recording.
+            if (IsUsb)
+            {
+                await board.SetWifiPowerAsync(false, ct);
+            }
+
             if (_saved.CardTrouble is not null)
             {
                 await board.RestartCardAsync(ct);

@@ -308,6 +308,37 @@ public sealed class CardFailureTests
         Assert.Equal(2, setup.Board.Interface);
     }
 
+    [Theory(DisplayName = "INV-087: With the WiFi module on, no recording goes to the card over USB")]
+    [InlineData(3, 2)]
+    [InlineData(1000, 0)]
+    public async Task With_the_WiFi_module_on_no_recording_goes_to_the_card_over_USB(int refusals, int streamsTo)
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        setup.Board.WifiOffRefusals = refusals;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(streamsTo, setup.Board.Interface);
+        Assert.Equal(streamsTo == 0, setup.Board.WifiHasPower);
+    }
+
+    [Fact(DisplayName = "INV-087: A restarted board that keeps its WiFi module on records to the computer")]
+    public async Task A_restarted_board_that_keeps_its_WiFi_module_on_records_to_the_computer()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        setup.Board.LosePower();
+        setup.Board.WifiOffRefusals = 1000;
+        for (var i = 0; i < 5; i++)
+        {
+            await setup.PassMinutesAsync(1);
+            Assert.False(setup.Board is { Streaming: true, Interface: 2 });
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(0, setup.Board.Interface);
+    }
+
     [Fact(DisplayName = "INV-078: Over WiFi the module stays on")]
     public async Task Over_WiFi_the_module_stays_on()
     {
