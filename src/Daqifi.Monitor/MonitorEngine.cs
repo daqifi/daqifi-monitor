@@ -68,7 +68,7 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>For so long the card has to take all data until its trouble is over.</summary>
     private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
 
-    private static readonly TimeSpan _longestDetour = TimeSpan.FromHours(8);
+    private static readonly TimeSpan _longestWait = TimeSpan.FromHours(8);
 
     private readonly StateStore _store;
     private readonly RecordingLibrary _library;
@@ -376,7 +376,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
                 if (current is not null
-                    || (!status.Recording && _saved.ToCollect.Any(f => f.BrokenDownloads < MaxBrokenDownloads)))
+                    || (!status.Recording && _saved.ToCollect.Any(IsDue)))
                 {
                     await CollectAsync(board, retryBroken: false, ct);
                 }
@@ -388,7 +388,7 @@ public sealed class MonitorEngine : IDisposable
             else if (IsAroundCard)
             {
                 // The samples come straight here, and the card has its rest. This look is between two files.
-                if (current is not null || _saved.ToCollect.Any(f => f.BrokenDownloads < MaxBrokenDownloads))
+                if (current is not null || _saved.ToCollect.Any(IsDue))
                 {
                     await CollectAsync(board, retryBroken: false, ct);
                 }
@@ -539,7 +539,7 @@ public sealed class MonitorEngine : IDisposable
         trouble = trouble with { Text = problem, Failures = trouble.Failures + 1, DetourUntil = null };
         if (isLast || trouble.Failures >= FailuresBeforeDetour)
         {
-            var hours = Math.Min(Math.Pow(2, trouble.Detours), _longestDetour.TotalHours);
+            var hours = Math.Min(Math.Pow(2, trouble.Detours), _longestWait.TotalHours);
             trouble = trouble with { Detours = trouble.Detours + 1, DetourUntil = now.AddHours(hours) };
         }
 
@@ -758,8 +758,8 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// Stops the recording and copies what the monitor does not have yet. A file that does not come through
-    /// stays on the list for the next time. After some broken downloads it waits for the user or for a better
-    /// connection, so that it can't keep the board from recording.
+    /// stays on the list for the next time. After some broken downloads it waits longer and longer, so that it can't
+    /// keep the board from recording. It never leaves the list: a real board gave files that it had refused before.
     /// </summary>
     private async Task CollectAsync(Board board, bool retryBroken, CancellationToken ct)
     {
@@ -793,7 +793,7 @@ public sealed class MonitorEngine : IDisposable
     {
         // After a loss of power the module is on, and it disturbs the reading of the card too.
         await SetWifiPowerAsync(board, false, ct);
-        foreach (var started in _saved.ToCollect.Where(f => retryBroken || f.BrokenDownloads < MaxBrokenDownloads))
+        foreach (var started in _saved.ToCollect.Where(f => retryBroken || IsDue(f)).ToList())
         {
             // Counted before the try, so that it also holds when the connection ends or the computer stops.
             CountBroken(started.Name);
@@ -929,9 +929,15 @@ public sealed class MonitorEngine : IDisposable
         return false;
     }
 
+    /// <summary>After some broken downloads, the tries are 1, 2, 4 and then 8 hours apart.</summary>
+    private bool IsDue(StartedFile file) =>
+        file.BrokenDownloads < MaxBrokenDownloads
+        || file.LastTriedAt is not { } last
+        || _time.GetUtcNow() - last >= TimeSpan.FromHours(Math.Min(Math.Pow(2, file.BrokenDownloads - MaxBrokenDownloads), _longestWait.TotalHours));
+
     private void CountBroken(string name) => Change(s => s with
     {
-        ToCollect = s.ToCollect.Select(f => f.Name == name ? f with { BrokenDownloads = f.BrokenDownloads + 1 } : f).ToList(),
+        ToCollect = s.ToCollect.Select(f => f.Name == name ? f with { BrokenDownloads = f.BrokenDownloads + 1, LastTriedAt = _time.GetUtcNow() } : f).ToList(),
     });
 
     private void DropPlan()
