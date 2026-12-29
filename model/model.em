@@ -1,6 +1,7 @@
 model "DAQiFi Monitor"
 
 persona Owner
+persona Visitor
 
 context Board
 context Recording
@@ -374,5 +375,52 @@ storyline "See it on the web" after "Record and collect" {
 
   slice "Trouble after an alert" {
     view Trouble again from "Alert Sent"
+  }
+}
+
+storyline "Share a recording" after "See it on the web" {
+  slice "Share Recording" {
+    ui Share Button @Owner
+    command Share Recording note "slices/share-recording.md" {
+      file
+      "end date"
+    }
+    event Recording Shared @Web {
+      file
+      "end date"
+      link assigned
+    }
+  }
+
+  slice "List Links" {
+    view Links from "Recording Shared" note "slices/share-recording.md" {
+      file
+      "end date"
+    }
+    ui Link List @Owner
+  }
+
+  slice "Show Shared Recording" {
+    view Shared Recording from "Recording Shared" note "slices/show-shared-recording.md" {
+      file
+      link
+      "end date"
+    }
+    ui Shared Page @Visitor
+  }
+
+  slice "End Link" {
+    ui Link List @Owner
+    command End Link note "slices/share-recording.md" {
+      link
+    }
+    event Link Ended @Web {
+      link
+    }
+  }
+
+  slice "Links after an end" {
+    view Links again from "Link Ended"
+    ui Link List @Owner
   }
 }

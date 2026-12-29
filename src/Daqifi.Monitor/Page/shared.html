@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>A recording from a DAQiFi board</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><h1>DAQiFi recording</h1></header>
+  <main class="card">
+    <h2 id="title">Reading the recording…</h2>
+    <p id="health" hidden></p>
+    <div id="picture" class="picture"></div>
+    <p id="note" class="quiet"></p>
+    <div id="actions" class="actions" hidden><a class="button" href="csv" download>Save all samples as CSV</a></div>
+  </main>
+  <script src="chart.js"></script>
+  <script src="shared.js"></script>
+</body>
+</html>

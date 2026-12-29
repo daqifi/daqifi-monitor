@@ -20,6 +20,10 @@ Not checked: a real board with this version, a real USB port, a Mac, Windows and
 
 From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
 
+## Shared recordings
+
+On 2026-12-29, in Chromium on one computer: a link opened a recording for a visitor without a password, and ended when the owner ended it. A saved page opened from the disk without a server. No link has been used on a public server, and no file went anywhere.
+
 ## The web version, on one computer only
 
 - On 2026-12-28, a monitor with the simulated board sent its state and a recording to a web version on the same computer. The file arrived without a difference.

@@ -70,6 +70,12 @@ dotnet Daqifi.Monitor.dll --link https://monitor.example.com
 
 This is a first version. It has not run on a public server yet.
 
+## Share a recording
+
+"Share" at a recording gives you a page as one file. It opens in any browser, and you can send it by email. It has the pictures, but not every sample.
+
+On the web version, you can also make a link for some days. Whoever has it sees that recording without a password, and can save its samples. You can end a link at any time. The recording stays on your server.
+
 ## What to expect
 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.

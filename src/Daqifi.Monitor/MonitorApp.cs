@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Reflection;
 using System.Text;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
@@ -145,15 +144,13 @@ public static class MonitorApp
         foreach (var (path, file, type) in new[]
                  {
                      ("/", "index.html", "text/html; charset=utf-8"),
+                     ("/chart.js", "chart.js", "text/javascript; charset=utf-8"),
+                     ("/shared.js", "shared.js", "text/javascript; charset=utf-8"),
                      ("/app.js", "app.js", "text/javascript; charset=utf-8"),
                      ("/style.css", "style.css", "text/css; charset=utf-8"),
                  })
         {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Page/" + file)
-                               ?? throw new InvalidOperationException($"{file} is missing in the program.");
-            using var bytes = new MemoryStream();
-            stream.CopyTo(bytes);
-            var content = bytes.ToArray();
+            var content = Encoding.UTF8.GetBytes(SharedPage.Read(file));
             app.MapGet(path, () => Results.Bytes(content, type));
         }
     }
@@ -189,27 +186,37 @@ public static class MonitorApp
                 : Results.NotFound());
         app.MapGet("/api/recordings/{name}/preview", async (string name, RecordingLibrary library, CancellationToken ct) =>
             library.Find(name) is { } info ? Results.Ok(await library.GetPreviewAsync(info, ct)) : Results.NotFound());
-        app.MapGet("/api/recordings/{name}/csv", async (string name, RecordingLibrary library, HttpContext context) =>
+        app.MapGet("/api/recordings/{name}/page", async (string name, RecordingLibrary library, CancellationToken ct) =>
+            library.Find(name) is { } info
+                ? Results.File(
+                    Encoding.UTF8.GetBytes(SharedPage.ForFile(await SharedRecording.FromAsync(library, info, ct))),
+                    "text/html; charset=utf-8",
+                    Path.GetFileNameWithoutExtension(info.Name) + ".html")
+                : Results.NotFound());
+        app.MapGet("/api/recordings/{name}/csv", (string name, RecordingLibrary library, HttpContext context) =>
+            SendCsvAsync(library.Find(name), library, context));
+    }
+
+    internal static async Task SendCsvAsync(RecordingInfo? info, RecordingLibrary library, HttpContext context)
+    {
+        if (info is null)
         {
-            if (library.Find(name) is not { } info)
-            {
-                context.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
-            }
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
 
-            context.Response.ContentType = "text/csv; charset=utf-8";
-            context.Response.Headers.ContentDisposition = string.Create(
-                CultureInfo.InvariantCulture, $"attachment; filename=\"{Path.GetFileNameWithoutExtension(info.Name)}.csv\"");
+        context.Response.ContentType = "text/csv; charset=utf-8";
+        context.Response.Headers.ContentDisposition = string.Create(
+            CultureInfo.InvariantCulture, $"attachment; filename=\"{Path.GetFileNameWithoutExtension(info.Name)}.csv\"");
 
-            // The exporter writes some of its lines without waiting, and a long recording does not fit in memory.
-            if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
-            {
-                body.AllowSynchronousIO = true;
-            }
+        // The exporter writes some of its lines without waiting, and a long recording does not fit in memory.
+        if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
+        {
+            body.AllowSynchronousIO = true;
+        }
 
-            await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), 1 << 16);
-            await library.WriteCsvAsync(info, writer, context.RequestAborted);
-        });
+        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), 1 << 16);
+        await library.WriteCsvAsync(info, writer, context.RequestAborted);
     }
 
     private static async Task<IResult> DoAsync(Func<Task> action)
