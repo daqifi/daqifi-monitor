@@ -1,6 +1,8 @@
 #!/bin/sh
 # Installs DAQiFi Monitor for this user of the Mac. It then starts at each login,
 # starts again after a crash, and keeps the Mac awake while it runs.
+# If you quit it, it comes back. uninstall.command stops it for good.
+# It takes macOS's download mark off its own copy, which macOS would not start otherwise.
 # Run it again to update. The recordings and settings are not touched.
 set -eu
 from=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +46,9 @@ cd "$(dirname "$0")" || exit 1
 PATH="$PATH:/usr/local/share/dotnet:/opt/homebrew/bin:$HOME/.dotnet"
 # Awake as long as this process lives. The display may turn off.
 caffeinate -ims -w $$ &
+# This text goes to the log. Begin it anew when it has more than 10 MB.
+log="$HOME/Library/Logs/DAQiFi Monitor.log"
+if [ "$(wc -c < "$log")" -gt 10000000 ]; then : > "$log"; fi
 exec dotnet Daqifi.Monitor.dll
 RUN
 
@@ -78,7 +83,7 @@ until launchctl bootstrap "gui/$(id -u)" "$agent"; do
   sleep 3
 done
 tries=0
-until curl -s -o /dev/null http://127.0.0.1:8787/; do
+until curl -s http://127.0.0.1:8787/ | grep -q '<title>DAQiFi Monitor</title>'; do
   tries=$((tries + 1))
   if [ "$tries" -ge 60 ]; then
     echo "DAQiFi Monitor did not start. The reason is at the end of: $log"
@@ -87,3 +92,4 @@ until curl -s -o /dev/null http://127.0.0.1:8787/; do
   sleep 1
 done
 echo "DAQiFi Monitor runs, and starts at each login. Its page: http://localhost:8787"
+echo "If you quit it, it comes back. To stop it for good, run uninstall.command."
