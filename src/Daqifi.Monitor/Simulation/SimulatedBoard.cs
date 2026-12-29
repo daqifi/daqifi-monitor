@@ -89,6 +89,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>So many starts of a recording to the card are still refused, as a real board did over WiFi.</summary>
+    public int CardRefusals { get; set; }
+
     /// <summary>Whether the client is on the USB cable. A stream over USB comes to it between the answers then.</summary>
     public bool IsOnUsb { get; init; }
 
@@ -501,7 +504,15 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private string Start(int rate)
     {
         // A file that is there already is never written over without a yes to it.
-        if (_mask == 0 || (Interface == 2 && (!_sdEnabled || RefusesStart || HasNoCard || _files.ContainsKey("DAQiFi/" + _file))))
+        if (Interface == 2 && CardRefusals > 0)
+        {
+            // The board gives its card up with the refusal.
+            CardRefusals--;
+            (_sdEnabled, Interface) = (false, 0);
+            return Refuse("-200,\"Execution error\"");
+        }
+
+        if (_mask == 0 || RefusesStart || (Interface == 2 && (!_sdEnabled || HasNoCard || _files.ContainsKey("DAQiFi/" + _file))))
         {
             return Refuse("-200,\"Execution error\"");
         }

@@ -202,6 +202,7 @@ public sealed class MonitorEngine : IDisposable
 
         // The trouble of the last recording says nothing about this one: the owner can have changed the card.
         Change(s => s with { CardTrouble = null });
+        BoardRefusedException? refusal = null;
         await UseBoardAsync(async board =>
         {
             var status = Seen(await board.GetStatusAsync(ct));
@@ -218,19 +219,58 @@ public sealed class MonitorEngine : IDisposable
 
             if (!plan.WithoutCard)
             {
-                await StartFileAsync(board, plan, ct);
-                Seen(status with { Recording = true });
+                refusal = await StartOnCardAsync(board, plan, ct);
+                Seen(status with { Recording = refusal is null });
             }
         }, ct);
         if (plan.WithoutCard)
         {
             await StartLiveAsync(plan, ct);
         }
+        else if (refusal is not null)
+        {
+            try
+            {
+                await StartLiveAsync(plan, ct);
+            }
+            catch (Exception e) when (IsExpected(e))
+            {
+                // Then it was not the card. What the board said first tells more.
+                Change(s => s with { CardTrouble = null });
+                throw refusal;
+            }
+        }
 
         // Saved only now: a plan that the board refuses would be tried again and again.
         Change(s => s with { Plan = plan });
         Note(string.Create(CultureInfo.InvariantCulture, $"Recording started: {Describe(plan)}."));
     }, ct);
+
+    /// <summary>
+    /// A card can refuse a start and take the next one. Returns the first refusal if it takes none: then the samples
+    /// have to come straight here.
+    /// </summary>
+    private async Task<BoardRefusedException?> StartOnCardAsync(Board board, RecordingPlan plan, CancellationToken ct)
+    {
+        BoardRefusedException? first = null;
+        while (true)
+        {
+            try
+            {
+                await StartFileAsync(board, plan, ct);
+                return null;
+            }
+            catch (BoardRefusedException e)
+            {
+                first ??= e;
+                CardFailed($"The board can't start the recording on its SD card. {e.Message}.");
+                if (_saved.CardTrouble!.DetourUntil is not null)
+                {
+                    return first;
+                }
+            }
+        }
+    }
 
     public async Task StopAsync(CancellationToken ct)
     {
@@ -542,6 +582,11 @@ public sealed class MonitorEngine : IDisposable
             if (_saved.Current is { IsLive: true } failed)
             {
                 _library.FinishLive(failed.Name, null);
+                if (e is BoardRefusedException)
+                {
+                    // Nothing streams. After a lost connection, the next look has to end the stream.
+                    Change(s => s with { Current = null });
+                }
             }
 
             Failed(e.Message);
