@@ -22,9 +22,9 @@ Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with 
 
 From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
 
-More runs that night: with the module off, 8 of 8 clean. With it on and the board in a home network, 29 of 29 had errors or did not start. With it on and the board as its own access point, 4 of 4 were clean. The module is on again 2.5 seconds after a restart (3 of 3).
+More runs that night: with the module off, 8 of 8 clean. With it on and the board set to join a network, 29 of 29 had errors or did not start. It also fails when the board finds no network. With it on and the board as its own access point, 4 of 4 were clean. The module is on again 2.5 seconds after a restart (3 of 3).
 
-Version 0.2.0 ran on a real board over USB the same night. Its first four files are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. That ran only with the simulated board.
+Version 0.2.0 ran on a real board over USB the same night. Six of six files from the card and two of two that came straight to the Mac are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. On the same board, three starts in a row worked, and the module was on again after each stop.
 
 ## The web version, on one computer only
 

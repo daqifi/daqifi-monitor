@@ -32,7 +32,7 @@ When the card fails again and again, the samples come straight to the computer, 
 
 It shares a bus with the card. In a small test on two boards, 4 of 4 recordings were clean with the module off, and 4 of 4 had 12 to 15 errors with it on (2026-12-29, firmware 3.10.0). The setting `LAN:ENAbled 0` is not enough, because the module keeps its power. `LAN:POWer 0` takes it away.
 
-More runs gave 8 of 8 clean recordings with the module off, and errors or no start in 29 of 29 with it on. The errors came while the board was in a home network. As its own access point, 4 of 4 were clean. Without a wait after the module went off, 1 of 3 recordings did not start. Copies and lists failed at times with the module on.
+More runs gave 8 of 8 clean recordings with the module off, and errors or no start in 29 of 29 with it on. The errors came when the board was set to join a network, also when it got no connection. As its own access point, 4 of 4 were clean. Without a wait after the module went off, 1 of 3 recordings did not start. Copies and lists failed at times with the module on.
 
 ## Limits
 
