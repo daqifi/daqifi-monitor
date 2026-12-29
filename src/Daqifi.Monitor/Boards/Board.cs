@@ -170,9 +170,15 @@ public sealed class Board(BoardSession session)
             return;
         }
 
-        await session.DoAsync($"SYST:COMM:LAN:POW {wanted}", ct);
-        for (var i = 0; i < 10 && await session.AskAsync("SYST:COMM:LAN:POW?", ct) != wanted; i++)
+        // A board that has just started can refuse this for a moment.
+        await WhenCardIsFreeAsync(() => session.DoAsync($"SYST:COMM:LAN:POW {wanted}", ct), ct);
+        for (var i = 0; await session.AskAsync("SYST:COMM:LAN:POW?", ct) != wanted; i++)
         {
+            if (i == 10)
+            {
+                throw new BoardRefusedException($"to switch its WiFi module {(isOn ? "on" : "off")}", "it did not change");
+            }
+
             await Task.Delay(BusyRetryDelay, ct);
         }
 

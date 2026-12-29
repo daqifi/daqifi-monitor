@@ -28,6 +28,8 @@ Version 0.2.0 ran on a real board over USB the same night. Six of six files from
 
 Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. That ran only with the simulated board.
 
+After a restart of the board, 0.2.2 copied the file that was cut, marked its missing end and recorded again after 9 seconds. The recording had been stopped before the restart, so a real loss of power is not tested. Right after a restart, the board can refuse to switch its WiFi module off (-200). Version 0.2.3 then tries again, and does not record to the card while the module is on.
+
 ## The web version, on one computer only
 
 - On 2026-12-28, a monitor with the simulated board sent its state and a recording to a web version on the same computer. The file arrived without a difference.
