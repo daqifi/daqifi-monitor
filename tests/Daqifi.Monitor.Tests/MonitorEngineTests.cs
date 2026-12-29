@@ -328,7 +328,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Engine.View().Online);
     }
 
-    [Fact(DisplayName = "INV-006: A look during a recording asks only what the board answers then")]
+    [Fact(DisplayName = "INV-006, INV-068: A look during a recording asks only what the board answers then")]
     public async Task A_look_during_a_recording_asks_only_what_the_board_answers_then()
     {
         await using var setup = new TestSetup();
@@ -339,7 +339,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_minute);
 
         Assert.Equal(
-            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STR:INT?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
+            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STR:INT?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
             setup.Board.Commands.Skip(before).Distinct().Order(StringComparer.Ordinal));
     }
 

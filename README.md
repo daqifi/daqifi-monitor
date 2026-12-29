@@ -2,13 +2,13 @@
 
 Records on a DAQiFi Nyquist board, and brings the recordings to you wherever you are.
 
-The board writes to its own SD card, so a recording goes on when the network fails. A small program on a computer in the same network collects the files. You open its page on your phone or on another computer.
+The board writes to its own SD card, so a recording goes on when the network fails. A small program on a computer collects the files, over a USB cable or the network. You open its page on your phone or on another computer.
 
-This is the first version. It is tested on a simulated board, not yet on a real one.
+This is an early version. [What we know](docs/evidence.md) says what was tested.
 
 ## Start it
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), or its ASP.NET Core runtime for the packaged version, and a board with firmware 3.10.0 or newer, an SD card (FAT32) and a WiFi connection.
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), or its ASP.NET Core runtime for the packaged version, and a board with firmware 3.10.0 or newer and an SD card (FAT32). Connect it with a USB cable if you can, or over WiFi.
 
 ```sh
 dotnet run --project src/Daqifi.Monitor -- --demo   # a look at it, with a simulated board
@@ -18,6 +18,26 @@ dotnet run --project src/Daqifi.Monitor             # with your board
 Open <http://localhost:8787>, choose "Find boards" and connect. Recordings and settings are in the folder `DAQiFi Monitor` in your home folder.
 
 On a Mac, `start.command` of the packaged version starts it and keeps the Mac awake.
+
+## Use a USB cable if you can
+
+With firmware 3.10.0, the SD card can have write errors while the WiFi module of the board has power. On a cable, the monitor turns the module off during a recording. The board is then not in the network until you stop the recording or cut its power.
+
+Over WiFi only, the module has to stay on. The monitor notices a card that fails, but it can't prevent it.
+
+## When the card fails
+
+The board goes on sampling when its card takes nothing, so it looks healthy. The monitor compares its counters every minute. When the card fails, it copies what is there, opens the card anew and starts the next file. After three failures, the samples come straight to the computer for an hour, and then the card gets another try.
+
+Each recording is checked for gaps. "Complete" means that no sample is missing, except at most the last second.
+
+To get a message when something is wrong, run this once, and then start the monitor again:
+
+```sh
+dotnet Daqifi.Monitor.dll --alerts   # asks for a webhook address, for example of Slack
+```
+
+The computer itself can't tell you that it has no power or no internet. The web version can.
 
 ## Use it from anywhere
 
@@ -54,7 +74,7 @@ This is a first version. It has not run on a public server yet.
 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.
 - During a recording you see the state of the board, but not its readings. They come with the next collection.
-- Without a network the board goes on recording. The monitor collects the file when the board is back.
+- Without a network the board goes on recording to its card. The monitor collects the file when the board is back. A recording without the card ends when the connection does.
 - After a restart of the board or of the computer, the monitor starts the recording again.
 - A file counts as collected only if the board sent all of it. Nothing on the SD card is deleted or written over.
 - The monitor fetches its own files by name. It reads the list of the card only when you ask: with many files, that list can come cut off over WiFi, and a board has stopped answering after one.

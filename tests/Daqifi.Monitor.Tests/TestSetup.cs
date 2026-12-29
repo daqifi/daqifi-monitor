@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
@@ -28,12 +29,11 @@ internal sealed class TestSetup : IAsyncDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-test-").FullName;
 
-    private readonly long _splitsAt;
+    private const string UsbPort = "/dev/ttyTEST";
 
-    public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize)
+    public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize, bool isUsb = false)
     {
-        _splitsAt = splitsAt;
-        Board = new SimulatedBoard(Time) { SplitsAt = splitsAt };
+        Board = new SimulatedBoard(Time) { SplitsAt = splitsAt, IsOnUsb = isUsb };
         (Library, Engine) = Open();
     }
 
@@ -52,7 +52,7 @@ internal sealed class TestSetup : IAsyncDisposable
         (Library, Engine) = Open();
     }
 
-    public Task ConnectAsync() => Engine.ConnectAsync("127.0.0.1", Board.Port, default);
+    public Task ConnectAsync() => Engine.ConnectAsync(Board.IsOnUsb ? UsbPort : "127.0.0.1", Board.Port, default);
 
     public async Task<BoardSession> SessionAsync() => await BoardSession.OpenAsync("127.0.0.1", Board.Port, default);
 
@@ -60,6 +60,30 @@ internal sealed class TestSetup : IAsyncDisposable
     {
         Time.Pass(time);
         await Engine.TickAsync(default);
+    }
+
+    /// <summary>One look a minute, as the monitor does it.</summary>
+    public async Task PassMinutesAsync(int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            await PassAsync(TimeSpan.FromMinutes(1));
+            if (Engine.View().LiveRows is not null)
+            {
+                // The samples of this minute are under way.
+                await Eventually(() => Engine.View().LiveRows is null || Board.SentRows <= Engine.View().LiveRows);
+            }
+        }
+    }
+
+    public static async Task Eventually(Func<bool> isTrue)
+    {
+        for (var i = 0; i < 500 && !isTrue(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(isTrue());
     }
 
     public string[] Recordings() => Board.Files.Keys.Where(k => k.EndsWith(".bin", StringComparison.Ordinal)).ToArray();
@@ -78,7 +102,28 @@ internal sealed class TestSetup : IAsyncDisposable
             new StateStore(Path.Combine(_folder, "monitor.json")), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             RetryDelay = TimeSpan.FromMilliseconds(20),
-            SplitsAt = _splitsAt,
+            Open = async (host, port, stopsStream, ct) =>
+            {
+                if (host != UsbPort)
+                {
+                    return await BoardSession.OpenAsync(host, port, ct);
+                }
+
+                // The cable of the simulated board is a TCP connection too, with the rules of a cable.
+                var client = new TcpClient();
+                try
+                {
+                    await client.ConnectAsync("127.0.0.1", Board.Port, ct);
+                }
+                catch (SocketException e)
+                {
+                    client.Dispose();
+                    throw new BoardUnreachableException("No cable.", e);
+                }
+
+                return await BoardSession.GreetAsync(client, client.GetStream(), isUsb: true, stopsStream, ct);
+            },
+            LastWait = TimeSpan.FromMilliseconds(100),
         });
     }
 }

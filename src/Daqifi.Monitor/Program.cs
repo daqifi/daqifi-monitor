@@ -22,6 +22,12 @@ try
         return 0;
     }
 
+    if (options.AlertSetup)
+    {
+        await MonitorAlerts.SetUpAsync(options, Console.In, Console.Out);
+        return 0;
+    }
+
     if (options.LinkTo is not null)
     {
         WebApp.Link(options, Console.In, Console.Out);

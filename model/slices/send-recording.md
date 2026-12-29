@@ -9,7 +9,7 @@ covers: find-missing-recordings
 
 # Send a recording
 
-The server says which recordings it does not have. The monitor sends them one after the other, the newest first.
+The server says which recordings it does not have. The monitor sends them one after the other, the newest first. It offers a recording after its check for gaps, so that the result goes with it.
 
 ## Invariants
 

@@ -1,0 +1,194 @@
+using Daqifi.Core.Communication.Messages;
+using Daqifi.Monitor.Boards;
+using Google.Protobuf;
+
+namespace Daqifi.Monitor.Recordings;
+
+/// <summary>
+/// A recording that the board sends here while it measures, for a card that can't take it. The file has the same
+/// form as one from the card. It keeps the connection for as long as it runs.
+/// </summary>
+public sealed class LiveRecording
+{
+    private const int MaxFrame = 4096;
+
+    /// <summary>One sample a second is the slowest rate, so this is no pause between two samples.</summary>
+    private static readonly TimeSpan _silence = TimeSpan.FromSeconds(30);
+
+    private readonly BoardSession _session;
+    private readonly FileStream _file;
+    private readonly CancellationTokenSource _end = new();
+    private readonly Task _reading;
+    private volatile string? _fault;
+    private long _rows;
+
+    private LiveRecording(BoardSession session, FileStream file)
+    {
+        (_session, _file) = (session, file);
+        _reading = Task.Run(ReadAsync);
+    }
+
+    public long Rows => Interlocked.Read(ref _rows);
+
+    public bool HasEnded => _reading.IsCompleted;
+
+    /// <summary>Why it ended by itself, or null.</summary>
+    public string? Fault => _fault;
+
+    /// <summary>How long the last samples may take to arrive after the stop.</summary>
+    public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Starts the stream. The session belongs to the recording then.</summary>
+    public static async Task<LiveRecording> StartAsync(
+        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, CancellationToken ct)
+    {
+        FileStream? file = null;
+        try
+        {
+            await new Board(session) { BusyRetryDelay = busyWait }.StartStreamAsync(request, isUsb, ct);
+
+            // The board begins with samples or with an error. The first byte of a sample is its length.
+            var first = await ReadFrameAsync(session, ct);
+            file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 14);
+            HeaderOf(request, board).WriteDelimitedTo(file);
+            await file.WriteAsync(first, ct);
+            await file.FlushAsync(ct);
+            return new LiveRecording(session, file) { LastWait = lastWait, _rows = 1 };
+        }
+        catch
+        {
+            if (file is not null)
+            {
+                await file.DisposeAsync();
+                File.Delete(path);
+            }
+
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Ends the stream, and keeps what still comes.</summary>
+    public async Task StopAsync()
+    {
+        try
+        {
+            if (!HasEnded)
+            {
+                _end.CancelAfter(LastWait);
+                await _session.SendAsync("SYST:STR:STOP", CancellationToken.None);
+            }
+        }
+        catch (BoardUnreachableException)
+        {
+            // Then the board ends the stream by itself.
+        }
+
+        await _reading;
+        await _session.DisposeAsync();
+        _end.Dispose();
+    }
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            var flushedAt = Environment.TickCount64;
+            while (true)
+            {
+                await _file.WriteAsync(await ReadFrameAsync(_session, _end.Token));
+                Interlocked.Increment(ref _rows);
+
+                // So that a stop of the computer loses seconds, not hours.
+                if (Environment.TickCount64 - flushedAt > 5000)
+                {
+                    await _file.FlushAsync();
+                    flushedAt = Environment.TickCount64;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The stop.
+        }
+        catch (Exception e) when (e is BoardUnreachableException or IOException)
+        {
+            // The connection also ends when the board closes it right after a stop.
+            _fault = _end.IsCancellationRequested ? null : e.Message;
+        }
+        finally
+        {
+            try
+            {
+                await _file.DisposeAsync();
+            }
+            catch (IOException e)
+            {
+                _fault ??= e.Message;
+            }
+        }
+    }
+
+    /// <summary>One sample with its length in front, as it is in a file of the card.</summary>
+    private static async Task<byte[]> ReadFrameAsync(BoardSession session, CancellationToken ct)
+    {
+        while (true)
+        {
+            var low = await session.ReadByteAsync(_silence, ct);
+            var high = low >= 0x80 ? await session.ReadByteAsync(_silence, ct) : (byte)0;
+            var length = (low & 0x7F) | (high << 7);
+            if (length is 0 or > MaxFrame || high >= 0x80)
+            {
+                throw new BoardUnreachableException("The board sent something that is not a sample.");
+            }
+
+            var prefix = low >= 0x80 ? 2 : 1;
+            var frame = new byte[prefix + length];
+            frame[0] = low;
+            if (prefix == 2)
+            {
+                frame[1] = high;
+            }
+
+            for (var done = prefix; done < frame.Length;)
+            {
+                var part = await session.ReadSomeAsync(frame.Length - done, _silence, ct);
+                part.CopyTo(frame.AsMemory(done));
+                done += part.Length;
+            }
+
+            DaqifiOutMessage message;
+            try
+            {
+                message = DaqifiOutMessage.Parser.ParseFrom(frame, prefix, length);
+            }
+            catch (InvalidProtocolBufferException e)
+            {
+                throw new BoardUnreachableException("The board sent something that is not a sample.", e);
+            }
+
+            // The board can also send its state in between.
+            if (message.MsgTimeStamp != 0 && (message.AnalogInData.Count > 0 || message.AnalogInDataFloat.Count > 0 || message.DigitalData.Length > 0))
+            {
+                return frame;
+            }
+        }
+    }
+
+    /// <summary>What the board writes at the start of a file on its card. Without the serial number.</summary>
+    private static DaqifiOutMessage HeaderOf(RecordingRequest request, BoardStatus board)
+    {
+        var mask = request.Channels.Aggregate(0, (sum, channel) => sum | (1 << channel));
+        var c = board.Configuration;
+        return new DaqifiOutMessage
+        {
+            TimestampFreq = c.TimestampFrequencyHz,
+            AnalogInPortNum = (uint)c.AnalogPortCount,
+            DigitalPortNum = (uint)c.DigitalPortCount,
+            AnalogInRes = c.FullScaleCount,
+            AnalogInPortEnabled = ByteString.CopyFrom((byte)mask, (byte)(mask >> 8)),
+            DevicePn = board.Model,
+            DeviceFwRev = board.Firmware,
+        };
+    }
+}

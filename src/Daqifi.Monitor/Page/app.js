@@ -138,14 +138,21 @@ function renderWeb() {
 function renderBoard(m) {
   const b = m.board;
   const recording = !!(b?.recording || (m.plan && m.current));
-  $('headline').textContent = m.plan && m.current ? 'Recording' : b?.recording ? 'Recording, started by another program'
+  const live = !!m.current?.isLive;
+  $('headline').textContent = m.plan && live ? `Recording straight to the computer, over ${m.isUsb ? 'USB' : 'WiFi'}` : m.plan && m.current ? 'Recording' : b?.recording ? 'Recording, started by another program'
     : b?.streamsElsewhere ? 'In use by another program' : m.plan ? 'Between two files' : m.activity ? 'Working' : b ? 'Ready' : 'No contact yet';
   const plan = m.plan;
   $('subline').textContent = plan
     ? [plan.label, `${plan.channels.map(c => `AI${c}`).join(', ')}${plan.digital ? ' and digital' : ''} at ${plan.rateHz} Hz`].filter(Boolean).join(' · ')
     : b ? `${b.model} with firmware ${b.firmware}` : '';
   say('problem', m.problem
-    ? `${m.problem}${m.lastSeenAt ? ` Last contact ${when(m.lastSeenAt)}.` : ''}${recording ? ' The board goes on recording to its card without the network.' : ''}`
+    ? `${m.problem}${m.lastSeenAt ? ` Last contact ${when(m.lastSeenAt)}.` : ''}${recording && !live ? ' The board goes on recording to its card without the monitor.' : ''}`
+    : null);
+  const trouble = m.plan && m.cardTrouble;
+  say('card-problem', trouble
+    ? `The SD card is in trouble since ${when(trouble.since)}. ${trouble.text} ${trouble.detourUntil
+      ? `The samples come straight to the computer. The card gets its next try ${when(trouble.detourUntil)}.`
+      : 'The monitor started a new file on the card.'} Data is missing.`
     : null);
 
   $('activity').hidden = !m.activity;
@@ -158,10 +165,11 @@ function renderBoard(m) {
 
   const facts = [];
   if (plan && m.current) facts.push(['This file since', when(m.current.startedAt)]);
-  if (plan) facts.push(['Next collection', m.nextCollectionAt ? when(m.nextCollectionAt) : 'when you ask']);
+  if (live && m.liveRows != null) facts.push(['Samples in this file', m.liveRows.toLocaleString()]);
+  if (plan) facts.push([live ? 'Next file' : 'Next collection', m.nextCollectionAt ? when(m.nextCollectionAt) : 'when you ask']);
   if (m.lastCollectedAt) facts.push(['Last collection', when(m.lastCollectedAt)]);
   if (b) facts.push(['Battery', `${b.batteryPercent} %`]);
-  if (m.space) {
+  if (m.space && !live) {
     const left = plan ? m.space.free / (rowSize(plan.channels.length, plan.digital) * plan.rateHz) : null;
     facts.push(['Free on the card', bytes(m.space.free) + (left && left < 30 * 86400 ? `, about ${length(left)}` : '')]);
   }
@@ -198,9 +206,10 @@ function renderEstimate() {
   const perSecond = rowSize(inputs, $('digital').checked) * Number($('rate').value);
   const every = Number($('every').value);
   // About 290 KB per second, measured by the firmware tests, and some seconds to stop and start.
+  const withoutCard = $('target').value === 'computer';
   const pause = every ? 5 + perSecond * every * 60 / 290e3 : 0;
   $('estimate').textContent = `About ${bytes(perSecond * 86400)} per day.`
-    + (every ? ` The recording pauses for about ${length(pause)} at each collection, because the board can't record and send at the same time.` : '');
+    + (withoutCard ? ' While the monitor or the connection is down, nothing is recorded.' : every ? ` The recording pauses for about ${length(pause)} at each collection, because the board can't record and send at the same time.` : '');
 }
 
 // A list is built again only if it changed, so that an open picture and the focus stay.
@@ -216,10 +225,13 @@ function renderRecordings() {
   const all = state.recordings;
   $('no-recordings').hidden = all.length > 0;
   $('more').hidden = showAll || all.length <= 8;
-  list('recordings', showAll ? all : all.slice(0, 8), r => [r.name, r.size, day(r.startedAt ?? r.downloadedAt)], r => {
+  list('recordings', showAll ? all : all.slice(0, 8), r => [r.name, r.size, day(r.startedAt ?? r.downloadedAt), r.toCheck, r.health], r => {
     const item = make('li');
     const text = make('p');
     text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
+    const [mark, words] = health(r);
+    const checked = make('span', mark, { class: `health ${r.health?.state.toLowerCase() ?? ''}` });
+    text.append(make('br'), checked, words ? ` ${words}` : '');
     const path = `api/recordings/${encodeURIComponent(r.name)}`;
     const view = make('button', opened.has(r.name) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(r.name) });
     const picture = opened.get(r.name) ?? make('div', null, { class: 'picture' });
@@ -239,6 +251,10 @@ function renderRecordings() {
     return item;
   });
 }
+
+// Only a check that found nothing makes a recording complete.
+const health = r => r.toCheck ? ['Being checked for gaps', ''] : !r.health ? ['Not checked for gaps', '']
+  : r.health.state === 'Complete' ? ['Complete', ''] : [r.health.state === 'Gaps' ? 'Has gaps:' : 'Not known if complete:', r.health.text];
 
 function renderCard(m) {
   // The monitor names a file without the folder of the recordings, and the list has it.
@@ -364,6 +380,7 @@ $('start-form').addEventListener('submit', e => {
   act('start-answer', () => ask('api/start', {
     channels: chosen(),
     digital: $('digital').checked,
+    withoutCard: $('target').value === 'computer',
     rateHz: Number($('rate').value),
     collectEveryMinutes: $('every').value ? Number($('every').value) : null,
     label: $('label').value.trim() || null,

@@ -22,14 +22,35 @@ public sealed record MonitorView(
     CardSpace? Space,
     IReadOnlyList<CardFile>? CardFiles,
     Activity? Activity,
-    IReadOnlyList<MonitorEvent> Events);
+    IReadOnlyList<MonitorEvent> Events)
+{
+    /// <summary>Whether the board is on a USB cable.</summary>
+    public bool IsUsb { get; init; }
+
+    public CardTrouble? CardTrouble { get; init; }
+
+    /// <summary>The samples of a recording that comes straight to this computer.</summary>
+    public long? LiveRows { get; init; }
+}
+
+/// <summary>How the card did since the start of the file, as far as the looks at it can tell.</summary>
+internal sealed record CardWatch(string File, StreamCounters Last, DateTimeOffset GoodSince)
+{
+    public int BadLooks { get; init; }
+
+    /// <summary>What the board had streamed when the card last got something.</summary>
+    public long StreamedAtLastWrite { get; init; }
+
+    public bool HasLost { get; init; }
+}
 
 /// <summary>A request that can't be done as asked. The message is for the user.</summary>
 public sealed class MonitorException(string message) : Exception(message);
 
 /// <summary>
 /// Keeps the board recording and brings its files here. The board can't send a file while it records, so
-/// a collection stops the recording, copies the file and starts the next one.
+/// a collection stops the recording, copies the file and starts the next one. When the card of the board fails,
+/// the samples come straight to this computer for a while.
 /// One operation at a time talks to the board.
 /// </summary>
 public sealed class MonitorEngine : IDisposable
@@ -38,6 +59,16 @@ public sealed class MonitorEngine : IDisposable
     private const int FailuresBeforeSearch = 3;
     private const int FailuresBetweenSearches = 15;
     private const int MaxBrokenDownloads = 3;
+    private const int BadLooksBeforeRestart = 3;
+    private const int FailuresBeforeDetour = 3;
+
+    /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
+    private const long EnoughToWrite = 4096;
+
+    /// <summary>For so long the card has to take all data until its trouble is over.</summary>
+    private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
+
+    private static readonly TimeSpan _longestDetour = TimeSpan.FromHours(8);
 
     private readonly StateStore _store;
     private readonly RecordingLibrary _library;
@@ -55,6 +86,8 @@ public sealed class MonitorEngine : IDisposable
     private CardSpace? _space;
     private IReadOnlyList<CardFile>? _cardFiles;
     private Activity? _activity;
+    private CardWatch? _watch;
+    private LiveRecording? _live;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
     {
@@ -65,8 +98,12 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>The size at which the board goes on in the next file.</summary>
-    public long SplitsAt { get; init; } = Board.MaxFileSize;
+    /// <summary>How long the last samples of a stream may take to arrive after its stop.</summary>
+    public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Opens a connection to a board. The last argument says whether to end a stream that nobody reads.</summary>
+    internal Func<string, int, bool, CancellationToken, Task<BoardSession>> Open { get; init; } =
+        (host, port, stopsStream, ct) => BoardSession.OpenAsync(host, port, ct, stopsStream);
 
     public MonitorView View()
     {
@@ -86,7 +123,12 @@ public sealed class MonitorEngine : IDisposable
                 _space,
                 _cardFiles,
                 _activity,
-                _saved.Events);
+                _saved.Events)
+            {
+                IsUsb = IsUsb,
+                CardTrouble = _saved.CardTrouble,
+                LiveRows = _live?.Rows,
+            };
         }
     }
 
@@ -106,7 +148,11 @@ public sealed class MonitorEngine : IDisposable
 
             try
             {
-                await LookAsync(ct);
+                if (!await IsLiveGoodAsync())
+                {
+                    await LookAsync(ct);
+                    await StartLiveAsync(ct);
+                }
             }
             catch (BoardUnreachableException) when (_failures % FailuresBetweenSearches == FailuresBeforeSearch)
             {
@@ -122,6 +168,8 @@ public sealed class MonitorEngine : IDisposable
         {
             _board.Release();
         }
+
+        await CheckRecordingsAsync(ct);
     }
 
     public Task ConnectAsync(string host, int port, CancellationToken ct) => WithBoardAsync(async () =>
@@ -134,14 +182,14 @@ public sealed class MonitorEngine : IDisposable
         var status = await UseBoardAsync(host, port, board => board.GetStatusAsync(ct), ct);
         lock (_lock)
         {
-            (_status, _space, _cardFiles) = (status, null, null);
+            (_status, _space, _cardFiles, _watch) = (status, null, null, null);
         }
 
-        Change(s => s with { Host = host, Port = port, Serial = status.Serial });
-        Note($"Connected to the board at {host}.");
+        Change(s => s with { Host = host, Port = port, Serial = status.Serial, CardTrouble = null });
+        Note(IsUsb ? $"Connected to the board on the USB cable, {host}." : $"Connected to the board at {host}.");
         if (!status.Recording && !status.StreamsElsewhere)
         {
-            await UseBoardAsync(board => ReadSpaceAsync(board, ct), ct);
+            await UseBoardAsync(board => TryReadSpaceAsync(board, ct), ct);
         }
     }, ct);
 
@@ -152,6 +200,8 @@ public sealed class MonitorEngine : IDisposable
             throw new MonitorException("The board records already. Stop that recording first.");
         }
 
+        // The trouble of the last recording says nothing about this one: the owner can have changed the card.
+        Change(s => s with { CardTrouble = null });
         await UseBoardAsync(async board =>
         {
             var status = Seen(await board.GetStatusAsync(ct));
@@ -166,12 +216,20 @@ public sealed class MonitorEngine : IDisposable
                 throw new MonitorException("The board records already. Another program started it.");
             }
 
-            await StartFileAsync(board, plan, ct);
-            // Saved only now: a plan that the board refuses would be tried again and again.
-            Change(s => s with { Plan = plan });
-            Seen(status with { Recording = true });
-            Note(string.Create(CultureInfo.InvariantCulture, $"Recording started: {Describe(plan)}."));
+            if (!plan.WithoutCard)
+            {
+                await StartFileAsync(board, plan, ct);
+                Seen(status with { Recording = true });
+            }
         }, ct);
+        if (plan.WithoutCard)
+        {
+            await StartLiveAsync(plan, ct);
+        }
+
+        // Saved only now: a plan that the board refuses would be tried again and again.
+        Change(s => s with { Plan = plan });
+        Note(string.Create(CultureInfo.InvariantCulture, $"Recording started: {Describe(plan)}."));
     }, ct);
 
     public async Task StopAsync(CancellationToken ct)
@@ -182,70 +240,69 @@ public sealed class MonitorEngine : IDisposable
         await WithBoardAsync(async () =>
         {
             DropPlan();
+            await EndLiveAsync();
             await UseBoardAsync(async board =>
             {
-                ThrowIfInUse(Seen(await board.GetStatusAsync(ct)));
+                await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
                 await CollectAsync(board, retryBroken: true, ct);
+                await RestoreWifiAsync(board, ct);
             }, ct);
         }, ct);
     }
 
     /// <summary>Collects the files now. A recording goes on in a new file.</summary>
-    public Task CollectNowAsync(CancellationToken ct) => WithBoardAsync(
-        () => UseBoardAsync(async board =>
+    public Task CollectNowAsync(CancellationToken ct) => WithBoardAsync(async () =>
+    {
+        await EndLiveAsync();
+        await UseBoardAsync(async board =>
         {
-            ThrowIfInUse(Seen(await board.GetStatusAsync(ct)));
+            await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
             await CollectAndGoOnAsync(board, retryBroken: true, ct);
-        }, ct),
-        ct);
+        }, ct);
+        await StartLiveAsync(ct);
+    }, ct);
 
     /// <summary>Copies one file of the card, also one that another program recorded.</summary>
-    public Task FetchAsync(string cardPath, CancellationToken ct) => WithBoardAsync(
-        () => UseBoardAsync(async board =>
+    public Task FetchAsync(string cardPath, CancellationToken ct) => WithIdleBoardAsync(
+        "The board can't send files while it records. Use \"Collect now\".",
+        async (board, status) =>
         {
-            var status = Seen(await board.GetStatusAsync(ct));
-            ThrowIfInUse(status);
-            if (status.Recording)
-            {
-                throw new MonitorException("The board can't send files while it records. Use \"Collect now\".");
-            }
-
             var file = _cardFiles?.FirstOrDefault(f => f.Path == cardPath)
                        ?? throw new MonitorException("Read the list of the card first.");
             await CopyAsync(board, file.Path, file.Size, null, status, ct);
-        }, ct),
+        },
         ct);
 
     /// <summary>Reads which files are on the card. The monitor does not need it: it knows the names of its own files.</summary>
-    public Task ListCardAsync(CancellationToken ct) => WithBoardAsync(
-        () => UseBoardAsync(async board =>
+    public Task ListCardAsync(CancellationToken ct) => WithIdleBoardAsync(
+        "The board can't read its card while it records.",
+        async (board, _) =>
         {
-            var status = Seen(await board.GetStatusAsync(ct));
-            ThrowIfInUse(status);
-            if (status.Recording)
-            {
-                throw new MonitorException("The board can't read its card while it records.");
-            }
-
             Show("Reading the card");
             var files = await board.ListFilesAsync(ct);
             lock (_lock)
             {
                 _cardFiles = files;
             }
-        }, ct),
+        },
         ct);
 
     public Task<IReadOnlyList<FoundBoard>> FindBoardsAsync(CancellationToken ct) => _finder.FindAsync(ct);
 
-    public void Dispose() => _board.Dispose();
+    /// <summary>Also ends a recording that comes straight here, so that the board does not go on sending to nobody.</summary>
+    public void Dispose()
+    {
+        Task.Run(EndLiveAsync).Wait(TimeSpan.FromSeconds(10));
+        _board.Dispose();
+    }
 
     private async Task LookAsync(CancellationToken ct)
     {
         await UseBoardAsync(async board =>
         {
-            var status = Seen(await board.GetStatusAsync(ct));
-            if (status.StreamsElsewhere)
+            var status = await LookWithoutLiveAsync(board, ct);
+            var current = _saved.Current;
+            if (status.StreamsElsewhere && !await IsOursAsync(board, status, ct))
             {
                 return;
             }
@@ -253,27 +310,47 @@ public sealed class MonitorEngine : IDisposable
             if (_saved.Plan is null)
             {
                 // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
-                if (_saved.Current is not null
+                if (current is not null
                     || (!status.Recording && _saved.ToCollect.Any(f => f.BrokenDownloads < MaxBrokenDownloads)))
                 {
                     await CollectAsync(board, retryBroken: false, ct);
+                    await RestoreWifiAsync(board, ct);
                 }
                 else if (!status.Recording && _space is null)
                 {
-                    await ReadSpaceAsync(board, ct);
+                    await TryReadSpaceAsync(board, ct);
                 }
-
-                return;
             }
-
-            if (!status.Recording)
+            else if (IsAroundCard)
             {
-                if (_saved.Current is not null)
+                // The samples come straight here, and the card has its rest.
+                if (current is not null)
+                {
+                    await CollectAsync(board, retryBroken: false, ct);
+                }
+            }
+            else if (!status.Recording)
+            {
+                if (current is null)
+                {
+                    await CollectAndGoOnAsync(board, retryBroken: false, ct);
+                }
+                else if (status.StreamsElsewhere || await HasLostCardAsync(board, ct))
+                {
+                    var reason = await TryAsync(() => board.GetCardMessageAsync(ct));
+                    await RestartAfterCardFailureAsync(
+                        board, "The board switched its SD card off" + (string.IsNullOrEmpty(reason) ? "." : $": {reason}."), ct);
+                }
+                else
                 {
                     Note("The board had stopped the recording by itself. The monitor starts it again.", isProblem: true);
+                    AddFault("The board stopped by itself, so the end is missing.");
+                    await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
-
-                await CollectAndGoOnAsync(board, retryBroken: false, ct);
+            }
+            else if (current is not null && await JudgeCardAsync(board, current, ct) is { } problem)
+            {
+                await RestartAfterCardFailureAsync(board, problem, ct);
             }
             else if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
             {
@@ -282,13 +359,307 @@ public sealed class MonitorEngine : IDisposable
         }, ct);
     }
 
-    private async Task CollectAndGoOnAsync(Board board, bool retryBroken, CancellationToken ct)
+    /// <summary>The state of the board, after the end of a stream that came here. Nobody reads that one any more.</summary>
+    private async Task<BoardStatus> LookWithoutLiveAsync(Board board, CancellationToken ct)
     {
-        await CollectAsync(board, retryBroken, ct);
-        if (_saved.Plan is { } plan)
+        var status = await board.GetStatusAsync(ct);
+        if (_saved.Current is { IsLive: true })
+        {
+            // Only this connection can get a stream over WiFi, so it is the one that broke off.
+            if (status.StreamsElsewhere && status.Interface == 1)
+            {
+                await board.StopRecordingAsync(ct);
+                status = status with { StreamsElsewhere = false, Interface = null };
+            }
+
+            Change(s => s with { Current = null });
+        }
+
+        return Seen(status);
+    }
+
+    /// <summary>
+    /// When the board loses its card, it goes on over USB, to nobody. That looks like the stream of another program.
+    /// It is ours if the card is off and the stream is as old as our recording.
+    /// </summary>
+    private async Task<bool> IsOursAsync(Board board, BoardStatus status, CancellationToken ct)
+    {
+        if (_saved.Current is not { IsLive: false } current || status.Interface != 0 || await board.IsCardOnAsync(ct))
+        {
+            return false;
+        }
+
+        var counters = await board.GetCountersAsync(ct);
+        var expected = (_time.GetUtcNow() - current.StartedAt).TotalSeconds * current.RateHz;
+        return Math.Abs(counters.Samples + counters.LostSamples - expected) <= Math.Max(5 * current.RateHz, expected * 0.02);
+    }
+
+    /// <summary>Without a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.</summary>
+    private async Task<bool> HasLostCardAsync(Board board, CancellationToken ct) =>
+        !await board.IsCardOnAsync(ct) && await TryAsync(() => board.GetCountersAsync(ct)) is { Samples: > 0 };
+
+    /// <summary>
+    /// Compares the counters with those of the last look. The board goes on sampling when its card takes nothing, so
+    /// that it records is no proof. Returns what is wrong, if the recording has to start anew.
+    /// </summary>
+    private async Task<string?> JudgeCardAsync(Board board, StartedFile current, CancellationToken ct)
+    {
+        if (await TryAsync(() => board.GetCountersAsync(ct)) is not { } now)
+        {
+            return null;
+        }
+
+        var at = _time.GetUtcNow();
+        if (_watch is not { } watch || watch.File != current.Name || now.Samples < watch.Last.Samples)
+        {
+            var goodSince = _watch is { BadLooks: 0 } before ? before.GoodSince : at;
+            watch = new CardWatch(current.Name, new StreamCounters(0, 0, 0, 0, 0, 0), goodSince);
+        }
+
+        var lost = now.LostBytes > watch.Last.LostBytes || now.WriteErrors > watch.Last.WriteErrors;
+        var wrote = now.WrittenBytes > watch.Last.WrittenBytes && !lost;
+        var streamedAtLastWrite = wrote ? now.Bytes : watch.StreamedAtLastWrite;
+        var stands = now.Bytes - streamedAtLastWrite >= EnoughToWrite;
+        var isBad = lost || (stands && !wrote);
+        if (lost && !watch.HasLost)
+        {
+            Note("The SD card did not take all data. This recording has gaps.", isProblem: true);
+        }
+
+        _watch = watch = watch with
+        {
+            Last = now,
+            BadLooks = isBad ? watch.BadLooks + 1 : wrote ? 0 : watch.BadLooks,
+            StreamedAtLastWrite = streamedAtLastWrite,
+            HasLost = watch.HasLost || lost,
+            GoodSince = isBad ? at : watch.GoodSince,
+        };
+        if (_saved.CardTrouble is not null && !isBad && at - watch.GoodSince >= _proof)
+        {
+            Change(s => s with { CardTrouble = null });
+            Note("The SD card takes all data again.");
+        }
+
+        return watch.BadLooks < BadLooksBeforeRestart ? null
+            : lost ? "The SD card loses data." : "No data reaches the SD card.";
+    }
+
+    /// <summary>
+    /// Keeps what the card has, opens it anew and records on. After some failures the samples come straight to this
+    /// computer, and the card gets its next try later.
+    /// </summary>
+    private async Task RestartAfterCardFailureAsync(Board board, string problem, CancellationToken ct)
+    {
+        AddFault("The SD card failed during this recording.");
+        CardFailed(problem);
+        await CollectAsync(board, retryBroken: false, ct);
+        if (!IsAroundCard && _saved.Plan is { } plan)
         {
             await StartFileAsync(board, plan, ct);
             Seen(_status! with { Recording = true });
+        }
+    }
+
+    private void CardFailed(string problem)
+    {
+        var now = _time.GetUtcNow();
+        var trouble = _saved.CardTrouble ?? new CardTrouble(now, problem);
+        trouble = trouble with { Text = problem, Failures = trouble.Failures + 1, DetourUntil = null };
+        if (trouble.Failures >= FailuresBeforeDetour)
+        {
+            var hours = Math.Min(Math.Pow(2, trouble.Detours), _longestDetour.TotalHours);
+            trouble = trouble with { Detours = trouble.Detours + 1, DetourUntil = now.AddHours(hours) };
+        }
+
+        _watch = null;
+        Change(s => s with { CardTrouble = trouble });
+        Note(problem + (trouble.DetourUntil is null
+            ? " The monitor starts a new file."
+            : $" The samples come straight to this computer now, over {(IsUsb ? "USB" : "WiFi")}."), isProblem: true);
+    }
+
+    private bool IsUsb => _saved.Host is { } host && BoardSession.IsUsb(host);
+
+    /// <summary>Whether the recording that should run now does not use the card.</summary>
+    private bool IsAroundCard =>
+        _saved.Plan is { WithoutCard: true } || _saved.CardTrouble?.DetourUntil > _time.GetUtcNow();
+
+    /// <summary>
+    /// Whether a recording comes straight here, and goes on. One that has to end is over after this: it broke off, it
+    /// is time for the next file, or the card gets its next try.
+    /// </summary>
+    private async Task<bool> IsLiveGoodAsync()
+    {
+        if (_live is not { } live)
+        {
+            return false;
+        }
+
+        if (!live.HasEnded && _saved.Plan is not null && IsAroundCard && !(NextCollectionAt() <= _time.GetUtcNow()))
+        {
+            lock (_lock)
+            {
+                _lastSeenAt = _time.GetUtcNow();
+            }
+
+            return true;
+        }
+
+        await EndLiveAsync();
+        return false;
+    }
+
+    private Task StartLiveAsync(CancellationToken ct) =>
+        _saved is { Plan: { } plan, Current: null } && _live is null && IsAroundCard && _status is { StreamsElsewhere: false }
+            ? StartLiveAsync(plan, ct)
+            : Task.CompletedTask;
+
+    private async Task StartLiveAsync(RecordingPlan plan, CancellationToken ct)
+    {
+        Show("Starting the recording");
+        try
+        {
+            var now = _time.GetLocalNow();
+            var name = now.ToString("'live_'yyyyMMdd_HHmmss'.bin'", CultureInfo.InvariantCulture);
+            var session = await OpenAsync(_saved.Host!, _saved.Port, ct);
+            var status = _status!;
+
+            // Before the start, so that a stream without its reader is known as ours.
+            Change(s => s with { Current = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz, IsLive = true } });
+            var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+            var live = await LiveRecording.StartAsync(
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name), status, path, LastWait, RetryDelay, ct);
+            lock (_lock)
+            {
+                _live = live;
+            }
+
+            Seen(status with { Recording = true });
+            Succeeded();
+        }
+        catch (Exception e) when (IsExpected(e))
+        {
+            if (_saved.Current is { IsLive: true } failed)
+            {
+                _library.FinishLive(failed.Name, null);
+            }
+
+            Failed(e.Message);
+            throw;
+        }
+        finally
+        {
+            ShowNothing();
+        }
+    }
+
+    private async Task EndLiveAsync()
+    {
+        if (_live is not { } live)
+        {
+            return;
+        }
+
+        Show("Stopping the recording");
+        await live.StopAsync();
+        var fault = live.Fault is { } reason ? $"The connection ended, so data is missing after this file: {reason}" : null;
+        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault) : null;
+        lock (_lock)
+        {
+            _live = null;
+        }
+
+        if (_status is { } status)
+        {
+            Seen(status with { Recording = false });
+        }
+
+        if (info is not null)
+        {
+            Note($"{info.Name} is here ({Bytes(info.Size)}).");
+            Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
+        }
+
+        if (fault is not null)
+        {
+            Note($"The samples stopped coming. {live.Fault}", isProblem: true);
+        }
+
+        ShowNothing();
+    }
+
+    /// <summary>Looks for gaps in the recordings that came. It needs no board, and a long file takes its time.</summary>
+    private async Task CheckRecordingsAsync(CancellationToken ct)
+    {
+        var waiting = _library.List()
+            .Where(r => r is { Recording: not null, Health: null })
+            .Select(r => r.Recording!)
+            .Distinct()
+            .Where(r => _saved.ToCollect.All(f => f.Name != r));
+        foreach (var recording in waiting.ToList())
+        {
+            var health = await _library.CheckAsync(recording, ct);
+            if (health.State == HealthState.Gaps)
+            {
+                Note($"{recording} has gaps. {health.Text}", isProblem: true);
+            }
+        }
+    }
+
+    /// <summary>The module has no power while the monitor records over USB. After it, the board is in the network again.</summary>
+    private Task RestoreWifiAsync(Board board, CancellationToken ct) => SetWifiPowerAsync(board, true, ct);
+
+    private async Task SetWifiPowerAsync(Board board, bool isOn, CancellationToken ct)
+    {
+        if (!IsUsb)
+        {
+            return;
+        }
+
+        try
+        {
+            await board.SetWifiPowerAsync(isOn, ct);
+        }
+        catch (BoardRefusedException e)
+        {
+            // The recording can still work. If the card fails, the monitor sees that.
+            Note(e.Message, isProblem: true);
+        }
+    }
+
+    private void AddFault(string fault) => Change(s => s.Current is { } current && !current.Faults.Contains(fault)
+        ? s with { Current = current with { Faults = [.. current.Faults, fault] } }
+        : s);
+
+    /// <summary>Asks for something that a recording does not need. A refusal is no reason to give up.</summary>
+    private static async Task<T?> TryAsync<T>(Func<Task<T>> ask)
+        where T : class
+    {
+        try
+        {
+            return await ask();
+        }
+        catch (BoardRefusedException)
+        {
+            return null;
+        }
+    }
+
+    private async Task CollectAndGoOnAsync(Board board, bool retryBroken, CancellationToken ct)
+    {
+        await CollectAsync(board, retryBroken, ct);
+        if (_saved.Plan is { } plan && !IsAroundCard)
+        {
+            try
+            {
+                await StartFileAsync(board, plan, ct);
+                Seen(_status! with { Recording = true });
+            }
+            catch (BoardRefusedException e)
+            {
+                // These inputs and this rate worked before, so it is the card.
+                CardFailed($"The board can't start the recording on its SD card. {e.Message}.");
+            }
         }
     }
 
@@ -301,10 +672,12 @@ public sealed class MonitorEngine : IDisposable
     {
         Show("Stopping the recording");
         await board.StopRecordingAsync(ct);
-        var status = Seen(_status! with { Recording = false });
-        Change(s => s.Current is { } current
-            ? s with { Current = null, ToCollect = [.. s.ToCollect, current] }
-            : s);
+        var status = Seen(_status! with { Recording = false, StreamsElsewhere = false, Interface = null });
+        if (_saved.Current is { } ended)
+        {
+            ended = await WithCountersAsync(board, ended, ct);
+            Change(s => s with { Current = null, ToCollect = [.. s.ToCollect, ended] });
+        }
 
         foreach (var started in _saved.ToCollect.Where(f => retryBroken || f.BrokenDownloads < MaxBrokenDownloads))
         {
@@ -327,55 +700,101 @@ public sealed class MonitorEngine : IDisposable
             });
         }
 
-        await ReadSpaceAsync(board, ct);
+        await TryReadSpaceAsync(board, ct);
         Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
     }
 
+    /// <summary>The counters stay until the next start, but not without power.</summary>
+    private async Task<StartedFile> WithCountersAsync(Board board, StartedFile file, CancellationToken ct)
+    {
+        var expected = (_time.GetUtcNow() - file.StartedAt).TotalSeconds * file.RateHz;
+        if (await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
+            || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz))
+        {
+            return file;
+        }
+
+        List<string> faults = [.. file.Faults];
+        if (counters.WriteErrors > 0)
+        {
+            faults.Add(counters.WriteErrors == 1
+                ? "The SD card had a write error."
+                : string.Create(CultureInfo.InvariantCulture, $"The SD card had {counters.WriteErrors} write errors."));
+        }
+
+        if (counters.LostBytes > 0)
+        {
+            faults.Add($"The SD card did not take up to {Bytes(counters.LostBytes)}.");
+        }
+
+        if (counters.LostSamples > 0)
+        {
+            faults.Add(string.Create(CultureInfo.InvariantCulture, $"The board lost {counters.LostSamples} samples."));
+        }
+
+        return file with { Counted = counters.Samples, Faults = faults };
+    }
+
     /// <summary>
-    /// Copies a recording of the monitor by its name, without the list of the card. One that reached the largest
-    /// file size goes on in log_…-1.bin, log_…-2.bin and so on.
+    /// Copies a recording of the monitor by its name, without the list of the card. The board goes on in log_…-1.bin,
+    /// log_…-2.bin and so on at the largest file size, and after each write error. It notes these files at the end.
+    /// Without that note, the monitor tries the next names.
     /// </summary>
     private async Task CopyRecordingAsync(Board board, StartedFile started, BoardStatus status, CancellationToken ct)
     {
+        var noted = await board.GetPartsAsync(started.Name, ct);
         var stem = Path.GetFileNameWithoutExtension(started.Name);
-        for (var part = 0; ; part++)
+        var missing = 0;
+        for (var part = 0; noted is null ? missing < 2 : part < noted.Count; part++)
         {
-            var name = part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
-            var size = _library.FindCardName(name)?.Size
-                       ?? await CopyFromAnyFolderAsync(board, name, part == 0 ? started : started with { StartedAt = default }, status, ct);
-            if (size is null && part == 0)
+            var path = noted?[part].Path;
+            var name = path is not null ? path[(path.LastIndexOf('/') + 1)..]
+                : part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
+            var first = part == 0 ? started : started with { StartedAt = default };
+            var isThere = _library.FindCardName(name) is not null
+                          || (path is null ? await CopyFromAnyFolderAsync(board, name, first, status, ct) : await TryCopyAsync(board, path, first, status, ct));
+            if (isThere)
             {
-                Note($"{name} is not on the card.", isProblem: true);
+                missing = 0;
+                continue;
             }
 
-            // The board begins the next file a little before or after the limit.
-            if (size is null || size < SplitsAt * 9 / 10)
+            missing++;
+            if (part == 0 || noted is not null)
             {
-                return;
+                Note($"{name} is not on the card.", isProblem: true);
             }
         }
     }
 
+    private async Task<bool> TryCopyAsync(Board board, string path, StartedFile started, BoardStatus status, CancellationToken ct)
+    {
+        try
+        {
+            await CopyAsync(board, path, null, started, status, ct);
+            return true;
+        }
+        catch (BoardRefusedException e) when (e.IsMissingFile)
+        {
+            return false;
+        }
+    }
+
     /// <summary>A full folder makes the board use the next one: none, P001, P002 and so on. The search begins at the last one.</summary>
-    private async Task<long?> CopyFromAnyFolderAsync(Board board, string name, StartedFile started, BoardStatus status, CancellationToken ct)
+    private async Task<bool> CopyFromAnyFolderAsync(Board board, string name, StartedFile started, BoardStatus status, CancellationToken ct)
     {
         for (var i = 0; i <= Board.MaxFolder; i++)
         {
             var folder = (_saved.CardFolder + i) % (Board.MaxFolder + 1);
             var path = folder == 0 ? name : string.Create(CultureInfo.InvariantCulture, $"P{folder:000}/{name}");
-            try
+            if (await TryCopyAsync(board, path, started, status, ct))
             {
-                var info = await CopyAsync(board, path, null, started, status, ct);
                 Change(s => s with { CardFolder = folder });
-                return info.Size;
-            }
-            catch (BoardRefusedException e) when (e.IsMissingFile)
-            {
-                // Then it is in the next one.
+                return true;
             }
         }
 
-        return null;
+        return false;
     }
 
     private void CountBroken(string name) => Change(s => s with
@@ -392,7 +811,7 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private async Task<RecordingInfo> CopyAsync(
+    private async Task CopyAsync(
         Board board, string cardPath, long? size, StartedFile? started, BoardStatus status, CancellationToken ct)
     {
         var name = cardPath[(cardPath.LastIndexOf('/') + 1)..];
@@ -401,14 +820,16 @@ public sealed class MonitorEngine : IDisposable
             board,
             cardPath,
             size,
-            started?.Label,
-            started is null || started.StartedAt == default ? null : started.StartedAt,
+            started is null ? null : new RecordingOrigin(
+                started.Name, started.RateHz, started.Label, started.StartedAt == default ? null : started.StartedAt, started.Counted, started.Faults),
             status.Configuration,
             _time.GetUtcNow(),
             new ActivityProgress(this, $"Downloading {name}"),
             ct);
-        Note($"{name} is here ({Bytes(info.Size)}).");
-        return info;
+        if (info is not null)
+        {
+            Note($"{name} is here ({Bytes(info.Size)}).");
+        }
     }
 
     private async Task StartFileAsync(Board board, RecordingPlan plan, CancellationToken ct)
@@ -418,10 +839,17 @@ public sealed class MonitorEngine : IDisposable
         var name = now.ToString("'log_'yyyyMMdd_HHmmss'.bin'", CultureInfo.InvariantCulture);
 
         // Before the start: if the connection ends right after it, the file is still known.
-        var file = new StartedFile(name, now, plan.Label);
+        var file = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz };
         Change(s => s with { Current = file });
         try
         {
+            // The module disturbs the card, and nobody needs it with a cable.
+            await SetWifiPowerAsync(board, false, ct);
+            if (_saved.CardTrouble is not null)
+            {
+                await board.RestartCardAsync(ct);
+            }
+
             await board.StartRecordingAsync(new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name), ct);
         }
         catch (BoardRefusedException)
@@ -431,9 +859,10 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private async Task ReadSpaceAsync(Board board, CancellationToken ct)
+    /// <summary>The free space is good to know. A card that does not tell it must not keep the board from recording.</summary>
+    private async Task TryReadSpaceAsync(Board board, CancellationToken ct)
     {
-        var space = await board.GetSpaceAsync(ct);
+        var space = await TryAsync(() => board.GetSpaceAsync(ct));
         lock (_lock)
         {
             _space = space;
@@ -477,6 +906,27 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
+    /// <summary>For what the board does only while it does not record.</summary>
+    private Task WithIdleBoardAsync(string refusal, Func<Board, BoardStatus, Task> use, CancellationToken ct) => WithBoardAsync(async () =>
+    {
+        if (_live is not null)
+        {
+            throw new MonitorException(refusal);
+        }
+
+        await UseBoardAsync(async board =>
+        {
+            var status = Seen(await board.GetStatusAsync(ct));
+            ThrowIfInUse(status);
+            if (status.Recording)
+            {
+                throw new MonitorException(refusal);
+            }
+
+            await use(board, status);
+        }, ct);
+    }, ct);
+
     private Task UseBoardAsync(Func<Board, Task> use, CancellationToken ct) =>
         _saved.Host is { } host
             ? UseBoardAsync(host, _saved.Port, async board =>
@@ -513,7 +963,8 @@ public sealed class MonitorEngine : IDisposable
         {
             try
             {
-                return await BoardSession.OpenAsync(host, port, ct);
+                // A stream over USB while a recording of the monitor should run is that recording, without its card.
+                return await Open(host, port, _saved.Plan is not null || _saved.Current is not null, ct);
             }
             catch (BoardUnreachableException) when (attempt < 3)
             {
@@ -526,6 +977,14 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The board, the network or a full disk. All of them can pass.</summary>
     private static bool IsExpected(Exception e) =>
         e is BoardUnreachableException or BoardRefusedException or IOException or UnauthorizedAccessException;
+
+    private async Task ThrowIfInUseAsync(Board board, BoardStatus status, CancellationToken ct)
+    {
+        if (!status.StreamsElsewhere || !await IsOursAsync(board, status, ct))
+        {
+            ThrowIfInUse(status);
+        }
+    }
 
     private static void ThrowIfInUse(BoardStatus status)
     {

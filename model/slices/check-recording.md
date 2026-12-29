@@ -1,0 +1,28 @@
+---
+schemaVersion: 1
+pattern: automation
+swimlane: Recording checker → Library
+status: draft
+version: 1
+---
+
+# Check a recording for gaps
+
+The owner must not trust a recording with gaps. So the monitor reads each one, and compares it with the counters of the board.
+
+## Invariants
+
+- INV-077 — Call a recording complete only if the clock of the board shows no gap in its files, the board counted no loss and no write error, and at most the last second of its samples is missing. Else say what is missing, or that nobody knows.
+
+## Scenarios
+
+| Given | When | Then |
+| --- | --- | --- |
+| An hour at 10 Hz without a fault | The files are here | Call it complete. |
+| Two writes failed, and 8 seconds are missing | The files are here | Say that 80 of 36,000 samples are missing. |
+| The board had no power | Its file is here | Say that the end is missing. |
+| The connection broke off during a recording without the card | The file is finished | Say that data is missing after it. |
+
+## Not known yet
+
+The limit of one second is a choice. Compare the counter `TotalSamplesStreamed` with the files of a real board.

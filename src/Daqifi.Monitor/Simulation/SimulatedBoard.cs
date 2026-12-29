@@ -34,6 +34,13 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private int _rate;
     private string _file = "default.bin";
     private DateTimeOffset _startedAt;
+    private DateTimeOffset _endedAt;
+    private readonly List<(DateTimeOffset From, DateTimeOffset To)> _parts = [];
+    private readonly List<string> _log = [];
+    private DateTimeOffset? _partFrom;
+    private int _writeErrors;
+    private bool _wifiPower = true;
+    private long _sentRows;
 
     public SimulatedBoard(TimeProvider? time = null, int port = 0)
     {
@@ -82,6 +89,35 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>Whether the client is on the USB cable. A stream over USB comes to it between the answers then.</summary>
+    public bool IsOnUsb { get; init; }
+
+    /// <summary>How many samples of the stream went to the client.</summary>
+    public long SentRows
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return Streaming && Rows(_startedAt, _time.GetUtcNow()) + 1 > _sentRows ? long.MaxValue : _sentRows;
+            }
+        }
+    }
+
+    public bool WifiHasPower => _wifiPower;
+
+    /// <summary>Whether the slot is empty for the board.</summary>
+    public bool HasNoCard { get; set; }
+
+    /// <summary>If set, the board loses its card so long after each start of a recording.</summary>
+    public TimeSpan? CardLastsFor { get; set; }
+
+    /// <summary>Whether the board counts the data that a card without a sound does not take.</summary>
+    public bool CountsLoss { get; set; } = true;
+
+    /// <summary>Whether the note about the files of a recording is missing, as after a loss of power.</summary>
+    public bool WritesNoNote { get; set; }
+
     public IReadOnlyList<string> Commands
     {
         get
@@ -116,7 +152,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     public void AddRecording(DateTimeOffset startedAt, TimeSpan duration, IEnumerable<int> channels, int rate) =>
         AddFile(
             startedAt.ToString("'DAQiFi/log_'yyyyMMdd_HHmmss'.bin'", CultureInfo.InvariantCulture),
-            Record(startedAt, duration, channels.Aggregate(0u, (sum, channel) => sum | (1u << channel)), rate, digital: false));
+            Record(startedAt, 0, (long)(duration.TotalSeconds * rate), channels.Aggregate(0u, (sum, channel) => sum | (1u << channel)), rate, digital: false));
 
     /// <summary>The battery runs out or the card fails: the recording ends, and what it has is on the card.</summary>
     public void EndRecording()
@@ -127,12 +163,65 @@ public sealed class SimulatedBoard : IAsyncDisposable
         }
     }
 
-    /// <summary>Another program streams from the board.</summary>
-    public void StreamTo(int streamInterface)
+    /// <summary>
+    /// A write to the card fails, and the card does not come back. The board switches it off and streams to USB,
+    /// also when nobody is there. This is how firmware 3.10.0 does it.
+    /// </summary>
+    public void LoseCard()
     {
-        Interface = streamInterface;
-        Streaming = true;
+        lock (_lock)
+        {
+            LoseCardAt(_time.GetUtcNow());
+        }
     }
+
+    /// <summary>A write fails, and the card is back after some time. The board goes on in the next file.</summary>
+    public void FailWrite(TimeSpan lost)
+    {
+        lock (_lock)
+        {
+            EndPart(_time.GetUtcNow());
+            _partFrom = _time.GetUtcNow() + lost;
+            _writeErrors++;
+            _log.Add($"[SD] write failed - session continues in part {_parts.Count}, earlier data kept");
+        }
+    }
+
+    /// <summary>From now on nothing reaches the card, and the board does not say so.</summary>
+    public void StallCard()
+    {
+        lock (_lock)
+        {
+            EndPart(_time.GetUtcNow());
+        }
+    }
+
+    /// <summary>The board had no power: it does not stream, and its counters are gone.</summary>
+    public void LosePower()
+    {
+        lock (_lock)
+        {
+            Finish();
+            (_startedAt, _endedAt) = (default, default);
+            _parts.Clear();
+            (_sdEnabled, _wifiPower) = (true, true);
+        }
+    }
+
+    /// <summary>Another program streams from the board.</summary>
+    public void StreamTo(int streamInterface, bool withCard = true)
+    {
+        lock (_lock)
+        {
+            _parts.Clear();
+            (_partFrom, _writeErrors, _startedAt, _sentRows) = (null, 0, _time.GetUtcNow(), 0);
+            _rate = _rate == 0 ? 10 : _rate;
+            (Interface, Streaming, _sdEnabled) = (streamInterface, true, withCard);
+        }
+    }
+
+    /// <summary>The connection ends, and the board does not see it at once.</summary>
+    public void CutConnection() => _client?.Dispose();
 
     /// <summary>The board leaves the network.</summary>
     public async Task GoOfflineAsync()
@@ -196,13 +285,23 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 await stream.WriteAsync(leftover);
             }
 
-            using var reader = new StreamReader(stream, Encoding.ASCII);
-            while (await reader.ReadLineAsync(_stop.Token) is { } line)
+            using var gone = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            var pouring = PourAsync(stream, gone.Token);
+            try
             {
-                if (!await AnswerAsync(line.Trim(), stream))
+                using var reader = new StreamReader(stream, Encoding.ASCII);
+                while (await reader.ReadLineAsync(_stop.Token) is { } line)
                 {
-                    break;
+                    if (!await AnswerAsync(line.Trim(), stream))
+                    {
+                        break;
+                    }
                 }
+            }
+            finally
+            {
+                await gone.CancelAsync();
+                await pouring;
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
@@ -216,6 +315,38 @@ public sealed class SimulatedBoard : IAsyncDisposable
         }
     }
 
+    /// <summary>Sends the samples of a stream that goes over this connection, as the time passes.</summary>
+    private async Task PourAsync(NetworkStream stream, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                lock (_lock)
+                {
+                    SendDue(stream);
+                }
+
+                await Task.Delay(5, ct);
+            }
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The client is gone.
+        }
+    }
+
+    private void SendDue(NetworkStream stream)
+    {
+        if (Streaming && Interface == (IsOnUsb ? 0 : 1))
+        {
+            // The first sample comes at once, so that a stream shows itself.
+            var due = Rows(_startedAt, _time.GetUtcNow()) + 1;
+            stream.Write(Samples(_startedAt, _sentRows, due, _mask, _rate, _digital));
+            _sentRows = due;
+        }
+    }
+
     private async Task<bool> AnswerAsync(string line, NetworkStream stream)
     {
         var space = line.IndexOf(' ');
@@ -225,6 +356,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
         lock (_lock)
         {
             _commands.Add(line);
+            SendDue(stream);
+            if (CardLastsFor is { } lasts && Streaming && Interface == 2 && _time.GetUtcNow() >= _startedAt + lasts)
+            {
+                LoseCardAt(_startedAt + lasts);
+            }
+
             if (command == "SYST:STOR:SD:GET")
             {
                 answer = Download(arguments, out var cut);
@@ -238,7 +375,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             {
                 answer = command == "SYST:SYSINFOPB?"
                     ? Delimited(State())
-                    : Encoding.ASCII.GetBytes(Answer(command, arguments));
+                    : Encoding.ASCII.GetBytes(Answer(line, command, arguments));
             }
         }
 
@@ -251,10 +388,25 @@ public sealed class SimulatedBoard : IAsyncDisposable
         return true;
     }
 
-    private string Answer(string command, string arguments)
+    private string Answer(string line, string command, string arguments)
     {
+        if (line.Contains(";:", StringComparison.Ordinal))
+        {
+            return string.Join(';', line.Split(";:").Select(q => Answer(q, q.ToUpperInvariant(), "").TrimEnd())) + "\r\n";
+        }
+
         switch (command)
         {
+            case "SYST:STOR:SD:ENA?":
+                return _sdEnabled ? "1\r\n" : "0\r\n";
+            case "SYST:COMM:LAN:POW?":
+                return _wifiPower ? "1\r\n" : "0\r\n";
+            case "SYST:STR:STATS?":
+                return Counters();
+            case "SYST:LOG?":
+                var log = string.Concat(_log.Select(l => l + "\r\n"));
+                _log.Clear();
+                return log;
             case "SYST:ECHO":
                 return "";
             case "*IDN?":
@@ -282,6 +434,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
             case "SYST:STOR:SD:ENA":
                 _sdEnabled = arguments == "1";
                 return "";
+            case "SYST:COMM:LAN:POW":
+                _wifiPower = arguments == "1";
+                return "";
+            case "SYST:STOR:SD:FILE" or "SYST:STOR:SD:SPAC?" or "SYST:STOR:SD:LIS?" when HasNoCard:
+                return "\r\nError !! No SD Card Detected\r\n" + Refuse("-200,\"Execution error\"");
             case "SYST:STOR:SD:MAXS":
                 return "";
             case "SYST:STR:INT":
@@ -336,40 +493,118 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private string Start(int rate)
     {
         // A file that is there already is never written over without a yes to it.
-        if (!_sdEnabled || Interface != 2 || _mask == 0 || RefusesStart || _files.ContainsKey("DAQiFi/" + _file))
+        if (_mask == 0 || (Interface == 2 && (!_sdEnabled || RefusesStart || HasNoCard || _files.ContainsKey("DAQiFi/" + _file))))
         {
             return Refuse("-200,\"Execution error\"");
         }
 
-        _rate = rate;
-        _startedAt = _time.GetUtcNow();
+        // The WiFi module and the card share a bus.
+        if (Interface == 1 && _sdEnabled)
+        {
+            return Refuse("-221,\"Settings conflict\"");
+        }
+
+        _parts.Clear();
+        (_rate, _startedAt, _writeErrors, _sentRows) = (rate, _time.GetUtcNow(), 0, 0);
+        _partFrom = Interface == 2 ? _startedAt : null;
         Streaming = true;
         return "";
     }
 
+    private void EndPart(DateTimeOffset at)
+    {
+        if (_partFrom is { } from)
+        {
+            _parts.Add((from, at > from ? at : from));
+        }
+
+        _partFrom = null;
+    }
+
+    private void LoseCardAt(DateTimeOffset at)
+    {
+        EndPart(at);
+        WriteFiles();
+        _writeErrors++;
+        (Interface, _sdEnabled) = (0, false);
+        _log.AddRange([
+            $"[SD] write failed - session continues in part {_parts.Count}, earlier data kept",
+            "[SD] card not back 3000 ms after a write error",
+            "[SD] SD disabled - re-run SYST:STOR:SD:ENAble 1 after inserting/fixing the card",
+            "SD unavailable - streaming interface was 2 (SD); falling back to USB so the stream still has somewhere to go (#759)",
+        ]);
+    }
+
     private void Finish()
     {
+        if (Streaming)
+        {
+            _endedAt = _time.GetUtcNow();
+        }
+
         if (LosesNextFile)
         {
             LosesNextFile = false;
         }
         else if (Streaming && Interface == 2)
         {
-            var folder = Folder > 0 ? string.Create(CultureInfo.InvariantCulture, $"P{Folder:000}/") : "";
-            var content = Record(_startedAt, _time.GetUtcNow() - _startedAt, _mask, _rate, _digital);
-            for (var (part, at) = (0, 0L); at < content.Length; part++, at += SplitsAt)
-            {
-                var name = part == 0 ? _file : _file.Replace(".bin", string.Create(CultureInfo.InvariantCulture, $"-{part}.bin"), StringComparison.Ordinal);
-                _files["DAQiFi/" + folder + name] = content[(int)at..(int)Math.Min(content.Length, at + SplitsAt)];
-            }
-
-            _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(string.Create(
-                CultureInfo.InvariantCulture,
-                $"DAQiFi/{folder}{_file},{content.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(content):X8}\n"));
+            EndPart(_endedAt);
+            WriteFiles();
         }
 
         Streaming = false;
     }
+
+    private void WriteFiles()
+    {
+        var folder = Folder > 0 ? string.Create(CultureInfo.InvariantCulture, $"P{Folder:000}/") : "";
+        var note = new StringBuilder();
+        var number = 0;
+        foreach (var (from, to) in _parts)
+        {
+            var first = Rows(_startedAt, from);
+            var content = Rows(_startedAt, to) == first ? [] : Record(_startedAt, first, Rows(_startedAt, to), _mask, _rate, _digital);
+            for (long at = 0; at == 0 || at < content.Length; at += SplitsAt)
+            {
+                var path = "DAQiFi/" + folder + (number == 0
+                    ? _file
+                    : _file.Replace(".bin", string.Create(CultureInfo.InvariantCulture, $"-{number}.bin"), StringComparison.Ordinal));
+                number++;
+                var file = content[(int)at..(int)Math.Min(content.Length, at + SplitsAt)];
+                _files[path] = file;
+                note.Append(CultureInfo.InvariantCulture, $"{path},{file.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(file):X8}\n");
+            }
+        }
+
+        if (!WritesNoNote)
+        {
+            _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(note.ToString());
+        }
+    }
+
+    /// <summary>A sample is about 12 bytes. The board also gives counters that the monitor does not need.</summary>
+    private string Counters()
+    {
+        var now = Streaming ? _time.GetUtcNow() : _endedAt;
+        var samples = Rows(_startedAt, now);
+        var written = _parts.Sum(p => Rows(p.From, p.To)) + (_partFrom is { } from && from < now ? Rows(from, now) : 0);
+        var lost = CountsLoss && (_parts.Count > 0 || _partFrom is not null) ? samples - written : 0;
+        return string.Create(CultureInfo.InvariantCulture, $"""
+            TotalSamplesStreamed={samples}
+            StopDiscardedSamples=0
+            TotalBytesStreamed={samples * 12}
+            QueueDroppedSamples=0
+            SdDroppedBytes={lost * 12}
+            SdBytesWritten={written * 12}
+            SdWriteErrors={_writeErrors}
+            SdFreeBytes=-1
+            EncoderDroppedSamples=0
+            DioDroppedSamples=0
+            MidStreamRefusals=0
+            """).ReplaceLineEndings("\r\n") + "\r\n";
+    }
+
+    private long Rows(DateTimeOffset from, DateTimeOffset to) => Math.Max(0, (long)Math.Round((to - from).TotalSeconds * _rate, 3));
 
     private byte[] Download(string arguments, out bool cut)
     {
@@ -392,20 +627,20 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
         var length = content.Length.ToString(CultureInfo.InvariantCulture);
         var start = Encoding.ASCII.GetBytes(header + "#" + length.Length + length);
-        if (CutDownloads.TryDequeue(out var after))
+        // The faults are for recordings, not for the notes about them.
+        var isNote = path.EndsWith(".mfst", StringComparison.Ordinal);
+        if (!isNote && CutDownloads.TryDequeue(out var after))
         {
             cut = true;
             return [.. start, .. content.AsSpan(0, Math.Min(after, content.Length))];
         }
 
-        var last = FailedDownloads.TryDequeue(out var reason) ? "FAILED " + reason : "OK " + length;
+        var last = !isNote && FailedDownloads.TryDequeue(out var reason) ? "FAILED " + reason : "OK " + length;
         return [.. start, .. content, .. Encoding.ASCII.GetBytes("__END_OF_FILE__ " + last + "\r\n")];
     }
 
-    private static byte[] Record(DateTimeOffset startedAt, TimeSpan duration, uint mask, int rate, bool digital)
+    private static byte[] Record(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
     {
-        var channels = Enumerable.Range(0, 16).Where(c => (mask >> c & 1) == 1).ToArray();
-        var rows = (long)(duration.TotalSeconds * rate);
         using var file = new MemoryStream();
         var enabled = new byte[2];
         BinaryPrimitives.WriteUInt16LittleEndian(enabled, (ushort)mask);
@@ -419,9 +654,16 @@ public sealed class SimulatedBoard : IAsyncDisposable
             DevicePn = "Nq1",
             DeviceFwRev = "3.10.0",
         }.WriteDelimitedTo(file);
+        file.Write(Samples(startedAt, first, end, mask, rate, digital));
+        return file.ToArray();
+    }
 
+    private static byte[] Samples(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
+    {
+        var channels = Enumerable.Range(0, 16).Where(c => (mask >> c & 1) == 1).ToArray();
+        using var file = new MemoryStream();
         var ticks = TimestampHz / (uint)rate;
-        for (long row = 0; row < rows; row++)
+        for (var row = first; row < end; row++)
         {
             // The clock of the board has 32 bits and starts again after about 102 s.
             var message = new DaqifiOutMessage { MsgTimeStamp = unchecked((uint)(1000 + (row * ticks))) };

@@ -290,6 +290,8 @@ public sealed class WebAppTests : IAsyncLifetime
         await _setup.Engine.StartAsync(TestSetup.Plan(), default);
         _setup.Time.Pass(TimeSpan.FromMinutes(1));
         await _setup.Engine.StopAsync(default);
+        // The check for gaps comes with the next look.
+        await _setup.Engine.TickAsync(default);
     }
 
     private async Task LookAfterAsync(int minutes)

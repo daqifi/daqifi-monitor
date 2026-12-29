@@ -14,6 +14,9 @@ public sealed record RecordingPlan
     /// <summary>How often the files are collected. Null: only when the user asks.</summary>
     public int? CollectEveryMinutes { get; init; }
 
+    /// <summary>Whether the samples come straight to this computer. The board does not use its card then.</summary>
+    public bool WithoutCard { get; init; }
+
     /// <summary>What is wrong with the plan, or null.</summary>
     public string? FindFault(int analogChannels) => this switch
     {
@@ -32,6 +35,30 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 {
     /// <summary>How often its download broke off, with no other download that worked since.</summary>
     public int BrokenDownloads { get; init; }
+
+    public int RateHz { get; init; }
+
+    /// <summary>Whether it comes straight to this computer, and not to the card.</summary>
+    public bool IsLive { get; init; }
+
+    /// <summary>What the board counted at its end.</summary>
+    public long? Counted { get; init; }
+
+    /// <summary>What went wrong with it, for the owner.</summary>
+    public IReadOnlyList<string> Faults { get; init; } = [];
+}
+
+/// <summary>A card that does not take the recording. It ends when the card took all data for a while.</summary>
+public sealed record CardTrouble(DateTimeOffset Since, string Text)
+{
+    /// <summary>How often the card failed since then.</summary>
+    public int Failures { get; init; }
+
+    /// <summary>How often the monitor went around the card since then.</summary>
+    public int Detours { get; init; }
+
+    /// <summary>Until when the samples come straight to this computer. Null: the monitor uses the card.</summary>
+    public DateTimeOffset? DetourUntil { get; init; }
 }
 
 public sealed record MonitorEvent(DateTimeOffset At, bool IsProblem, string Text);
@@ -52,6 +79,8 @@ public sealed record SavedState
 
     /// <summary>Files that the monitor started and does not have yet.</summary>
     public IReadOnlyList<StartedFile> ToCollect { get; init; } = [];
+
+    public CardTrouble? CardTrouble { get; init; }
 
     /// <summary>Where on the card the last file was: 0 is the folder of the recordings, 1 is P001 in it, and so on.</summary>
     public int CardFolder { get; init; }

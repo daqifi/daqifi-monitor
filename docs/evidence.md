@@ -8,6 +8,18 @@
 - The page was opened in Chromium, at the size of a phone and of a computer.
 - Three files that two real boards recorded were read, charted and exported. The simulated board served them. They are not in this repository, because they contain a serial number.
 
+## Card failures, USB and recordings without the card
+
+On 2026-12-29, only on Linux and with the simulated board:
+
+- The simulated board lost its card, failed single writes, took no data without a word, had no card and lost its power. The monitor found each case and marked the recordings.
+- The monitor recorded over a serial port (a Linux pseudo terminal), to the card and straight to the computer at 1,000 Hz.
+- The clock check was run on seven files that two real boards recorded at 100 and 1,000 Hz. No step between two samples differed from the rate, so good data raises no false alarm there.
+
+Not checked: a real board with this version, a real USB port, a Mac, Windows and a real webhook.
+
+From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
+
 ## The web version, on one computer only
 
 - On 2026-12-28, a monitor with the simulated board sent its state and a recording to a web version on the same computer. The file arrived without a difference.
