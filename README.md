@@ -17,7 +17,13 @@ dotnet run --project src/Daqifi.Monitor             # with your board
 
 Open <http://localhost:8787>, choose "Find boards" and connect. Recordings and settings are in the folder `DAQiFi Monitor` in your home folder.
 
-On a Mac, `start.command` of the packaged version starts it and keeps the Mac awake.
+On a Mac, `start.command` of the packaged version starts it and keeps the Mac awake until you close the window. To have it start at each login, install it. In Terminal, in the unpacked folder:
+
+```sh
+sh install.command     # also updates it; uninstall.command takes it away
+```
+
+It needs a login: after a restart of a Mac with FileVault, nothing runs until someone logs in.
 
 ## Use a USB cable if you can
 
