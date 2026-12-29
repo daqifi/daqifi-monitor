@@ -7,12 +7,10 @@ public sealed class CardFailureTests
 {
     private static readonly TimeSpan _minute = TimeSpan.FromMinutes(1);
 
-    [Theory(DisplayName = "INV-069, INV-071, INV-077: A board that lost its card and streams to nobody records on the card again")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_board_that_lost_its_card_records_on_the_card_again(bool isUsb)
+    [Fact(DisplayName = "INV-069, INV-071, INV-077: A board that lost its card and streams to nobody records on the card again")]
+    public async Task A_board_that_lost_its_card_records_on_the_card_again()
     {
-        await using var setup = await RecordingAsync(isUsb);
+        await using var setup = await RecordingAsync(isUsb: true);
         await setup.PassMinutesAsync(10);
         setup.Board.LoseCard();
 
@@ -54,11 +52,12 @@ public sealed class CardFailureTests
         setup.Board.StallCard();
 
         await setup.PassMinutesAsync(2);
-        Assert.Null(setup.Engine.View().CardTrouble);
+        Assert.Equal(countsLoss, setup.Engine.View().CardTrouble is not null);
         await setup.PassMinutesAsync(rate == 1 ? 7 : 3);
 
         Assert.NotNull(setup.Engine.View().CardTrouble);
-        Assert.Equal(HealthState.Gaps, Assert.Single(setup.Library.List()).Health!.State);
+        await setup.StopAsync();
+        Assert.Contains(setup.Library.List(), r => r is { IsLive: false, Health.State: HealthState.Gaps });
     }
 
     [Fact(DisplayName = "INV-069: A slow recording that writes seldom is no trouble")]
@@ -75,7 +74,7 @@ public sealed class CardFailureTests
     [InlineData(true)]
     public async Task Each_file_that_the_board_began_after_a_write_error_comes_here(bool withoutNote)
     {
-        await using var setup = await RecordingAsync();
+        await using var setup = await RecordingAsync(isUsb: true);
         setup.Board.WritesNoNote = withoutNote;
         // At once, so that the first file is empty.
         setup.Board.FailWrite(TimeSpan.FromSeconds(4));
@@ -110,7 +109,96 @@ public sealed class CardFailureTests
         await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
     }
 
-    [Theory(DisplayName = "INV-073, INV-074, INV-075: After three failures the samples come straight here, and later the card gets a try")]
+    [Fact(DisplayName = "INV-088, INV-089: Over WiFi the first loss moves the recording to the computer")]
+    public async Task Over_WiFi_the_first_loss_moves_the_recording_to_the_computer()
+    {
+        await using var setup = await RecordingAsync();
+        await setup.PassMinutesAsync(10);
+        setup.Board.FailWrite(TimeSpan.FromSeconds(4));
+
+        await setup.PassMinutesAsync(1);
+
+        Assert.Equal(1, setup.Board.Interface);
+        Assert.True(setup.Engine.View().Current!.IsLive);
+        // The copy waits, because the board records nothing during it.
+        Assert.Empty(setup.Library.List());
+
+        await setup.PassMinutesAsync(61);
+        var recordings = setup.Library.List();
+        Assert.Equal(HealthState.Complete, Assert.Single(recordings, r => r.IsLive).Health!.State);
+        Assert.Equal(2, recordings.Count(r => !r.IsLive));
+        Assert.All(recordings.Where(r => !r.IsLive), r => Assert.Equal(HealthState.Gaps, r.Health!.State));
+        // The card had its hour of rest.
+        Assert.Equal(2, setup.Board.Interface);
+    }
+
+    [Fact(DisplayName = "INV-023, INV-089: A file that can not be read keeps neither the others nor their mark away")]
+    public async Task A_file_that_can_not_be_read_keeps_neither_the_others_nor_their_mark_away()
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.FailedDownloads.Enqueue("read 16384");
+
+        await setup.PassMinutesAsync(60);
+
+        var arrived = setup.Library.List();
+        Assert.Equal(2, arrived.Count);
+        Assert.All(arrived, r =>
+        {
+            Assert.Equal(HealthState.Unknown, r.Health!.State);
+            Assert.Contains("still on the SD card", r.Health.Text);
+        });
+
+        await setup.PassMinutesAsync(61);
+        Assert.All(setup.Library.List(), r => Assert.Equal(HealthState.Complete, r.Health!.State));
+        Assert.Equal(6, setup.Library.List().Count);
+    }
+
+    [Theory(DisplayName = "INV-031, INV-090: Stop does not wait for the copy, which follows with the next look")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_does_not_wait_for_the_copy(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb);
+        await setup.PassMinutesAsync(10);
+        var hold = new TaskCompletionSource();
+        setup.Board.HoldsDownloads = hold.Task;
+
+        await setup.Engine.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Empty(setup.Library.List());
+        await setup.Engine.WaitForNextLookAsync(_minute, default).WaitAsync(TimeSpan.FromSeconds(5));
+        hold.SetResult();
+        await setup.Engine.TickAsync(default);
+        Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
+        Assert.True(setup.Board.WifiHasPower);
+    }
+
+    [Theory(DisplayName = "INV-090: A stop during a copy is answered at once, and no recording starts after it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_during_a_copy_is_answered_at_once(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb);
+        await setup.PassMinutesAsync(59);
+        var hold = new TaskCompletionSource();
+        setup.Board.HoldsDownloads = hold.Task;
+        var look = setup.PassAsync(_minute);
+        await TestSetup.Eventually(() => setup.Board.Commands.Any(c => c.StartsWith("SYST:STOR:SD:GET", StringComparison.Ordinal)));
+
+        await setup.Engine.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+        hold.SetResult();
+        await look;
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Null(setup.Engine.View().Plan);
+        Assert.Single(setup.Library.List());
+        Assert.True(setup.Board.WifiHasPower);
+    }
+
+    [Theory(DisplayName = "INV-073, INV-074, INV-075, INV-088: After three failures, or one over WiFi, the samples come straight here, and later the card gets a try")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task After_three_failures_the_samples_come_straight_here(bool isUsb)
@@ -118,7 +206,7 @@ public sealed class CardFailureTests
         await using var setup = await RecordingAsync(isUsb);
         setup.Board.CardLastsFor = TimeSpan.FromSeconds(20);
 
-        await setup.PassMinutesAsync(3);
+        await setup.PassMinutesAsync(isUsb ? 3 : 1);
 
         var view = setup.Engine.View();
         Assert.True(view.Current!.IsLive);
@@ -143,7 +231,7 @@ public sealed class CardFailureTests
     [Fact(DisplayName = "INV-074: A card that fails again gets its next try after a longer time")]
     public async Task A_card_that_fails_again_gets_its_next_try_after_a_longer_time()
     {
-        await using var setup = await RecordingAsync(plan: TestSetup.Plan(collectEvery: null));
+        await using var setup = await RecordingAsync(isUsb: true, plan: TestSetup.Plan(collectEvery: null));
         setup.Board.CardLastsFor = TimeSpan.FromSeconds(20);
 
         await setup.PassMinutesAsync(3 + 60 + 1);
@@ -151,7 +239,7 @@ public sealed class CardFailureTests
         var view = setup.Engine.View();
         Assert.True(view.Current!.IsLive);
         Assert.Equal(TimeSpan.FromHours(2), view.CardTrouble!.DetourUntil - setup.Time.GetUtcNow());
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         Assert.False(setup.Board.Streaming);
     }
 
@@ -167,7 +255,7 @@ public sealed class CardFailureTests
 
         Assert.True(setup.Engine.View().Current!.IsLive);
         Assert.DoesNotContain(setup.Board.Commands, c => c.Contains("DEL", StringComparison.Ordinal) || c.Contains("FOR", StringComparison.Ordinal) && !c.StartsWith("SYST:STR:FOR 0", StringComparison.Ordinal));
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         Assert.Contains(setup.Library.List(), r => r.IsLive);
     }
 
@@ -210,7 +298,7 @@ public sealed class CardFailureTests
         await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
         await setup.PassMinutesAsync(1);
         var name = setup.Engine.View().Current!.Name;
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         // As the file was before its end.
         var path = setup.Library.PathOf(name);
         File.Move(path, path + ".live");
@@ -218,7 +306,7 @@ public sealed class CardFailureTests
         var library = new RecordingLibrary(setup.Library.Folder);
 
         Assert.Equal(new FileInfo(path).Length, Assert.Single(library.List()).Size);
-        Assert.Equal(HealthState.Gaps, (await library.CheckAsync(name, default)).State);
+        Assert.Equal(HealthState.Gaps, (await library.CheckAsync(name, isWhole: true, default)).State);
     }
 
     [Fact(DisplayName = "INV-077: A recording without a loss is complete")]
@@ -252,7 +340,7 @@ public sealed class CardFailureTests
         await setup.PassMinutesAsync(1);
         Assert.False(setup.Board.WifiHasPower);
 
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         Assert.True(setup.Board.WifiHasPower);
     }
 
@@ -263,7 +351,7 @@ public sealed class CardFailureTests
         setup.Board.LosePower();
         await setup.PassMinutesAsync(1);
         await setup.PassMinutesAsync(61);
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         await setup.Engine.ListCardAsync(default);
         var file = setup.Engine.View().CardFiles![0];
         await setup.Engine.FetchAsync(file.Path, default);

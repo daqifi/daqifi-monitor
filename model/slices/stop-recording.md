@@ -12,13 +12,18 @@ The owner ends the recording and gets the last file.
 
 ## Invariants
 
-- INV-031 — Collect the last file with the stop.
+- INV-031 — Collect the last file right after the stop.
 - INV-032 — Keep a stop that could not reach the board. Stop the recording at the next contact, and never start it again.
+- INV-090 — Answer a stop as soon as the board has stopped, and copy the files after it. During a copy the board has stopped already, so answer at once.
 
 ## Scenarios
 
 | Given | When | Then |
 | --- | --- | --- |
-| A recording runs | The owner stops it | Stop the board, copy the last file and start no other. |
+| A recording runs | The owner stops it | Stop the board and say so. Then copy the last file and start no other. |
 | The board has no network | The owner stops the recording | Say that the board can't be reached. Stop it and copy the file when it is back. |
-| A collection runs | The owner stops the recording | Finish the copy and start no next file. |
+| A collection runs | The owner stops the recording | Say at once that it stopped. Finish the copy and start no next file. |
+
+## Why the answer does not wait
+
+On a real board over WiFi only, two of six stops with version 0.2.3 got no answer within 100 seconds. The board had stopped, but the monitor still tried to copy files that the card could not read (2026-12-29).

@@ -238,8 +238,7 @@ public static class MonitorApp
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             await Task.Yield();
-            using var timer = new PeriodicTimer(every);
-            do
+            while (true)
             {
                 try
                 {
@@ -259,8 +258,9 @@ public static class MonitorApp
                 {
                     log.LogWarning("The alert could not be sent: {Reason}", e.Message);
                 }
+
+                await engine.WaitForNextLookAsync(every, stoppingToken);
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
     }
 }

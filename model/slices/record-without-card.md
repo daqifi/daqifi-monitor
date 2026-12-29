@@ -12,7 +12,8 @@ When the card fails again and again, the samples come straight to the computer, 
 
 ## Invariants
 
-- INV-073 — After three failures without 30 good minutes in between, let the board send its samples straight to this computer.
+- INV-073 — After three failures over a USB cable without 30 good minutes in between, let the board send its samples straight to this computer.
+- INV-088 — Over WiFi, do that after the first loss of data or failure of the card during a recording. Copy its files with the next collection, because the board records nothing during a copy.
 - INV-074 — Give the card its next try after 1 hour, then after 2, 4 and 8 hours. If it takes all data for 30 minutes, its trouble is over.
 - INV-075 — Keep every sample that arrived, also when the monitor or its computer stops. The file has the same form as one from the card.
 - INV-076 — If the connection breaks off, finish the file, say what happened and start the next one at the next look.
@@ -25,6 +26,7 @@ When the card fails again and again, the samples come straight to the computer, 
 | Given | When | Then |
 | --- | --- | --- |
 | The card fails 20 seconds after each start | Three minutes pass | Record straight to the computer for an hour, then try the card. |
+| The board is on WiFi, and one write fails | The next look comes | Record straight to the computer. Copy the files of the card an hour later. |
 | The card is good after that hour | It took all data for 30 minutes | Report that its trouble is over. |
 | The cable is pulled out for a minute | The board is back | Keep the first file with a note about the gap, and start another. |
 | The board had no power | The next recording starts over USB | Switch the WiFi module off again. |
@@ -33,7 +35,7 @@ When the card fails again and again, the samples come straight to the computer, 
 
 It shares a bus with the card. In a small test on two boards, 4 of 4 recordings were clean with the module off, and 4 of 4 had 12 to 15 errors with it on (2026-12-29, firmware 3.10.0). The setting `LAN:ENAbled 0` is not enough, because the module keeps its power. `LAN:POWer 0` takes it away.
 
-More runs gave 8 of 8 clean recordings with the module off, and errors or no start in 29 of 29 with it on. The errors came when the board was set to join a network, also when it got no connection. As its own access point, 4 of 4 were clean. Without a wait after the module went off, 1 of 3 recordings did not start. Copies and lists failed at times with the module on.
+More runs gave 8 of 8 clean recordings with the module off, and errors or no start in 29 of 29 with it on. The errors came when the board was set to join a network, also when it got no connection. As its own access point, 4 of 4 were clean. With version 0.2.3 on a real board over WiFi only, 5 of 5 recordings to the card lost data. One straight to the computer, 2 minutes at 10 Hz, was complete. Without a wait after the module went off, 1 of 3 recordings did not start. Copies and lists failed at times with the module on.
 
 ## Limits
 
@@ -43,4 +45,4 @@ More runs gave 8 of 8 clean recordings with the module off, and errors or no sta
 
 ## Open question
 
-Should a recording over WiFi start without the card from the beginning, until the firmware is corrected?
+Over WiFi, should a recording start without the card from the beginning, until the firmware is corrected? The first version tries the card, because a board that is its own access point recorded without a fault. A card that fails costs the samples until the next look, and again at each try.

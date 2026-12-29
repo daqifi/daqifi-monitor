@@ -36,6 +36,13 @@ async function record(target) {
   await ask('start', { channels: [0, 5], rateHz: 100, label: 'Greenhouse' });
   await new Promise(resolve => setTimeout(resolve, 3000));
   await ask('stop');
+  // The copy comes after the answer, and the check for gaps after the copy.
+  for (let i = 0; ; i++) {
+    const { recordings } = await (await fetch(`${source.text}/api/state`)).json();
+    if (recordings[0]?.health) break;
+    assert.ok(i < 100, 'the recording did not arrive');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   source.child.kill();
   await cp(join(folder, 'recordings'), target, { recursive: true });
 }

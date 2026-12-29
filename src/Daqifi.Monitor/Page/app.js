@@ -345,7 +345,7 @@ async function showPicture(target, path) {
 
 $('collect').addEventListener('click', () => act('answer', () => ask('api/collect')));
 $('stop').addEventListener('click', () => {
-  if (window.confirm('Stop the recording? The last file is collected first.')) act('answer', () => ask('api/stop'));
+  if (window.confirm('Stop the recording? The files are copied after it.')) act('answer', () => ask('api/stop'));
 });
 $('read-card').addEventListener('click', () => {
   if (window.confirm('Read the list now? With many files on the card, the WiFi of a board can stop until someone turns the board off and on. Do this only if someone is near it.')) {

@@ -33,7 +33,7 @@ Over WiFi only, the module has to stay on. The monitor notices a card that fails
 
 ## When the card fails
 
-The board goes on sampling when its card takes nothing, so it looks healthy. The monitor compares its counters every minute. When the card fails, it copies what is there, opens the card anew and starts the next file. After three failures, the samples come straight to the computer for an hour, and then the card gets another try.
+The board goes on sampling when its card takes nothing, so it looks healthy. The monitor compares its counters every minute. When the card fails, it copies what is there, opens the card anew and starts the next file. After three failures, or after the first one without a USB cable, the samples come straight to the computer for an hour, and then the card gets another try.
 
 Each recording is checked for gaps. "Complete" means that no sample is missing, except at most the last second.
 
