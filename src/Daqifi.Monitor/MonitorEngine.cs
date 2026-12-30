@@ -630,7 +630,7 @@ public sealed class MonitorEngine : IDisposable
         try
         {
             var now = _time.GetLocalNow();
-            var name = now.ToString("'live_'yyyyMMdd_HHmmss'.bin'", CultureInfo.InvariantCulture);
+            var name = NewName("live", now);
             var session = await OpenAsync(_saved.Host!, _saved.Port, ct);
             var status = _status!;
 
@@ -1021,11 +1021,27 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// A file is called by the time of its start. That time comes twice when the clock goes back, so a name that is
+    /// in use here or waits on the card gets the next free second.
+    /// </summary>
+    private string NewName(string kind, DateTimeOffset now)
+    {
+        for (var at = now; ; at = at.AddSeconds(1))
+        {
+            var name = $"{kind}_{at.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}.bin";
+            if (_saved.Current?.Name != name && _saved.ToCollect.All(f => f.Name != name) && !_library.Has(name))
+            {
+                return name;
+            }
+        }
+    }
+
     private async Task StartFileAsync(Board board, RecordingPlan plan, CancellationToken ct)
     {
         Show("Starting the recording");
         var now = _time.GetLocalNow();
-        var name = now.ToString("'log_'yyyyMMdd_HHmmss'.bin'", CultureInfo.InvariantCulture);
+        var name = NewName("log", now);
 
         // Before the start: if the connection ends right after it, the file is still known.
         var file = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz };

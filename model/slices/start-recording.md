@@ -13,7 +13,7 @@ The board records to its own card. A recording needs neither the network nor thi
 ## Invariants
 
 - INV-012 — Refuse a recording without inputs, with an input that the board does not have, or with a rate outside 1 to 1,000 samples per second.
-- INV-013 — Give each file a new name. Never write over a file on the card.
+- INV-013 — Give each file a new name, also when the clock goes back. Never write over a file on the card or on this computer.
 - INV-014 — Say that a recording started only after the board confirmed it.
 - INV-015 — Keep no plan after the board refused the start on its card and straight to this computer. Do not try it again without the owner.
 - INV-016 — Keep the plan on the disk, so that a restart of the computer does not lose the recording.

@@ -215,8 +215,17 @@ public static class MonitorApp
             body.AllowSynchronousIO = true;
         }
 
-        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), 1 << 16);
-        await library.WriteCsvAsync(info, writer, context.RequestAborted);
+        try
+        {
+            await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), 1 << 16);
+            await library.WriteCsvAsync(info, writer, context.RequestAborted);
+        }
+        catch (FileNotFoundException) when (!context.Response.HasStarted)
+        {
+            // Another recording took the name at this moment.
+            context.Response.Clear();
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+        }
     }
 
     private static async Task<IResult> DoAsync(Func<Task> action)

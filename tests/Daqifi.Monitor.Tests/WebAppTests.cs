@@ -148,6 +148,73 @@ public sealed class WebAppTests : IAsyncLifetime
         await sender.StopAsync(default);
     }
 
+    [Fact(DisplayName = "INV-047, INV-095: A server that takes a file and never answers does not hold up the next ones")]
+    public async Task A_server_that_takes_a_file_and_never_answers_does_not_hold_up_the_next_ones()
+    {
+        await RecordAsync();
+        await RecordAsync();
+        var server = new FirstPutHangs();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(server) { Timeout = Timeout.InfiniteTimeSpan },
+            TimeSpan.FromMilliseconds(50), NullLogger<WebSender>.Instance)
+        {
+            GiveUpAfter = TimeSpan.FromMilliseconds(500),
+        };
+
+        await sender.StartAsync(default);
+        await UntilAsync(() => Library.List().Count == 2);
+        await sender.StopAsync(default);
+
+        // The first file took a second try, and the reports went on during the first one.
+        Assert.Equal(3, server.Puts.Count);
+        Assert.NotEqual(server.Puts[0], server.Puts[1]);
+        Assert.Equal(server.Puts[0], server.Puts[2]);
+        Assert.True(server.ReportsDuringTheFirstPut > 1);
+    }
+
+    [Fact(DisplayName = "INV-089, INV-096: A mark that changes later changes on the server too, without the file")]
+    public async Task A_mark_that_changes_later_changes_on_the_server_too()
+    {
+        await RecordAsync();
+        var recording = _setup.Library.List()[0].Recording!;
+        await _setup.Library.CheckAsync(recording, isWhole: false, default);
+        var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        Assert.Equal(HealthState.Unknown, Library.Find(name)!.Health!.State);
+        var sentAt = File.GetLastWriteTimeUtc(Library.PathOf(name));
+
+        await _setup.Library.CheckAsync(recording, isWhole: true, default);
+
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.Equal(new RecordingHealth(HealthState.Complete), _setup.Library.Find(name)!.Health);
+        Assert.Equal(new RecordingHealth(HealthState.Complete), Library.Find(name)!.Health);
+        Assert.Equal(sentAt, File.GetLastWriteTimeUtc(Library.PathOf(name)));
+    }
+
+    [Fact(DisplayName = "INV-095: A slow file that still moves is not given up")]
+    public async Task A_slow_file_that_still_moves_is_not_given_up()
+    {
+        var bytes = new byte[1_000_000];
+        var info = new RecordingInfo
+        {
+            Name = "slow.bin", CardPath = "slow.bin", Size = bytes.Length,
+            Crc32 = System.IO.Hashing.Crc32.HashToUInt32(bytes).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+        };
+        await _setup.Library.ReceiveAsync(info, new MemoryStream(bytes), default);
+        var line = new SlowLine();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan },
+            TimeSpan.FromHours(1), NullLogger<WebSender>.Instance)
+        {
+            GiveUpAfter = TimeSpan.FromMilliseconds(600),
+        };
+
+        await sender.SendAsync(info.Name, default);
+
+        Assert.True(line.Took > 2 * sender.GiveUpAfter, $"It took {line.Took}.");
+    }
+
     [Fact(DisplayName = "INV-054, INV-056: Without a login there is nothing to see, and the logout ends it")]
     public async Task Without_a_login_there_is_nothing_to_see_and_the_logout_ends_it()
     {
@@ -310,6 +377,52 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.False(await OpensAsync(links[0]) || await OpensAsync(links[1]));
     }
 
+    [Fact(DisplayName = "INV-081, INV-097: A link ends when another recording gets the name of its own")]
+    public async Task A_link_ends_when_another_recording_gets_the_name_of_its_own()
+    {
+        await RecordAsync();
+        var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        var first = Library.Find(name)!;
+        _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        await LogInAsync(Password);
+        async Task<string> ShareAsync() => "/" + (await (await _http.PostAsJsonAsync($"/api/recordings/{name}/share", new ShareForm(7)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("path").GetString();
+        var link = await ShareAsync();
+        using var visitor = new HttpClient { BaseAddress = _http.BaseAddress };
+        async Task<(HttpStatusCode Data, HttpStatusCode Csv)> OpenAsync(string l) =>
+            ((await visitor.GetAsync(l + "data")).StatusCode, (await visitor.GetAsync(l + "csv")).StatusCode);
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await OpenAsync(link));
+        var firstPreview = await Library.GetPreviewAsync(first, default);
+
+        // The same file again, as after a transfer whose answer got lost: the link stays.
+        await sender.SendAsync(name, default);
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await OpenAsync(link));
+
+        // Another recording, with the name of the first.
+        await _setup.Engine.StartAsync(TestSetup.Plan() with { Label = "Secret" }, default);
+        await _setup.PassMinutesAsync(3);
+        await _setup.StopAsync();
+        var second = _setup.Library.List().Single(r => r.Label == "Secret");
+        var bytes = File.ReadAllBytes(_setup.Library.PathOf(second.Name));
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/link/recordings/" + name);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _key);
+        request.Headers.Add(WebSender.InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(second with { Name = name }, JsonSerializerOptions.Web)));
+        request.Content = new ByteArrayContent(bytes);
+        (await _http.SendAsync(request)).EnsureSuccessStatusCode();
+
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), await OpenAsync(link));
+        Assert.Equal(0, (await _http.GetFromJsonAsync<JsonElement>("/api/state")).GetProperty("shares").GetArrayLength());
+        // A visitor who came a moment before the change gets nothing of the new recording either.
+        await Assert.ThrowsAsync<FileNotFoundException>(() => Library.WriteCsvAsync(first, new StringWriter(), default));
+        Assert.NotEqual(firstPreview.Rows, (await Library.GetPreviewAsync(Library.Find(name)!, default)).Rows);
+
+        var newLink = await ShareAsync();
+        Assert.Contains("Secret", await visitor.GetStringAsync(newLink + "data"));
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), await OpenAsync(link));
+    }
+
     [Fact(DisplayName = "INV-083, INV-084: A saved page has all that it needs in it, and no name can break it")]
     public async Task A_saved_page_has_all_that_it_needs_in_it()
     {
@@ -322,6 +435,62 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.DoesNotContain("<link", page);
         Assert.DoesNotContain("</script><b>", page);
         Assert.DoesNotContain("cardPath", page);
+    }
+
+    /// <summary>A server that takes each part of a file after a pause.</summary>
+    private sealed class SlowLine : HttpMessageHandler
+    {
+        public TimeSpan Took { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await request.Content!.CopyToAsync(new SlowStream(), cancellationToken);
+            Took = watch.Elapsed;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+
+        private sealed class SlowStream : MemoryStream
+        {
+            public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+                await Task.Delay(150, cancellationToken);
+        }
+    }
+
+    /// <summary>Takes the whole body of the first file, and then says nothing.</summary>
+    private sealed class FirstPutHangs() : DelegatingHandler(new SocketsHttpHandler())
+    {
+        private volatile bool _hangs;
+
+        public List<string> Puts { get; } = [];
+
+        public int ReportsDuringTheFirstPut { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method != HttpMethod.Put)
+            {
+                ReportsDuringTheFirstPut += _hangs ? 1 : 0;
+                return await base.SendAsync(request, cancellationToken);
+            }
+
+            Puts.Add(request.RequestUri!.AbsolutePath);
+            if (Puts.Count == 1)
+            {
+                await request.Content!.CopyToAsync(Stream.Null, cancellationToken);
+                _hangs = true;
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                finally
+                {
+                    _hangs = false;
+                }
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 
     private async Task StartAsync()

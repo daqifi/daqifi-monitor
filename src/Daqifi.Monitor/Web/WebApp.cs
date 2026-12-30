@@ -95,7 +95,7 @@ public static class WebApp
         inside.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, RecordingLibrary library, ShareDesk shares) =>
             library.Find(name) is not { } info ? Results.NotFound()
             : form.Days is < 1 or > ShareDesk.MaxDays ? Results.BadRequest()
-            : Results.Ok(new { Path = $"shared/{shares.Open(info.Name, form.Days)}/" }));
+            : Results.Ok(new { Path = $"shared/{shares.Open(info, form.Days)}/" }));
         inside.MapPost("/api/unshare", (EndForm form, ShareDesk shares) =>
         {
             shares.End(form.Id ?? "");
@@ -146,12 +146,22 @@ public static class WebApp
     private static void MapShared(WebApplication app)
     {
         static RecordingInfo? Find(string secret, ShareDesk shares, RecordingLibrary library) =>
-            shares.Find(secret) is { } name ? library.Find(name) : null;
+            shares.Find(secret) is { } share && library.Find(share.Name) is { } info && share.IsFor(info) ? info : null;
 
         // The same page for a wrong link, which says that it has ended.
         app.MapGet("/shared/{secret}/", () => Results.Content(SharedPage.ForLink(), "text/html; charset=utf-8"));
         app.MapGet("/shared/{secret}/data", async (string secret, ShareDesk shares, RecordingLibrary library, CancellationToken ct) =>
-            Find(secret, shares, library) is { } info ? Results.Ok(await SharedRecording.FromAsync(library, info, ct)) : Results.NotFound());
+        {
+            try
+            {
+                return Find(secret, shares, library) is { } info ? Results.Ok(await SharedRecording.FromAsync(library, info, ct)) : Results.NotFound();
+            }
+            catch (FileNotFoundException)
+            {
+                // Another recording took the name at this moment.
+                return Results.NotFound();
+            }
+        });
         app.MapGet("/shared/{secret}/csv", (string secret, ShareDesk shares, RecordingLibrary library, HttpContext context) =>
             MonitorApp.SendCsvAsync(Find(secret, shares, library), library, context));
     }
@@ -173,7 +183,7 @@ public static class WebApp
             await next(context);
         }));
         app.MapPost("/link/report", (WebReport report, WebDesk desk) => Results.Ok(desk.Take(report)));
-        app.MapPut("/link/recordings/{name}", async (string name, HttpContext context, RecordingLibrary library) =>
+        app.MapPut("/link/recordings/{name}", async (string name, HttpContext context, RecordingLibrary library, ShareDesk shares) =>
         {
             try
             {
@@ -185,6 +195,7 @@ public static class WebApp
                 }
 
                 await library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
+                shares.EndOthers(info);
                 return Results.Ok(new { });
             }
             catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)
