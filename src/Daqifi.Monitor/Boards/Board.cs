@@ -147,7 +147,7 @@ public sealed class Board(BoardSession session)
         }
         catch (Exception e) when (e is BoardRefusedException or FormatException)
         {
-            // Nobody can tell whose stream it is by this, so the caller needs another proof.
+            // Then nobody can tell whose stream it is.
         }
 
         // DAQiFi,Nq1,<serial number in hex>,<revision>

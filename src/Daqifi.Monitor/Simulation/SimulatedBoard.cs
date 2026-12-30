@@ -106,9 +106,6 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The rest of a stream, which comes in front of the next answer of the error queue.</summary>
     public byte[] StreamRest { get; set; } = [];
 
-    /// <summary>Whether it refuses the counters of its stream. No known board does.</summary>
-    public bool RefusesCounters { get; set; }
-
     /// <summary>So many commands that switch the WiFi module off are still refused, as by a board that has just started.</summary>
     public int WifiOffRefusals { get; set; }
 
@@ -449,8 +446,6 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 return _sdEnabled ? "1\r\n" : "0\r\n";
             case "SYST:COMM:LAN:POW?":
                 return _wifiPower ? "1\r\n" : "0\r\n";
-            case "SYST:STR:STATS?" when RefusesCounters:
-                return Refuse("-221,\"Settings conflict\"");
             case "SYST:STR:STATS?":
                 return Counters();
             case "SYST:LOG?":

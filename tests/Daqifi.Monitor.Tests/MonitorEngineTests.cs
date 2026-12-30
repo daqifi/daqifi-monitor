@@ -212,15 +212,13 @@ public sealed class MonitorEngineTests
     }
 
     [Theory(DisplayName = "INV-094, INV-098: A board that refuses to tell its state is recorded, collected and stopped like any other")]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task A_board_that_refuses_to_tell_its_state_is_stopped_like_any_other(bool refusesInterface, bool computerRestarts)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_board_that_refuses_to_tell_its_state_is_stopped_like_any_other(bool computerRestarts)
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
-        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, refusesInterface);
+        setup.Board.RefusesState = true;
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
 
         await setup.PassAsync(_minute);
@@ -248,13 +246,13 @@ public sealed class MonitorEngineTests
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
     }
 
-    [Fact(DisplayName = "INV-032, INV-094, INV-098: A stop reaches a board that refuses every question about its state")]
-    public async Task A_stop_reaches_a_board_that_refuses_every_question_about_its_state()
+    [Fact(DisplayName = "INV-032, INV-094, INV-098: A stop reaches a board that refuses to tell if it streams, but says that it is to the card")]
+    public async Task A_stop_reaches_a_board_that_refuses_to_tell_if_it_streams()
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, true);
+        (setup.Board.RefusesState, setup.Board.RefusesAllState) = (true, true);
 
         await setup.PassAsync(_minute);
         Assert.True(setup.Board.Streaming);
@@ -290,16 +288,19 @@ public sealed class MonitorEngineTests
     }
 
     [Theory(DisplayName = "INV-005, INV-098: A recording that the monitor has saved is no proof that the stream is its own")]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task A_saved_recording_is_no_proof_that_the_stream_is_its_own(bool refusesToSayIfItStreams, bool collects)
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(2, true, true)]
+    [InlineData(40, false, true)]
+    [InlineData(1200, false, false)]
+    [InlineData(1200, false, true)]
+    public async Task A_saved_recording_is_no_proof_that_the_stream_is_its_own(int secondsLater, bool refusesToSayIfItStreams, bool collects)
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        setup.Time.Pass(TimeSpan.FromMinutes(20));
+        setup.Time.Pass(TimeSpan.FromSeconds(secondsLater));
         setup.Board.EndRecording();
         setup.Board.StreamTo(0);
         (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, refusesToSayIfItStreams);
@@ -321,18 +322,18 @@ public sealed class MonitorEngineTests
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
     }
 
-    [Fact(DisplayName = "INV-032, INV-098: Without any proof whose stream it is, a stop stays open until the board tells more")]
-    public async Task Without_any_proof_a_stop_stays_open()
+    [Fact(DisplayName = "INV-032, INV-098: While the board does not tell where its stream goes, a stop stays open")]
+    public async Task While_the_board_does_not_tell_where_its_stream_goes_a_stop_stays_open()
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesCounters) = (true, true, true);
+        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, true);
 
         await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
         Assert.True(setup.Board.Streaming);
 
-        setup.Board.RefusesCounters = false;
+        setup.Board.RefusesInterface = false;
         await setup.PassAsync(_minute);
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");

@@ -465,16 +465,11 @@ public sealed class MonitorEngine : IDisposable
     private async Task<BoardStatus> LookWithoutLiveAsync(Board board, CancellationToken ct)
     {
         var status = await board.GetStatusAsync(_status, _saved.Current is not null, ct);
-        if (_saved.Current is { } own && status is { StreamsElsewhere: true, Interface: null })
+        if (_saved.Current is not null && status is { StreamsElsewhere: true, Interface: null })
         {
-            // A saved recording is no proof: it can have ended, and another program can have started its own.
-            if (!await IsAsOldAsync(board, own, ct))
-            {
-                throw new BoardRefusedException("to tell where its stream goes", "it can be the stream of another program");
-            }
-
-            var target = own.IsLive ? 1 : await board.IsCardOnAsync(ct) ? 2 : 0;
-            status = status with { Recording = target == 2, StreamsElsewhere = target != 2, Interface = target };
+            // A saved recording is no proof, and neither are counters that fit it: another program can have started a
+            // stream of its own just after ours ended.
+            throw new BoardRefusedException("to tell where its stream goes", "it can be the stream of another program");
         }
 
         if (_saved.Current is { IsLive: true })
@@ -498,15 +493,11 @@ public sealed class MonitorEngine : IDisposable
     /// </summary>
     private async Task<bool> IsOursAsync(Board board, BoardStatus status, CancellationToken ct)
     {
-        return _saved.Current is { IsLive: false } current
-            && status.Interface == 0
-            && !await board.IsCardOnAsync(ct)
-            && await IsAsOldAsync(board, current, ct);
-    }
+        if (_saved.Current is not { IsLive: false } current || status.Interface != 0 || await board.IsCardOnAsync(ct))
+        {
+            return false;
+        }
 
-    /// <summary>The board has streamed as much as our recording should have by now.</summary>
-    private async Task<bool> IsAsOldAsync(Board board, StartedFile current, CancellationToken ct)
-    {
         var counters = await board.GetCountersAsync(ct);
         var expected = (_time.GetUtcNow() - current.StartedAt).TotalSeconds * current.RateHz;
         return Math.Abs(counters.Samples + counters.LostSamples - expected) <= Math.Max(5 * current.RateHz, expected * 0.02);
