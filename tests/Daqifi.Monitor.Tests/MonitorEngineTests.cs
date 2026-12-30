@@ -267,6 +267,28 @@ public sealed class MonitorEngineTests
         Assert.Single(setup.Library.List());
     }
 
+    [Theory(DisplayName = "INV-094: The rest of a stream in front of an answer is no error, and nobody has to read it")]
+    [InlineData(new byte[] { 0xBB, 0xD9, 0xDC, 0xD4, (byte)'*' })]
+    [InlineData(new byte[] { 0xBB, (byte)'\n', 0xD9, (byte)'7', (byte)'\n', (byte)'5' })]
+    public async Task The_rest_of_a_stream_in_front_of_an_answer_is_no_error(byte[] rest)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.RefusesState = true;
+
+        setup.Board.StreamRest = rest;
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Online);
+        Assert.Null(setup.Engine.View().Problem);
+        setup.Board.StreamRest = rest;
+        await setup.Engine.StopAsync(default);
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Empty(setup.Board.StreamRest);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
+    }
+
     [Theory(DisplayName = "INV-005, INV-098: A recording that the monitor has saved is no proof that the stream is its own")]
     [InlineData(false, false)]
     [InlineData(false, true)]
