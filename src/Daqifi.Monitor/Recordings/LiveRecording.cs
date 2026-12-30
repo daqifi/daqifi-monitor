@@ -20,20 +20,20 @@ public sealed class LiveRecording
     private readonly CancellationTokenSource _end = new();
     private readonly Task _reading;
     private volatile string? _fault;
-    private readonly TimeProvider _time;
+    private readonly Func<Moment> _now;
     private long _rows = 1;
-    private long _lastRowAt;
+    private volatile Moment _lastRow;
 
-    private LiveRecording(BoardSession session, FileStream file, TimeProvider time)
+    private LiveRecording(BoardSession session, FileStream file, Func<Moment> now)
     {
-        (_session, _file, _time, _lastRowAt) = (session, file, time, time.GetUtcNow().UtcTicks);
+        (_session, _file, _now, _lastRow) = (session, file, now, now());
         _reading = Task.Run(ReadAsync);
     }
 
     public long Rows => Interlocked.Read(ref _rows);
 
     /// <summary>When the last sample came. No other stream of the board can have begun before that.</summary>
-    public DateTimeOffset LastRowAt => new(Interlocked.Read(ref _lastRowAt), TimeSpan.Zero);
+    public Moment LastRow => _lastRow;
 
     public bool HasEnded => _reading.IsCompleted;
 
@@ -45,7 +45,7 @@ public sealed class LiveRecording
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
     public static async Task<LiveRecording> StartAsync(
-        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, TimeProvider time, CancellationToken ct)
+        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now, CancellationToken ct)
     {
         FileStream? file = null;
         try
@@ -58,7 +58,7 @@ public sealed class LiveRecording
             HeaderOf(request, board).WriteDelimitedTo(file);
             await file.WriteAsync(first, ct);
             await file.FlushAsync(ct);
-            return new LiveRecording(session, file, time) { LastWait = lastWait };
+            return new LiveRecording(session, file, now) { LastWait = lastWait };
         }
         catch
         {
@@ -103,7 +103,7 @@ public sealed class LiveRecording
             {
                 await _file.WriteAsync(await ReadFrameAsync(_session, _end.Token));
                 Interlocked.Increment(ref _rows);
-                Interlocked.Exchange(ref _lastRowAt, _time.GetUtcNow().UtcTicks);
+                _lastRow = _now();
 
                 // So that a stop of the computer loses seconds, not hours.
                 if (Environment.TickCount64 - flushedAt > 5000)

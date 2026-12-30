@@ -52,7 +52,8 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     /// <summary>How many samples the board had taken when the monitor last knew its stream. Null: it has not yet.</summary>
     public long? SeenSamples { get; init; }
 
-    public DateTimeOffset SeenAt { get; init; }
+    /// <summary>When that was.</summary>
+    public Moment? Seen { get; init; }
 
     /// <summary>The board streams, but nothing proves that it is this recording. The monitor does not touch it then.</summary>
     public bool IsInDoubt { get; init; }

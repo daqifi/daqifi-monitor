@@ -10,10 +10,23 @@ internal sealed class ManualTime : TimeProvider
 {
     private TimeSpan _ahead;
     private DateTimeOffset _now = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+    private DateTimeOffset _startedAt = new(2026, 12, 31, 11, 0, 0, TimeSpan.Zero);
+    private string _start = "first";
+
+    /// <summary>How far the clock of the computer is off.</summary>
+    public TimeSpan Off { get; set; }
+
+    /// <summary>The time as it is, for the board.</summary>
+    public TimeProvider Real => new RealTime(this);
+
+    /// <summary>The time since the computer started.</summary>
+    public RunTime Run() => new(_start, _now - _startedAt);
 
     public override TimeZoneInfo LocalTimeZone { get; } = TimeZoneInfo.CreateCustomTimeZone("Test", TimeSpan.FromHours(-7), null, null);
 
-    public override DateTimeOffset GetUtcNow() => _now;
+    public override DateTimeOffset GetUtcNow() => _now + Off;
+
+    public void RestartComputer() => (_start, _startedAt) = (_start + " and next", _now);
 
     public void Pass(TimeSpan time)
     {
@@ -30,6 +43,13 @@ internal sealed class ManualTime : TimeProvider
     {
         _ahead += time;
         _now += time;
+    }
+
+    private sealed class RealTime(ManualTime time) : TimeProvider
+    {
+        public override TimeZoneInfo LocalTimeZone => time.LocalTimeZone;
+
+        public override DateTimeOffset GetUtcNow() => time._now;
     }
 }
 
@@ -56,7 +76,7 @@ internal sealed class TestSetup : IAsyncDisposable
 
     public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize, bool isUsb = false)
     {
-        Board = new SimulatedBoard(Time) { SplitsAt = splitsAt, IsOnUsb = isUsb };
+        Board = new SimulatedBoard(Time.Real) { SplitsAt = splitsAt, IsOnUsb = isUsb };
         (Library, Engine) = Open();
     }
 
@@ -76,7 +96,7 @@ internal sealed class TestSetup : IAsyncDisposable
 
     public static RecordingPlan Plan(int? collectEvery = 60) => new() { Channels = [0, 5], RateHz = 10, CollectEveryMinutes = collectEvery, Label = "Greenhouse" };
 
-    /// <summary>The computer starts again: only what is on the disk is left.</summary>
+    /// <summary>The monitor starts again: only what is on the disk is left.</summary>
     public void Restart()
     {
         Engine.Dispose();
@@ -85,7 +105,21 @@ internal sealed class TestSetup : IAsyncDisposable
 
     public Task ConnectAsync() => Engine.ConnectAsync(Board.IsOnUsb ? UsbPort : "127.0.0.1", Board.Port, default);
 
-    public async Task<BoardSession> SessionAsync() => await BoardSession.OpenAsync("127.0.0.1", Board.Port, default);
+    /// <summary>Another program. The board closes a new connection until it has noticed the end of the last one.</summary>
+    public async Task<BoardSession> SessionAsync()
+    {
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                return await BoardSession.OpenAsync("127.0.0.1", Board.Port, default);
+            }
+            catch (BoardUnreachableException) when (i < 50)
+            {
+                await Task.Delay(20);
+            }
+        }
+    }
 
     public async Task PassAsync(TimeSpan time)
     {
@@ -139,6 +173,7 @@ internal sealed class TestSetup : IAsyncDisposable
         return (library, new MonitorEngine(
             new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
+            Run = Time.Run,
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>
             {

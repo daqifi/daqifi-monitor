@@ -112,7 +112,6 @@ public sealed class MonitorEngine : IDisposable
     private LiveRecording? _live;
     private bool _isCopying;
     private bool _isStopCertain;
-    private long? _seenStamp;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
     {
@@ -131,6 +130,9 @@ public sealed class MonitorEngine : IDisposable
         (host, port, isOurs, ct) => BoardSession.OpenAsync(host, port, ct, isOurs);
 
     internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
+
+    /// <summary>The time since the computer started.</summary>
+    internal Func<RunTime?> Run { get; init; } = RunTime.Read;
 
     /// <summary>Whether the computer still has this USB port.</summary>
     internal Func<string, bool> PortIsThere { get; init; } =
@@ -527,7 +529,7 @@ public sealed class MonitorEngine : IDisposable
             return (Seen(status), false);
         }
 
-        var askedAt = _time.GetUtcNow();
+        var askedAt = Now();
         if (!Owns(await board.GetStreamFactsAsync(status.Interface, ct), askedAt))
         {
             Doubt(true);
@@ -557,7 +559,7 @@ public sealed class MonitorEngine : IDisposable
     /// monitor last saw ours. The counters start at zero with each stream. In all other cases the owner decides.
     /// </summary>
     /// <param name="askedAt">When the question for the samples went out, or before that.</param>
-    private bool Owns(StreamFacts facts, DateTimeOffset askedAt)
+    private bool Owns(StreamFacts facts, Moment askedAt)
     {
         if (_saved.Current is not { } current || facts.Serial != _saved.Serial)
         {
@@ -576,31 +578,47 @@ public sealed class MonitorEngine : IDisposable
 
         // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
         var isAround = target == UsbInterface && current.Interface == CardInterface && counters is not { WrittenBytes: <= 0, WriteErrors: <= 0 };
-        // The clock of the computer can be set back meanwhile. While the monitor runs, it also counts the time by itself.
-        var passed = (_time.GetUtcNow() - current.SeenAt).TotalSeconds;
-        passed = _seenStamp is { } stamp ? Math.Max(passed, _time.GetElapsedTime(stamp).TotalSeconds) : passed;
-        var error = Math.Abs(passed) * ClockError;
-        var slack = (_slack.TotalSeconds + error) * current.RateHz;
-        var ahead = current.SeenSamples is { } seen ? counters.Samples - seen - (passed * current.RateHz) : 0;
-        if (mark != current.Mark || rate != current.RateHz || (target != current.Interface && !isAround)
-            || ahead > slack || ahead + counters.LostSamples < -slack)
+        // The samples that came here can be one more than the board counts.
+        if (mark != current.Mark || rate != current.RateHz || (target != current.Interface && !isAround) || counters.Samples + 1 < current.SeenSamples)
         {
-            // Another stream, so ours has ended. Later its samples could fit by chance.
-            Change(s => s with { Current = s.Current! with { Mark = null } });
+            return IsReplaced();
+        }
+
+        // After a restart of the computer, only its clock tells how long that took, and the clock can be wrong.
+        if (current is not { SeenSamples: { } seen, Seen: { } seenAt } || Now().Since(seenAt) is not var (least, most))
+        {
             return false;
+        }
+
+        double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
+        var error = Samples(most) * ClockError;
+        var slack = Samples(_slack) + error;
+        var isAhead = counters.Samples - seen - Samples(most) > slack;
+        var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
+        if (isAhead || isBehind)
+        {
+            return IsReplaced();
         }
 
         // A program that sets no largest file leaves our mark there. So a stream that began after the last look must not
         // be able to have this many samples. Lost samples don't count here: the board can count one in two places.
-        if (current.SeenSamples is null || counters.Samples <= ((passed + error) * current.RateHz) + 1)
+        if (counters.Samples <= Samples(most) + error + 1)
         {
             return false;
         }
 
-        _seenStamp = _time.GetTimestamp();
-        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, SeenAt = askedAt } });
+        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt } });
         return true;
+
+        // Another stream, so ours has ended. Later its samples could fit by chance.
+        bool IsReplaced()
+        {
+            Change(s => s with { Current = s.Current! with { Mark = null } });
+            return false;
+        }
     }
+
+    private Moment Now() => new(_time.GetUtcNow(), Run());
 
     /// <summary>Keeps for the page that a stream may be the recording, and says it once.</summary>
     private void Doubt(bool isInDoubt)
@@ -765,7 +783,7 @@ public sealed class MonitorEngine : IDisposable
             Change(s => s with { Current = file });
             var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, _time, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ct);
             lock (_lock)
             {
                 _live = live;
@@ -1237,10 +1255,9 @@ public sealed class MonitorEngine : IDisposable
         try
         {
             await Wait(_headStart, ct);
-            var askedAt = _time.GetUtcNow();
+            var askedAt = Now();
             var counters = await board.GetCountersAsync(ct);
-            Change(s => s with { Current = file with { SeenSamples = counters.Samples, SeenAt = askedAt } });
-            _seenStamp = _time.GetTimestamp();
+            Change(s => s with { Current = file with { SeenSamples = counters.Samples, Seen = askedAt } });
         }
         catch (Exception e) when (e is BoardRefusedException or BoardUnreachableException)
         {
@@ -1251,8 +1268,7 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The samples that came here are the proof for a stream that goes on without its reader.</summary>
     private void SeeLive(LiveRecording live)
     {
-        _seenStamp = _time.GetTimestamp();
-        Change(s => s.Current is { IsLive: true } current ? s with { Current = current with { SeenAt = live.LastRowAt, SeenSamples = live.Rows } } : s);
+        Change(s => s.Current is { IsLive: true } current ? s with { Current = current with { Seen = live.LastRow, SeenSamples = live.Rows } } : s);
     }
 
     /// <summary>The free space is good to know. A card that does not tell it must not keep the board from recording.</summary>
@@ -1398,7 +1414,7 @@ public sealed class MonitorEngine : IDisposable
         {
             try
             {
-                var askedAt = _time.GetUtcNow();
+                var askedAt = Now();
                 return await Open(host, port, facts => Owns(facts, askedAt), ct);
             }
             catch (BoardInUseException) when (_saved.Current is not null && host == _saved.Host)
