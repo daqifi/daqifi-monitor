@@ -36,6 +36,7 @@ public sealed class MonitorEngineTests
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassAsync(_minute);
         await setup.PassAsync(TimeSpan.FromHours(3));
         Assert.Empty(setup.Library.List());
 
@@ -70,6 +71,7 @@ public sealed class MonitorEngineTests
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_minute);
         await setup.Board.GoOfflineAsync();
         for (var i = 0; i < 5; i++)
         {
@@ -84,7 +86,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Engine.View().Online);
         Assert.True(setup.Board.Streaming);
         var recording = Assert.Single(setup.Library.List());
-        Assert.Equal(((5 * 3600) + 60) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
+        Assert.Equal(((5 * 3600) + 120) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
     }
 
     [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]

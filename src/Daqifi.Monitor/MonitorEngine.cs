@@ -71,8 +71,11 @@ public sealed class MonitorEngine : IDisposable
     private const string Stopped = "Recording stopped.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
 
-    /// <summary>How much the clocks of the board and of the computer may differ.</summary>
-    private const double ClockError = 0.002;
+    /// <summary>
+    /// How much the clocks of the board and of the computer may differ. Up to 1,000 Hz, the timer of the board adds less
+    /// than 0.0001: it counts at 10.5 MHz.
+    /// </summary>
+    private const double ClockError = 0.0005;
 
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
     private const long EnoughToWrite = 4096;
@@ -80,11 +83,11 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>For so long the card has to take all data until its trouble is over.</summary>
     private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
 
-    /// <summary>How late the answer with the samples of a stream may come.</summary>
-    private static readonly TimeSpan _slack = TimeSpan.FromSeconds(3);
+    /// <summary>How late the answer with the samples of a stream may come. The greeting over USB can take some seconds.</summary>
+    private static readonly TimeSpan _slack = TimeSpan.FromSeconds(10);
 
-    /// <summary>The same when the connection ended with the start. The board needs some seconds to get its card ready.</summary>
-    private static readonly TimeSpan _slackOfStart = TimeSpan.FromSeconds(15);
+    /// <summary>For so long a start keeps its connection, until the recording is older than each later stream can be.</summary>
+    private static readonly TimeSpan _headStart = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan _longestWait = TimeSpan.FromHours(8);
 
@@ -125,6 +128,8 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Opens a connection to a board. The third argument decides whether to end a stream that comes over the cable.</summary>
     internal Func<string, int, Func<StreamFacts, bool>, CancellationToken, Task<BoardSession>> Open { get; init; } =
         (host, port, isOurs, ct) => BoardSession.OpenAsync(host, port, ct, isOurs);
+
+    internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
 
     /// <summary>Whether the computer still has this USB port.</summary>
     internal Func<string, bool> PortIsThere { get; init; } =
@@ -207,7 +212,7 @@ public sealed class MonitorEngine : IDisposable
             throw new MonitorException("Stop the recording before you choose another board.");
         }
 
-        var status = await UseBoardAsync(host, port, board => board.GetStatusAsync(ct), ct);
+        var status = await UseBoardAsync(host, port, board => board.GetStatusAsync(ct), ct, isAnyBoard: true);
         lock (_lock)
         {
             (_status, _space, _cardFiles, _watch) = (status, null, null, null);
@@ -521,7 +526,8 @@ public sealed class MonitorEngine : IDisposable
             return (Seen(status), false);
         }
 
-        if (!Owns(await board.GetStreamFactsAsync(status.Interface, ct)))
+        var askedAt = _time.GetUtcNow();
+        if (!Owns(await board.GetStreamFactsAsync(status.Interface, ct), askedAt))
         {
             Doubt(true);
             if (status.Interface is null)
@@ -546,10 +552,11 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>
     /// The one decision whether a stream is the recording that the monitor started last. The board does not tell the name
     /// of its file during a stream. So the board has to be the same one, the stream has to go where ours went, the mark of
-    /// our start has to be on the board, and the samples have to go on from where the monitor last saw them. The counters
-    /// start at zero with each stream. A stream that began later has fewer samples. In all other cases the owner decides.
+    /// our start has to be on the board, and there have to be more samples than a stream could have that began after the
+    /// monitor last saw ours. The counters start at zero with each stream. In all other cases the owner decides.
     /// </summary>
-    private bool Owns(StreamFacts facts)
+    /// <param name="askedAt">When the question for the samples went out, or before that.</param>
+    private bool Owns(StreamFacts facts, DateTimeOffset askedAt)
     {
         if (_saved.Current is not { } current || facts.Serial != _saved.Serial)
         {
@@ -568,27 +575,26 @@ public sealed class MonitorEngine : IDisposable
 
         // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
         var isAround = target == UsbInterface && current.Interface == CardInterface && counters is not { WrittenBytes: <= 0, WriteErrors: <= 0 };
-        var now = _time.GetUtcNow();
         var samples = counters.Samples + counters.LostSamples;
-        var (seen, since, slack) = current.SeenSamples is { } count
-            ? (count, current.SeenAt, _slack)
-            : (0, current.StartedAt, _slackOfStart);
-        var passed = (now - since).TotalSeconds;
-        var ahead = samples - seen - (passed * current.RateHz);
-        var most = (slack.TotalSeconds + (passed * ClockError)) * current.RateHz;
-        if (mark != current.Mark || (target != current.Interface && !isAround) || samples < seen || ahead < -most)
+        var passed = (_time.GetUtcNow() - current.SeenAt).TotalSeconds;
+        var error = Math.Abs(passed) * ClockError;
+        var ahead = current.SeenSamples is { } seen ? samples - seen - (passed * current.RateHz) : 0;
+        if (mark != current.Mark || (target != current.Interface && !isAround)
+            || Math.Abs(ahead) > (_slack.TotalSeconds + error) * current.RateHz)
         {
-            // Another stream, or one that began later, so ours has ended. After more time this would be harder to see.
+            // Another stream, so ours has ended. Later its samples could fit by chance.
             Change(s => s with { Current = s.Current! with { Mark = null } });
             return false;
         }
 
-        if (ahead > most)
+        // A program that sets no largest file leaves our mark there. So a stream that began after the last look must not
+        // be able to have this many samples.
+        if (current.SeenSamples is null || samples <= ((passed + error) * current.RateHz) + 1)
         {
             return false;
         }
 
-        Change(s => s with { Current = s.Current! with { SeenSamples = samples, SeenAt = now } });
+        Change(s => s with { Current = s.Current! with { SeenSamples = samples, SeenAt = askedAt } });
         return true;
     }
 
@@ -724,6 +730,7 @@ public sealed class MonitorEngine : IDisposable
                 _lastSeenAt = _time.GetUtcNow();
             }
 
+            SeeLive(live);
             return true;
         }
 
@@ -754,13 +761,19 @@ public sealed class MonitorEngine : IDisposable
             Change(s => s with { Current = file });
             var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, _time, ct);
             lock (_lock)
             {
                 _live = live;
             }
 
-            Change(s => s with { Current = file with { SeenSamples = live.Rows, SeenAt = _time.GetUtcNow() } });
+            await Wait(_headStart, ct);
+            for (var i = 0; i < 50 && live.Rows < _headStart.TotalSeconds * plan.RateHz && !live.HasEnded; i++)
+            {
+                await Task.Delay(20, ct);
+            }
+
+            SeeLive(live);
             Seen(status with { Recording = true });
             Succeeded();
         }
@@ -794,6 +807,7 @@ public sealed class MonitorEngine : IDisposable
 
         Show("Stopping the recording");
         await live.StopAsync();
+        SeeLive(live);
         var fault = live.Fault is { } reason ? $"The connection ended, so data is missing after this file: {reason}" : null;
         var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault) : null;
         lock (_lock)
@@ -1201,10 +1215,7 @@ public sealed class MonitorEngine : IDisposable
             }
 
             await board.StartRecordingAsync(new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, ct);
-            if (await TryAsync(() => board.GetCountersAsync(ct)) is { } counters)
-            {
-                Change(s => s with { Current = file with { SeenSamples = counters.Samples + counters.LostSamples, SeenAt = _time.GetUtcNow() } });
-            }
+            await SeeStartAsync(board, file, ct);
         }
         catch (BoardRefusedException)
         {
@@ -1212,6 +1223,29 @@ public sealed class MonitorEngine : IDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// Another program can't start a stream while this connection is open. So the samples of these seconds tell the
+    /// recording from each later one. Without them it runs too, but a stop needs the owner.
+    /// </summary>
+    private async Task SeeStartAsync(Board board, StartedFile file, CancellationToken ct)
+    {
+        try
+        {
+            await Wait(_headStart, ct);
+            var askedAt = _time.GetUtcNow();
+            var counters = await board.GetCountersAsync(ct);
+            Change(s => s with { Current = file with { SeenSamples = counters.Samples + counters.LostSamples, SeenAt = askedAt } });
+        }
+        catch (Exception e) when (e is BoardRefusedException or BoardUnreachableException)
+        {
+            _log.LogWarning("After the start: {Message}", e.Message);
+        }
+    }
+
+    /// <summary>The samples that came here are the proof for a stream that goes on without its reader.</summary>
+    private void SeeLive(LiveRecording live) =>
+        Change(s => s.Current is { IsLive: true } current ? s with { Current = current with { SeenAt = live.LastRowAt, SeenSamples = live.Rows } } : s);
 
     /// <summary>The free space is good to know. A card that does not tell it must not keep the board from recording.</summary>
     private async Task TryReadSpaceAsync(Board board, CancellationToken ct)
@@ -1314,12 +1348,11 @@ public sealed class MonitorEngine : IDisposable
             : throw new MonitorException("Choose a board first.");
 
     /// <summary>Opens a short connection for one operation, and remembers if the board could be reached.</summary>
-    private async Task<T> UseBoardAsync<T>(string host, int port, Func<Board, Task<T>> use, CancellationToken ct)
+    private async Task<T> UseBoardAsync<T>(string host, int port, Func<Board, Task<T>> use, CancellationToken ct, bool isAnyBoard = false)
     {
         try
         {
-            await using var session = await OpenAsync(host, port, ct);
-            ThrowIfOtherBoard(session, host);
+            await using var session = await OpenAsync(host, port, ct, isAnyBoard);
             var result = await use(new Board(session) { BusyRetryDelay = RetryDelay });
             Succeeded();
             return result;
@@ -1335,13 +1368,30 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct)
+    /// <param name="isAnyBoard">
+    /// Whether the owner chooses this board now. After a change in the network another one can have the address of ours, and
+    /// then a search has to find ours.
+    /// </param>
+    private async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct, bool isAnyBoard = false)
+    {
+        var session = await TryToOpenAsync(host, port, ct);
+        if (isAnyBoard || string.IsNullOrEmpty(_saved.Serial) || session.Serial == _saved.Serial)
+        {
+            return session;
+        }
+
+        await session.DisposeAsync();
+        throw new BoardUnreachableException($"Another board answers at {host}.");
+    }
+
+    private async Task<BoardSession> TryToOpenAsync(string host, int port, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                return await Open(host, port, Owns, ct);
+                var askedAt = _time.GetUtcNow();
+                return await Open(host, port, facts => Owns(facts, askedAt), ct);
             }
             catch (BoardInUseException) when (_saved.Current is not null && host == _saved.Host)
             {
@@ -1353,15 +1403,6 @@ public sealed class MonitorEngine : IDisposable
                 // Right after a client is gone, the board can still refuse the next one.
                 await Task.Delay(RetryDelay * attempt, ct);
             }
-        }
-    }
-
-    /// <summary>After a change in the network, another board can have the address of ours. Then a search has to find ours.</summary>
-    private void ThrowIfOtherBoard(BoardSession session, string host)
-    {
-        if (host == _saved.Host && !string.IsNullOrEmpty(_saved.Serial) && session.Serial != _saved.Serial)
-        {
-            throw new BoardUnreachableException($"Another board answers at {host}.");
         }
     }
 
