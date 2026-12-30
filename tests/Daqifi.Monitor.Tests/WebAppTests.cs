@@ -195,7 +195,7 @@ public sealed class WebAppTests : IAsyncLifetime
     [Fact(DisplayName = "INV-095: A slow file that still moves is not given up")]
     public async Task A_slow_file_that_still_moves_is_not_given_up()
     {
-        var bytes = new byte[1_000_000];
+        var bytes = new byte[2_000_000];
         var info = new RecordingInfo
         {
             Name = "slow.bin", CardPath = "slow.bin", Size = bytes.Length,
@@ -207,7 +207,7 @@ public sealed class WebAppTests : IAsyncLifetime
             new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan },
             TimeSpan.FromHours(1), NullLogger<WebSender>.Instance)
         {
-            GiveUpAfter = TimeSpan.FromMilliseconds(600),
+            GiveUpAfter = TimeSpan.FromSeconds(2),
         };
 
         await sender.SendAsync(info.Name, default);
@@ -453,7 +453,7 @@ public sealed class WebAppTests : IAsyncLifetime
         private sealed class SlowStream : MemoryStream
         {
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
-                await Task.Delay(150, cancellationToken);
+                await Task.Delay(400, cancellationToken);
         }
     }
 

@@ -22,6 +22,9 @@ public sealed record BoardStatus(
     /// <summary>Where a stream goes: 0 is USB, 1 is WiFi, 2 is the SD card. Null without a stream.</summary>
     [JsonIgnore]
     public int? Interface { get; init; }
+
+    /// <summary>The board refused to tell more than its stream, so the rest is from an earlier look, or not known.</summary>
+    public bool IsOld { get; init; }
 }
 
 /// <summary>
@@ -111,6 +114,65 @@ public sealed class Board(BoardSession session)
             })
         {
             Interface = int.TryParse(target, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null,
+        };
+    }
+
+    /// <summary>
+    /// The state of a board that can be recording. Early builds of firmware 3.10.0 refuse to tell it then, but still say
+    /// whether they stream. That has to be enough for a look and for a stop.
+    /// </summary>
+    /// <param name="last">What the board told before, or null.</param>
+    /// <param name="expected">Where the stream of the monitor goes, for a board that refuses to tell that too. Null: it has none.</param>
+    /// <param name="isStop">A stop of that stream goes to the board also when it refuses to tell if it streams.</param>
+    public async Task<BoardStatus> GetStatusAsync(BoardStatus? last, int? expected, bool isStop, CancellationToken ct)
+    {
+        try
+        {
+            return await GetStatusAsync(ct);
+        }
+        catch (BoardRefusedException)
+        {
+            if (!await IsStreamingAsync(isStop && expected is not null, ct))
+            {
+                throw;
+            }
+        }
+
+        var target = expected;
+        try
+        {
+            target = int.Parse(await session.AskAsync("SYST:STR:INT?", ct), NumberStyles.None, CultureInfo.InvariantCulture);
+        }
+        catch (Exception e) when (e is BoardRefusedException or FormatException)
+        {
+            // Then what the monitor started is the best guess. Without a recording of its own, the stream is not its own.
+        }
+
+        // DAQiFi,Nq1,<serial number in hex>,<revision>
+        var id = session.Identification.Split(',');
+        last ??= new BoardStatus(
+            id.ElementAtOrDefault(1) ?? "",
+            "",
+            ulong.TryParse(id.ElementAtOrDefault(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var serial)
+                ? serial.ToString(CultureInfo.InvariantCulture)
+                : "",
+            0, 0, 0, false, false,
+            new SdCardDeviceConfiguration
+            {
+                AnalogPortCount = 0,
+                DigitalPortCount = 0,
+                TimestampFrequencyHz = 0,
+                DeviceSerialNumber = null,
+                DevicePartNumber = null,
+                FirmwareVersion = null,
+                CalibrationValues = null,
+            });
+        return last with
+        {
+            Recording = target == SdInterface,
+            StreamsElsewhere = target != SdInterface,
+            Interface = target,
+            IsOld = true,
         };
     }
 
@@ -259,9 +321,22 @@ public sealed class Board(BoardSession session)
     public async Task StopRecordingAsync(CancellationToken ct)
     {
         await session.DoAsync("SYST:STR:STOP", ct);
-        if (await session.AskAsync("SYST:StreamData?", ct) != "0")
+        if (await IsStreamingAsync(false, ct))
         {
             throw new BoardRefusedException("the stop of the recording", "it still records");
+        }
+    }
+
+    /// <param name="ifRefused">What to go by when the board refuses the question.</param>
+    private async Task<bool> IsStreamingAsync(bool ifRefused, CancellationToken ct)
+    {
+        try
+        {
+            return await session.AskAsync("SYST:StreamData?", ct) != "0";
+        }
+        catch (BoardRefusedException)
+        {
+            return ifRefused;
         }
     }
 

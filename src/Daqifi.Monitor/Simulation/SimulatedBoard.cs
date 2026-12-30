@@ -97,6 +97,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Early builds of firmware 3.10.0 answer the question for their state with an error during a recording.</summary>
     public bool RefusesState { get; set; }
 
+    /// <summary>Whether it refuses to tell its state and if it streams, always. No known board does.</summary>
+    public bool RefusesAllState { get; set; }
+
+    /// <summary>Whether it then also refuses to tell where its stream goes.</summary>
+    public bool RefusesInterface { get; set; }
+
     /// <summary>So many commands that switch the WiFi module off are still refused, as by a board that has just started.</summary>
     public int WifiOffRefusals { get; set; }
 
@@ -452,8 +458,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 }
 
                 return _isInStandby ? "0\r\n" : "1\r\n";
+            case "SYST:STREAMDATA?" when RefusesAllState:
+                return Refuse("-221,\"Settings conflict\"");
             case "SYST:STREAMDATA?":
                 return Streaming ? "1\r\n" : "0\r\n";
+            case "SYST:STR:INT?" when RefusesInterface && Streaming:
+                return Refuse("-221,\"Settings conflict\"");
             case "SYST:STR:INT?":
                 return Interface + "\r\n";
             case "SYST:STR:STOP":
