@@ -135,7 +135,7 @@ public sealed class Board(BoardSession session)
     public async Task<IReadOnlyList<CardFile>> ListFilesAsync(CancellationToken ct)
     {
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
-        return await WhenCardIsFreeAsync(() => ListOnceAsync(ct), ct);
+        return await WhenCardIsFreeAsync(() => session.WholeAsync(() => ListOnceAsync(ct)), ct);
     }
 
     public async Task<CardSpace> GetSpaceAsync(CancellationToken ct)
@@ -157,7 +157,8 @@ public sealed class Board(BoardSession session)
     public async Task<Downloaded> DownloadAsync(string path, Stream target, IProgress<(long Done, long Total)>? progress, CancellationToken ct)
     {
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
-        return await WhenCardIsFreeAsync(() => DownloadOnceAsync(path, target, progress, ct), ct);
+        return await WhenCardIsFreeAsync(
+            () => session.WholeAsync(() => DownloadOnceAsync(path, target, progress, ct)), ct);
     }
 
     private async Task<Downloaded> DownloadOnceAsync(string path, Stream target, IProgress<(long, long)>? progress, CancellationToken ct)
@@ -253,7 +254,9 @@ public sealed class Board(BoardSession session)
         }
     }
 
-    private async Task<DaqifiOutMessage> GetInfoAsync(CancellationToken ct)
+    private Task<DaqifiOutMessage> GetInfoAsync(CancellationToken ct) => session.WholeAsync(() => ReadInfoAsync(ct));
+
+    private async Task<DaqifiOutMessage> ReadInfoAsync(CancellationToken ct)
     {
         await session.SendAsync("SYST:SYSInfoPB?", ct);
         long length = 0;

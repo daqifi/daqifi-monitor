@@ -293,6 +293,47 @@ public sealed class BoardDoorTests : IAsyncLifetime
         });
     }
 
+    [Fact(DisplayName = "INV-067: When the disk refuses a part of a file, the connection ends, because the rest still comes")]
+    public async Task When_the_disk_refuses_a_part_of_a_file_the_connection_ends()
+    {
+        _board.AddRecording(DateTimeOffset.Now.AddHours(-3), TimeSpan.FromHours(1), [0, 1, 2], 10);
+        var path = _board.Files.Keys.Single(k => k.EndsWith(".bin", StringComparison.Ordinal));
+        Assert.True(_board.Files[path].Length > 100_000);
+        using var caller = new CallingBoard(_door, _key, _board);
+        Assert.True(await caller.CallAsync());
+        await UntilAsync(async () => (await Engine.FindBoardsAsync(default)).Count == 1);
+        var door = _app.Services.GetRequiredService<BoardDoor>();
+
+        await using (var session = await BoardSession.OpenAsync(door, default))
+        {
+            await Assert.ThrowsAsync<IOException>(() => new Board(session).DownloadAsync(path, new FullDisk(), null, default));
+        }
+
+        Assert.True(await caller.IsClosedAsync());
+    }
+
+    [Fact(DisplayName = "INV-067: A refused question leaves the connection as it is")]
+    public async Task A_refused_question_leaves_the_connection_as_it_is()
+    {
+        using var caller = new CallingBoard(_door, _key, _board);
+        Assert.True(await caller.CallAsync());
+        await UntilAsync(async () => (await Engine.FindBoardsAsync(default)).Count == 1);
+        var door = _app.Services.GetRequiredService<BoardDoor>();
+
+        for (var i = 0; i < 2; i++)
+        {
+            await using var session = await BoardSession.OpenAsync(door, default);
+            await Assert.ThrowsAsync<BoardRefusedException>(() => new Board(session).DownloadAsync("none.bin", Stream.Null, null, default));
+            await Assert.ThrowsAsync<BoardRefusedException>(() => session.AskAsync("SYST:NONE?", default));
+        }
+    }
+
+    private sealed class FullDisk : MemoryStream
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            throw new IOException("There is not enough space on the disk.");
+    }
+
     [Fact(DisplayName = "INV-063: Each setup makes a new key, and only the owner of the account can read it")]
     public async Task Each_setup_makes_a_new_key()
     {

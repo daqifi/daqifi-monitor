@@ -38,6 +38,7 @@ public sealed partial class BoardSession : IAsyncDisposable
     private int _start;
     private int _end;
     private bool _isBroken;
+    private int _unfinished;
 
     /// <param name="giveBack">Gets whether the next session can use the connection: nothing broke off, and nothing is unread.</param>
     private BoardSession(Stream stream, Action<bool> giveBack) => (_stream, _giveBack) = (stream, giveBack);
@@ -84,8 +85,31 @@ public sealed partial class BoardSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Runs a question and its answer. If it ends before the whole answer was read, for example because the disk
+    /// is full, the rest can still be on its way. Then no later session gets this connection.
+    /// </summary>
+    /// <param name="exchange">Ends with a result, or with a <see cref="BoardRefusedException"/>, only after the last byte of the answer.</param>
+    public async Task<T> WholeAsync<T>(Func<Task<T>> exchange)
+    {
+        _unfinished++;
+        try
+        {
+            var result = await exchange();
+            _unfinished--;
+            return result;
+        }
+        catch (BoardRefusedException)
+        {
+            _unfinished--;
+            throw;
+        }
+    }
+
     /// <summary>Sends a query and returns its one line of answer.</summary>
-    public async Task<string> AskAsync(string query, CancellationToken ct)
+    public Task<string> AskAsync(string query, CancellationToken ct) => WholeAsync(() => AskOnceAsync(query, ct));
+
+    private async Task<string> AskOnceAsync(string query, CancellationToken ct)
     {
         await SendAsync(query, ct);
         var line = await ReadLineAsync(_answerTimeout, ct);
@@ -109,7 +133,9 @@ public sealed partial class BoardSession : IAsyncDisposable
     }
 
     /// <summary>Reads the error queue until it is empty, and returns the first error.</summary>
-    public async Task<string?> EmptyErrorQueueAsync(CancellationToken ct)
+    public Task<string?> EmptyErrorQueueAsync(CancellationToken ct) => WholeAsync(() => ReadErrorQueueAsync(ct));
+
+    private async Task<string?> ReadErrorQueueAsync(CancellationToken ct)
     {
         string? first = null;
         for (var i = 0; i < 40; i++)
@@ -209,7 +235,7 @@ public sealed partial class BoardSession : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        _giveBack(!_isBroken && _start == _end);
+        _giveBack(!_isBroken && _unfinished == 0 && _start == _end);
         return ValueTask.CompletedTask;
     }
 

@@ -27,6 +27,7 @@ The board opens a connection to the server and keeps it. The monitor sends the s
 | The board is not connected | The monitor looks at it | Say that the board has not connected yet. Try again at the next look. |
 | Someone without the key connects | The login fails | Close the connection. Send no proof. |
 | The board restarted, and the old connection looks alive | The board connects again | Use the new connection. |
+| The computer can't save a part of a file, for example because its disk is full | The board still sends the rest | Close the connection. |
 | A download broke off | The rest of the file could still arrive | Close the connection. The board comes again after some seconds. |
 
 ## Limits
