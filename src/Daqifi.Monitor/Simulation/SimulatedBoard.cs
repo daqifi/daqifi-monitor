@@ -40,6 +40,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private DateTimeOffset? _partFrom;
     private int _writeErrors;
     private bool _wifiPower = true;
+    private bool _isInStandby;
+    private int _looksUntilOn;
     private long _sentRows;
 
     public SimulatedBoard(TimeProvider? time = null, int port = 0)
@@ -111,6 +113,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     }
 
     public bool WifiHasPower => _wifiPower;
+
+    /// <summary>Whether it waits to be switched on, as after a loss of power.</summary>
+    public bool IsInStandby => _isInStandby;
 
     /// <summary>How often the card was read while the WiFi module had power. On a real board that fails at times.</summary>
     public int CardReadsWithWifi { get; private set; }
@@ -214,6 +219,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
             (_startedAt, _endedAt) = (default, default);
             _parts.Clear();
             (_sdEnabled, _wifiPower) = (true, true);
+            // On the cable, a real board comes back in standby. Without one it stays off, and this board makes it easier.
+            _isInStandby = IsOnUsb;
         }
     }
 
@@ -427,6 +434,13 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 return "DAQiFi,Nq1,00000000000004D2,01-02\r\n";
             case "SYST:ERR?":
                 return (_errors.TryDequeue(out var error) ? error : "0,\"No error\"") + "\r\n";
+            case "SYST:POW:STAT?":
+                if (_looksUntilOn > 0 && --_looksUntilOn == 0)
+                {
+                    _isInStandby = false;
+                }
+
+                return _isInStandby ? "0\r\n" : "1\r\n";
             case "SYST:STREAMDATA?":
                 return Streaming ? "1\r\n" : "0\r\n";
             case "SYST:STR:INT?":
@@ -444,7 +458,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
         switch (command)
         {
             case "SYST:POW:STAT":
+                // It takes a while after the answer.
+                _looksUntilOn = _isInStandby ? 3 : 0;
                 return "";
+            case "SYST:COMM:LAN:POW" or "SYST:STR:START" or "SYST:STOR:SD:FILE" or "SYST:STOR:SD:SPAC?" or "SYST:STOR:SD:LIS?" when _isInStandby:
+                return Refuse("-200,\"Execution error\"");
             case "SYST:STOR:SD:ENA":
                 _sdEnabled = arguments == "1";
                 return "";
@@ -637,7 +655,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
         var end = arguments.LastIndexOf(',');
         var path = arguments[..end].Trim('"');
         var tag = arguments[(end + 1)..];
-        if (Streaming || !_sdEnabled || IsBusy())
+        if (Streaming || _isInStandby || !_sdEnabled || IsBusy())
         {
             return Encoding.ASCII.GetBytes(Refuse("-200,\"Execution error\""));
         }
