@@ -148,6 +148,53 @@ public sealed class WebAppTests : IAsyncLifetime
         await sender.StopAsync(default);
     }
 
+    [Fact(DisplayName = "INV-047, INV-095: A server that takes a file and never answers does not hold up the next ones")]
+    public async Task A_server_that_takes_a_file_and_never_answers_does_not_hold_up_the_next_ones()
+    {
+        await RecordAsync();
+        await RecordAsync();
+        var server = new FirstPutHangs();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(server) { Timeout = Timeout.InfiniteTimeSpan },
+            TimeSpan.FromMilliseconds(50), NullLogger<WebSender>.Instance)
+        {
+            GiveUpAfter = TimeSpan.FromMilliseconds(500),
+        };
+
+        await sender.StartAsync(default);
+        await UntilAsync(() => Library.List().Count == 2);
+        await sender.StopAsync(default);
+
+        // The first file took a second try, and the reports went on during the first one.
+        Assert.Equal(3, server.Puts.Count);
+        Assert.NotEqual(server.Puts[0], server.Puts[1]);
+        Assert.Equal(server.Puts[0], server.Puts[2]);
+        Assert.True(server.ReportsDuringTheFirstPut > 1);
+    }
+
+    [Fact(DisplayName = "INV-095: A slow file that still moves is not given up")]
+    public async Task A_slow_file_that_still_moves_is_not_given_up()
+    {
+        var bytes = new byte[1_000_000];
+        var info = new RecordingInfo
+        {
+            Name = "slow.bin", CardPath = "slow.bin", Size = bytes.Length,
+            Crc32 = System.IO.Hashing.Crc32.HashToUInt32(bytes).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+        };
+        await _setup.Library.ReceiveAsync(info, new MemoryStream(bytes), default);
+        var line = new SlowLine();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan },
+            TimeSpan.FromHours(1), NullLogger<WebSender>.Instance)
+        {
+            GiveUpAfter = TimeSpan.FromMilliseconds(600),
+        };
+
+        await sender.SendAsync(info.Name, default);
+
+        Assert.True(line.Took > 2 * sender.GiveUpAfter, $"It took {line.Took}.");
+    }
+
     [Fact(DisplayName = "INV-054, INV-056: Without a login there is nothing to see, and the logout ends it")]
     public async Task Without_a_login_there_is_nothing_to_see_and_the_logout_ends_it()
     {
@@ -270,6 +317,62 @@ public sealed class WebAppTests : IAsyncLifetime
         await LookAfterAsync(600);
 
         Assert.Empty(_alerts.Sent);
+    }
+
+    /// <summary>A server that takes each part of a file after a pause.</summary>
+    private sealed class SlowLine : HttpMessageHandler
+    {
+        public TimeSpan Took { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await request.Content!.CopyToAsync(new SlowStream(), cancellationToken);
+            Took = watch.Elapsed;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+
+        private sealed class SlowStream : MemoryStream
+        {
+            public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+                await Task.Delay(150, cancellationToken);
+        }
+    }
+
+    /// <summary>Takes the whole body of the first file, and then says nothing.</summary>
+    private sealed class FirstPutHangs() : DelegatingHandler(new SocketsHttpHandler())
+    {
+        private volatile bool _hangs;
+
+        public List<string> Puts { get; } = [];
+
+        public int ReportsDuringTheFirstPut { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method != HttpMethod.Put)
+            {
+                ReportsDuringTheFirstPut += _hangs ? 1 : 0;
+                return await base.SendAsync(request, cancellationToken);
+            }
+
+            Puts.Add(request.RequestUri!.AbsolutePath);
+            if (Puts.Count == 1)
+            {
+                await request.Content!.CopyToAsync(Stream.Null, cancellationToken);
+                _hangs = true;
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                finally
+                {
+                    _hangs = false;
+                }
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 
     private async Task StartAsync()
