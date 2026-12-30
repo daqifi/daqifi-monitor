@@ -58,6 +58,7 @@ public sealed class MonitorEngine : IDisposable
     private const int KeptEvents = 60;
     private const int FailuresBeforeSearch = 3;
     private const int FailuresBetweenSearches = 15;
+    private const int FailuresBetweenUsbSearches = 5;
     private const int MaxBrokenDownloads = 3;
     private const int BadLooksBeforeRestart = 3;
     private const int FailuresBeforeDetour = 3;
@@ -156,7 +157,7 @@ public sealed class MonitorEngine : IDisposable
                     await StartLiveAsync(ct);
                 }
             }
-            catch (BoardUnreachableException) when (_failures % FailuresBetweenSearches == FailuresBeforeSearch)
+            catch (BoardUnreachableException) when (IsTimeToSearch)
             {
                 await SearchAgainAsync(ct);
             }
@@ -1011,10 +1012,18 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>The board has another address after a restart of the router. Its serial number finds it again.</summary>
+    /// <summary>A port that is gone is no passing trouble like a bad network: the cable is out, or in another socket.</summary>
+    private bool IsTimeToSearch => IsUsb
+        ? _failures % FailuresBetweenUsbSearches == 1
+        : _failures % FailuresBetweenSearches == FailuresBeforeSearch;
+
+    /// <summary>
+    /// The board has another address after a restart of the router, or another port in another USB socket. Its serial
+    /// number finds it again.
+    /// </summary>
     private async Task SearchAgainAsync(CancellationToken ct)
     {
-        Show("Looking for the board in the network");
+        Show(IsUsb ? "Looking for the board on the USB cables and in the network" : "Looking for the board in the network");
         try
         {
             var found = (await _finder.FindAsync(ct)).FirstOrDefault(b => b.Serial == _saved.Serial);

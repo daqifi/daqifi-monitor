@@ -28,7 +28,7 @@ Version 0.2.0 ran on a real board over USB the same night. Six of six files from
 
 Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. The next paragraphs have the results on a real board.
 
-Version 0.2.3 ran on that board over USB on 2026-12-29. The board was restarted five times during a recording. Each time the monitor went on by itself within about a minute and marked the gap. After three restarts without a recording, all files were complete. The WiFi module was off in all nine recordings. A long run began that morning and has no result yet.
+Version 0.2.3 ran on that board over USB on 2026-12-29. The board was restarted five times during a recording. Each time the monitor went on by itself within about a minute and marked the gap. After three restarts without a recording, all files were complete. The WiFi module was off in all nine recordings. The long run after it took 14 hours and 32 minutes, with a new file each hour: 15 of 15 files are complete, with 521,434 samples. About 13 seconds are missing at each change of file.
 
 Over WiFi only, 0.2.3 started five of five recordings on the card, and all five lost data. It warned in four of them and stayed on the card. One recording straight to the computer, 2 minutes at 10 Hz, was complete. Some small files had no mark until the rest of their recording arrived. Then all five were marked with gaps, 9 to 56% of their samples. Two files that the board refused over WiFi came over USB later. Two of six stops got no answer within 100 seconds. Version 0.2.4 moves to the computer after the first loss, marks each file and answers a stop before the copy. That ran only with the simulated board.
 
