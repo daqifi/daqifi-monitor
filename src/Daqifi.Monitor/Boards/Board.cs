@@ -159,11 +159,42 @@ public sealed class Board(BoardSession session)
     }
 
     /// <summary>
+    /// After a loss of power, the board comes back in standby: it answers questions, and refuses its card and its WiFi
+    /// module. This switches it on, and waits until the module can be switched off.
+    /// </summary>
+    public async Task SwitchOnAsync(CancellationToken ct)
+    {
+        const string Standby = "0";
+        if (await session.AskAsync("SYST:POW:STAT?", ct) != Standby)
+        {
+            return;
+        }
+
+        await WhenCardIsFreeAsync(() => session.DoAsync("SYST:POW:STAT 1", ct), ct);
+        for (var i = 0; await session.AskAsync("SYST:POW:STAT?", ct) == Standby; i++)
+        {
+            if (i == 10)
+            {
+                throw new BoardRefusedException("to switch itself on", "it is still in standby");
+            }
+
+            await Task.Delay(BusyRetryDelay, ct);
+        }
+
+        await Task.Delay(5 * BusyRetryDelay, ct);
+    }
+
+    /// <summary>
     /// Switches the WiFi module on or off. It shares a bus with the card, and on two boards the card had write errors
     /// only while the module had power. Without it, only the USB cable reaches the board.
     /// </summary>
     public async Task SetWifiPowerAsync(bool isOn, CancellationToken ct)
     {
+        if (!isOn)
+        {
+            await SwitchOnAsync(ct);
+        }
+
         var wanted = isOn ? "1" : "0";
         if (await session.AskAsync("SYST:COMM:LAN:POW?", ct) == wanted)
         {
@@ -194,7 +225,7 @@ public sealed class Board(BoardSession session)
     /// </summary>
     public async Task StartStreamAsync(RecordingRequest request, bool isUsb, CancellationToken ct)
     {
-        await session.DoAsync("SYST:POW:STAT 1", ct);
+        await SwitchOnAsync(ct);
         await WhenCardIsFreeAsync(() => session.DoAsync("SYST:STOR:SD:ENA 0", ct), ct);
         await session.DoAsync($"SYST:STR:INT {(isUsb ? UsbInterface : WifiInterface)}", ct);
         await ChooseInputsAsync(request, ct);
@@ -203,7 +234,7 @@ public sealed class Board(BoardSession session)
 
     public async Task StartRecordingAsync(RecordingRequest request, CancellationToken ct)
     {
-        await session.DoAsync("SYST:POW:STAT 1", ct);
+        await SwitchOnAsync(ct);
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
         await session.DoAsync($"SYST:STR:INT {SdInterface}", ct);
         await ChooseInputsAsync(request, ct);
