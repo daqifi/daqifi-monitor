@@ -129,7 +129,43 @@ public class OwnStreamTests
 
         Assert.True(setup.Board.Streaming);
         Assert.True(setup.Engine.View().Current!.IsInDoubt);
-        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START ", StringComparison.Ordinal));
+    }
+
+    [Theory(DisplayName = "INV-005, INV-099: A faster recording of another program is not ours when its samples happen to fit")]
+    [InlineData(20, 1, 6, true)]
+    [InlineData(20, 1, 6, false)]
+    [InlineData(11, 0, 60, true)]
+    [InlineData(11, 0, 60, false)]
+    public async Task A_faster_recording_is_not_ours_when_its_samples_fit(int rate, int pause, int seconds, bool stops)
+    {
+        await using var setup = await RecordingAsync(isUsb: false);
+        setup.Board.EndRecording();
+        setup.Time.Skip(TimeSpan.FromSeconds(pause));
+        await using (var session = await setup.SessionAsync())
+        {
+            // Without a largest file size, so our mark stays.
+            await session.DoAsync("SYST:STR:INT 2", default);
+            await session.DoAsync("SYST:STOR:SD:FILE \"theirs.bin\"", default);
+            await session.DoAsync($"SYST:STR:START {rate}", default);
+        }
+
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+        var before = setup.Board.Commands.Count;
+
+        if (stops)
+        {
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default));
+            await setup.PassAsync(_hour);
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START ", StringComparison.Ordinal));
     }
 
     [Fact(DisplayName = "INV-036, INV-099: A board that takes the address before the stream starts gets no recording")]
@@ -144,7 +180,7 @@ public class OwnStreamTests
 
         Assert.Equal(99u, setup.Board.SerialNumber);
         Assert.False(setup.Board.Streaming);
-        Assert.DoesNotContain(setup.Board.Commands, c => c.StartsWith("SYST:STR:START", StringComparison.Ordinal) || c.StartsWith("SYST:STOR:SD:MAXS ", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Board.Commands, c => c.StartsWith("SYST:STR:START ", StringComparison.Ordinal) || c.StartsWith("SYST:STOR:SD:MAXS ", StringComparison.Ordinal));
         Assert.Null(setup.Engine.View().Current);
         Assert.Empty(setup.Library.List());
 
@@ -268,7 +304,7 @@ public class OwnStreamTests
     {
         var commands = setup.Board.Commands;
         var stops = stopsBefore ?? commands.Count(c => c == Stop);
-        var starts = commands.Count(c => c.StartsWith("SYST:STR:START", StringComparison.Ordinal));
+        var starts = commands.Count(c => c.StartsWith("SYST:STR:START ", StringComparison.Ordinal));
         var target = setup.Board.Interface;
 
         await setup.PassAsync(TimeSpan.Zero);
@@ -280,7 +316,7 @@ public class OwnStreamTests
         Assert.True(setup.Board.Streaming);
         Assert.Equal(target, setup.Board.Interface);
         Assert.Equal(stops, setup.Board.Commands.Count(c => c == Stop));
-        Assert.Equal(starts, setup.Board.Commands.Count(c => c.StartsWith("SYST:STR:START", StringComparison.Ordinal)));
+        Assert.Equal(starts, setup.Board.Commands.Count(c => c.StartsWith("SYST:STR:START ", StringComparison.Ordinal)));
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
     }
 

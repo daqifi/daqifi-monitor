@@ -22,6 +22,9 @@ internal sealed class ManualTime : TimeProvider
         _now += time - passed;
     }
 
+    /// <summary>Lets exactly this time pass, also right after a start.</summary>
+    public void Skip(TimeSpan time) => _now += time;
+
     /// <summary>The monitor waits by itself. This time counts for the next one that a test lets pass, so that the sums stay round.</summary>
     public void Wait(TimeSpan time)
     {

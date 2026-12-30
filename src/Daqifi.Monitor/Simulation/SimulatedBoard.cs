@@ -470,6 +470,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 }
 
                 return _isInStandby ? "0\r\n" : "1\r\n";
+            case "SYST:STR:START?":
+                return string.Create(CultureInfo.InvariantCulture, $"{_rate}\r\n");
             case "SYST:STOR:SD:MAXS?":
                 return string.Create(CultureInfo.InvariantCulture, $"{_largestFile}\r\n");
             case "SYST:STREAMDATA?" when RefusesAllState:

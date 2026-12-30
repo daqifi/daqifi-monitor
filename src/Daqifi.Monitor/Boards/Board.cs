@@ -51,7 +51,7 @@ public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital,
 /// What a board tells about a stream while it runs. It does not tell the name of the file then. The mark is the largest
 /// file size that was set last. Null: the board did not tell it.
 /// </summary>
-public sealed record StreamFacts(string Serial, int? Interface, long? Mark, StreamCounters? Counters);
+public sealed record StreamFacts(string Serial, int? Interface, long? Mark, long? RateHz, StreamCounters? Counters);
 
 /// <summary>A file that came from the card. The checksum is of what arrived.</summary>
 public sealed record Downloaded(long Size, uint Crc32);
@@ -100,10 +100,12 @@ public sealed class Board(BoardSession session)
     public async Task<StreamFacts> GetStreamFactsAsync(int? streamInterface, CancellationToken ct)
     {
         long? mark = null;
+        long? rate = null;
         StreamCounters? counters = null;
         try
         {
-            mark = long.TryParse(await session.AskAsync("SYST:STOR:SD:MAXS?", ct), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : null;
+            mark = await AskNumberAsync("SYST:STOR:SD:MAXS?", ct);
+            rate = await AskNumberAsync("SYST:STR:START?", ct);
             counters = await GetCountersAsync(ct);
         }
         catch (BoardRefusedException)
@@ -111,8 +113,11 @@ public sealed class Board(BoardSession session)
             // Then nothing proves whose stream it is.
         }
 
-        return new StreamFacts(session.Serial, streamInterface, mark, counters);
+        return new StreamFacts(session.Serial, streamInterface, mark, rate, counters);
     }
+
+    private async Task<long?> AskNumberAsync(string question, CancellationToken ct) =>
+        long.TryParse(await session.AskAsync(question, ct), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
 
     public async Task<BoardStatus> GetStatusAsync(CancellationToken ct)
     {

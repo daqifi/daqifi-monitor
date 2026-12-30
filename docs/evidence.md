@@ -63,7 +63,9 @@ On 2026-12-30, 0.2.6 ran over WiFi on a board with the early build of 3.10.0 tha
 
 The same day, 0.2.9 ran over USB on a third board with the published firmware 3.10.0, and passed. A short run with 0.2.10 passed too, with more than 2 minutes on the card.
 
-Version 0.2.13 stops a stream only with a proof that it is the monitor's own. Three facts under it come from the firmware source and have not run on a board yet: the board tells its largest file size during a stream, its counters start at zero with each stream, and they go on when the card fails.
+Version 0.2.14 stops a stream only with a proof that it is the monitor's own. Three facts under it come from the firmware source of the published 3.10.0 and have not been checked one by one on a board yet: the board tells its largest file size and its rate during a stream, its counters start at zero with each stream, and they go on when the card fails.
+
+On 2026-12-30, 0.2.13 recorded straight to the computer over USB on a board with the published 3.10.0. The monitor was killed after 28 seconds and started again after 2 minutes. It ended its own stream and recorded on by itself in a new file. The cut file is marked with gaps, and a stop was answered at once. The other steps are open, and 0.2.14 also compares the rate.
 
 ## From tests that others ran
 
