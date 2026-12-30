@@ -32,7 +32,9 @@ Version 0.2.3 ran on that board over USB on 2026-12-29. The board was restarted 
 
 Over WiFi only, 0.2.3 started five of five recordings on the card, and all five lost data. It warned in four of them and stayed on the card. One recording straight to the computer, 2 minutes at 10 Hz, was complete. Some small files had no mark until the rest of their recording arrived. Then all five were marked with gaps, 9 to 56% of their samples. Two files that the board refused over WiFi came over USB later. Two of six stops got no answer within 100 seconds. Version 0.2.4 moves to the computer after the first loss, marks each file and answers a stop before the copy. That ran only with the simulated board.
 
-After a restart of the board, 0.2.2 copied the file that was cut, marked its missing end and recorded again after 9 seconds. The recording had been stopped before the restart, so a real loss of power is not tested. Right after a restart, the board can refuse to switch its WiFi module off (-200). Version 0.2.3 then tries again, and does not record to the card while the module is on.
+After a restart of the board, 0.2.2 copied the file that was cut, marked its missing end and recorded again after 9 seconds. The recording had been stopped before the restart, so this was no loss of power. Right after a restart, the board can refuse to switch its WiFi module off (-200). Version 0.2.3 then tries again, and does not record to the card while the module is on.
+
+On 2026-12-30, a real loss of power for one minute did not end well with 0.2.3. The board came back in standby and refused its WiFi module, its card and three starts. The monitor recorded straight to the computer after that, and a little over 4 minutes are missing. Version 0.2.3.1 switches the board on first. It is 0.2.3 with only this change. It ran only with the simulated board.
 
 ## Shared recordings
 

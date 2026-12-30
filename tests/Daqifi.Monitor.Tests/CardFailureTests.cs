@@ -351,6 +351,44 @@ public sealed class CardFailureTests
         Assert.True(setup.Board.Streaming);
     }
 
+    [Fact(DisplayName = "INV-033, INV-092: After a loss of power, the board is switched on and records on its card again")]
+    public async Task After_a_loss_of_power_the_board_is_switched_on_and_records_again()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        await setup.PassMinutesAsync(10);
+        setup.Board.LosePower();
+        Assert.True(setup.Board.IsInStandby);
+
+        await setup.PassMinutesAsync(1);
+
+        // With one look, on the card, with the module off and without a word of trouble.
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(2, setup.Board.Interface);
+        Assert.False(setup.Board.WifiHasPower);
+        Assert.Null(setup.Engine.View().CardTrouble);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("refused"));
+        Assert.Equal(HealthState.Gaps, Assert.Single(setup.Library.List()).Health!.State);
+        Assert.Equal(0, setup.Board.CardReadsWithWifi);
+    }
+
+    [Theory(DisplayName = "INV-092: A board in standby is switched on for the start of a recording")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_board_in_standby_is_switched_on_for_the_start(bool withoutCard)
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        setup.Board.LosePower();
+        await setup.ConnectAsync();
+        // Nobody asked for it yet.
+        Assert.True(setup.Board.IsInStandby);
+
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(withoutCard ? 0 : 2, setup.Board.Interface);
+        Assert.Null(setup.Engine.View().CardTrouble);
+    }
+
     [Fact(DisplayName = "INV-078: Over USB the WiFi module is off while the board records")]
     public async Task Over_USB_the_WiFi_module_is_off_while_the_board_records()
     {
