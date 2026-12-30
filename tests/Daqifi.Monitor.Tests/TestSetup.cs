@@ -8,13 +8,26 @@ namespace Daqifi.Monitor.Tests;
 
 internal sealed class ManualTime : TimeProvider
 {
+    private TimeSpan _ahead;
     private DateTimeOffset _now = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
 
     public override TimeZoneInfo LocalTimeZone { get; } = TimeZoneInfo.CreateCustomTimeZone("Test", TimeSpan.FromHours(-7), null, null);
 
     public override DateTimeOffset GetUtcNow() => _now;
 
-    public void Pass(TimeSpan time) => _now += time;
+    public void Pass(TimeSpan time)
+    {
+        var passed = time < _ahead ? time : _ahead;
+        _ahead -= passed;
+        _now += time - passed;
+    }
+
+    /// <summary>The monitor waits by itself. This time counts for the next one that a test lets pass, so that the sums stay round.</summary>
+    public void Wait(TimeSpan time)
+    {
+        _ahead += time;
+        _now += time;
+    }
 }
 
 internal sealed class ListFinder : IBoardFinder
@@ -45,6 +58,12 @@ internal sealed class TestSetup : IAsyncDisposable
     }
 
     public string StatePath => Path.Combine(_folder, "monitor.json");
+
+    /// <summary>Runs right after each start, before the monitor waits.</summary>
+    public Action Started { get; set; } = () => { };
+
+    /// <summary>Runs before each new connection.</summary>
+    public Action Opening { get; set; } = () => { };
 
     public ManualTime Time { get; } = new();
     public ListFinder Finder { get; } = new();
@@ -118,8 +137,15 @@ internal sealed class TestSetup : IAsyncDisposable
             new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             RetryDelay = TimeSpan.FromMilliseconds(20),
+            Wait = (time, _) =>
+            {
+                Started();
+                Time.Wait(time);
+                return Task.CompletedTask;
+            },
             Open = async (host, port, isOurs, ct) =>
             {
+                Opening();
                 if (BoardSession.IsUsb(host) && host != UsbPort)
                 {
                     throw new BoardUnreachableException($"No board is at {host}.");

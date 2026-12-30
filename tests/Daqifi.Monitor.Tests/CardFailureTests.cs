@@ -74,10 +74,13 @@ public sealed class CardFailureTests
     [InlineData(true)]
     public async Task Each_file_that_the_board_began_after_a_write_error_comes_here(bool withoutNote)
     {
-        await using var setup = await RecordingAsync(isUsb: true);
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
         setup.Board.WritesNoNote = withoutNote;
         // At once, so that the first file is empty.
-        setup.Board.FailWrite(TimeSpan.FromSeconds(4));
+        setup.Started = () => setup.Board.FailWrite(TimeSpan.FromSeconds(4));
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Started = () => { };
         await setup.PassMinutesAsync(20);
         setup.Board.FailWrite(TimeSpan.FromSeconds(4));
         await setup.PassMinutesAsync(40);
@@ -259,7 +262,7 @@ public sealed class CardFailureTests
 
         var view = setup.Engine.View();
         Assert.True(view.Current!.IsLive);
-        Assert.Equal(TimeSpan.FromHours(2), view.CardTrouble!.DetourUntil - setup.Time.GetUtcNow());
+        Assert.InRange(view.CardTrouble!.DetourUntil!.Value - setup.Time.GetUtcNow(), TimeSpan.FromMinutes(119), TimeSpan.FromHours(2));
         await setup.StopAsync();
         Assert.False(setup.Board.Streaming);
     }

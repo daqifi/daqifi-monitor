@@ -82,6 +82,77 @@ public class OwnStreamTests
         await AssertLeftAloneAsync(setup, stopsBefore: 0);
     }
 
+    [Theory(DisplayName = "INV-005, INV-099: A stream that can have begun after the last look is not ours, however long ago that was")]
+    [InlineData(60, 36_000, true, false)]
+    [InlineData(60, 36_000, false, false)]
+    [InlineData(10, 3_660, true, false)]
+    [InlineData(10, 3_660, false, false)]
+    [InlineData(2, 7, true, false)]
+    [InlineData(60, 36_000, true, true)]
+    [InlineData(10, 3_660, false, true)]
+    public async Task A_stream_that_can_have_begun_after_the_last_look_is_not_ours(int age, int gap, bool stops, bool isLive)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan() with { WithoutCard = isLive });
+        if (isLive)
+        {
+            var saved = File.ReadAllText(setup.StatePath);
+            setup.Engine.Dispose();
+            File.WriteAllText(setup.StatePath, saved);
+            setup.Restart();
+        }
+
+        setup.Time.Pass(TimeSpan.FromSeconds(age));
+        setup.Board.EndRecording();
+        setup.Board.StreamTo(isLive ? 1 : 2, withCard: !isLive);
+        setup.Time.Pass(TimeSpan.FromSeconds(gap));
+        if (isLive)
+        {
+            // The samples until now went to the other program.
+            using var other = new System.Net.Sockets.TcpClient("127.0.0.1", setup.Board.Port);
+            var reading = other.GetStream().CopyToAsync(Stream.Null);
+            await TestSetup.Eventually(() => setup.Board.SentRows <= gap * 10 + 1);
+            other.Close();
+            await Assert.ThrowsAnyAsync<Exception>(() => reading);
+        }
+
+        var before = setup.Board.Commands.Count;
+
+        if (stops)
+        {
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        }
+        else
+        {
+            await setup.PassAsync(TimeSpan.Zero);
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default));
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START", StringComparison.Ordinal));
+    }
+
+    [Fact(DisplayName = "INV-036, INV-099: A board that takes the address before the stream starts gets no recording")]
+    public async Task A_board_that_takes_the_address_before_the_stream_starts_gets_no_recording()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        var opened = 0;
+        setup.Opening = () => setup.Board.SerialNumber = ++opened > 1 ? 99 : 1234u;
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default));
+
+        Assert.Equal(99u, setup.Board.SerialNumber);
+        Assert.False(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Board.Commands, c => c.StartsWith("SYST:STR:START", StringComparison.Ordinal) || c.StartsWith("SYST:STOR:SD:MAXS ", StringComparison.Ordinal));
+        Assert.Null(setup.Engine.View().Current);
+        Assert.Empty(setup.Library.List());
+
+        // The owner can choose the new board at the same address.
+        await setup.ConnectAsync();
+        Assert.Equal("99", setup.Engine.View().Board!.Serial);
+    }
+
     [Theory(DisplayName = "INV-036, INV-099: A board with another serial number at the same address is left alone")]
     [InlineData(false)]
     [InlineData(true)]
@@ -173,13 +244,16 @@ public class OwnStreamTests
     [Fact(DisplayName = "INV-099: The monitor ends its own stream to nobody, and starts anew")]
     public async Task The_monitor_ends_its_own_stream_to_nobody()
     {
-        await using var setup = await RecordingAsync(isUsb: true, TestSetup.Plan() with { WithoutCard = true });
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        var start = setup.Time.GetUtcNow();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
         // The computer lost its power, so nobody stopped the board.
         var saved = File.ReadAllText(setup.StatePath);
         setup.Engine.Dispose();
         await TestSetup.Eventually(() => !setup.Board.Streaming);
         File.WriteAllText(setup.StatePath, saved);
-        setup.Board.StreamTo(0, withCard: false);
+        setup.Board.StreamTo(0, withCard: false, since: start);
         setup.Restart();
         var before = setup.Board.Commands.Count(c => c == Stop);
 

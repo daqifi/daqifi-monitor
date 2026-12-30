@@ -244,12 +244,13 @@ public sealed class SimulatedBoard : IAsyncDisposable
     }
 
     /// <summary>Another program streams from the board.</summary>
-    public void StreamTo(int streamInterface, bool withCard = true)
+    /// <param name="since">When it began. Without it, now.</param>
+    public void StreamTo(int streamInterface, bool withCard = true, DateTimeOffset? since = null)
     {
         lock (_lock)
         {
             _parts.Clear();
-            (_partFrom, _writeErrors, _startedAt, _sentRows) = (null, 0, _time.GetUtcNow(), 0);
+            (_partFrom, _writeErrors, _startedAt, _sentRows) = (null, 0, since ?? _time.GetUtcNow(), 0);
             _rate = _rate == 0 ? 10 : _rate;
             (Interface, Streaming, _sdEnabled) = (streamInterface, true, withCard);
         }
@@ -290,7 +291,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             {
                 client = await listener.AcceptTcpClientAsync(_stop.Token);
             }
-            catch (Exception e) when (e is SocketException or OperationCanceledException or ObjectDisposedException)
+            catch (Exception e) when (e is SocketException or OperationCanceledException or InvalidOperationException)
             {
                 break;
             }
