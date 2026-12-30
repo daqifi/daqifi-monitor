@@ -330,6 +330,48 @@ public sealed class CardFailureTests
         Assert.Equal(HealthState.Gaps, (await library.CheckAsync(name, isWhole: true, default)).State);
     }
 
+    [Theory(DisplayName = "INV-013: Two recordings that start at the same time by the clock both stay")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Two_recordings_that_start_at_the_same_time_by_the_clock_both_stay(bool withoutCard)
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = withoutCard });
+        await setup.PassMinutesAsync(60);
+        await setup.StopAsync();
+        var first = setup.Library.List().Select(r => (r.Name, r.Size, r.Crc32, r.StartedAt)).ToList();
+        var firstOnCard = setup.Board.Files.ToDictionary(f => f.Key, f => f.Value.ToArray());
+        Assert.NotEmpty(first);
+
+        // The clocks go back in autumn.
+        setup.Time.Pass(TimeSpan.FromMinutes(-60));
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(1);
+        await setup.StopAsync();
+
+        var all = setup.Library.List().Select(r => (r.Name, r.Size, r.Crc32, r.StartedAt)).ToList();
+        Assert.True(all.Count > first.Count);
+        Assert.Subset(all.ToHashSet(), first.ToHashSet());
+        Assert.All(firstOnCard, f => Assert.Equal(f.Value, setup.Board.Files[f.Key]));
+    }
+
+    [Fact(DisplayName = "INV-013: A second start at the same time that fails leaves the first recording as it is")]
+    public async Task A_second_start_at_the_same_time_that_fails_leaves_the_first_recording_as_it_is()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(1);
+        await setup.StopAsync();
+        var first = Assert.Single(setup.Library.List());
+
+        setup.Time.Pass(TimeSpan.FromMinutes(-1));
+        setup.Board.RefusesStart = true;
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default));
+
+        Assert.Equal(first.Crc32, Assert.Single(setup.Library.List()).Crc32);
+        Assert.Throws<InvalidOperationException>(() => setup.Library.BeginLive(
+            new RecordingOrigin(first.Name, 10, null, null, null, []), first.Scaling!.ToConfiguration(), default));
+        Assert.True(File.Exists(setup.Library.PathOf(first.Name)));
+    }
+
     [Fact(DisplayName = "INV-077: A recording without a loss is complete")]
     public async Task A_recording_without_a_loss_is_complete()
     {

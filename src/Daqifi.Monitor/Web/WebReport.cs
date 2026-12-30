@@ -4,7 +4,8 @@ using Daqifi.Monitor.Recordings;
 namespace Daqifi.Monitor.Web;
 
 /// <summary>A recording that the monitor has, as it names it to the server.</summary>
-public sealed record OfferedRecording(string Name, long Size, string Crc32);
+/// <param name="Health">Null: not known, for example from an older monitor.</param>
+public sealed record OfferedRecording(string Name, long Size, string Crc32, RecordingHealth? Health = null);
 
 /// <summary>What the monitor sends once a minute.</summary>
 public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings);
@@ -67,8 +68,22 @@ public sealed class WebDesk
     public WebWishes Take(WebReport report)
     {
         Change(s => s with { Monitor = report.Monitor, ReportedAt = _time.GetUtcNow() });
-        var here = _library.List().Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32)).ToHashSet();
-        return new WebWishes(report.Recordings.Where(r => !here.Contains(r)).Select(r => r.Name).ToList());
+        var here = _library.List().ToDictionary(r => (r.Name, r.Size, r.Crc32));
+        var missing = new List<string>();
+        foreach (var offered in report.Recordings)
+        {
+            if (!here.TryGetValue((offered.Name, offered.Size, offered.Crc32), out var info))
+            {
+                missing.Add(offered.Name);
+            }
+            else if (offered.Health is { } health && health != info.Health)
+            {
+                // The mark can change when more files of the recording arrive. The file is the same.
+                _library.TakeHealth(offered.Name, offered.Size, offered.Crc32, health);
+            }
+        }
+
+        return new WebWishes(missing);
     }
 
     /// <summary>One look at the last report. It sends an alert when a trouble lasts, and another when it is over.</summary>

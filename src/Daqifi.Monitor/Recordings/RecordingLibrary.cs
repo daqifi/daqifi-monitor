@@ -139,6 +139,11 @@ public sealed partial class RecordingLibrary
     public RecordingInfo? FindCardName(string fileName) =>
         List().FirstOrDefault(i => i.CardPath == fileName || i.CardPath.EndsWith("/" + fileName, StringComparison.Ordinal));
 
+    /// <summary>Whether a recording, or one of its parts, has this name, also one that still runs.</summary>
+    public bool Has(string recording) =>
+        File.Exists(PathOf(recording)) || File.Exists(PathOf(recording) + LiveEnd) || File.Exists(InfoPathOf(recording))
+        || FindCardName(recording) is not null || List().Any(i => i.Recording == recording);
+
     public string PathOf(string name) =>
         IsSafeName(name) ? Path.Combine(Folder, name) : throw new ArgumentException("Not the name of a recording.", nameof(name));
 
@@ -216,6 +221,11 @@ public sealed partial class RecordingLibrary
     /// <summary>Where a recording that comes live is written. It counts as a recording after <see cref="FinishLive"/>.</summary>
     public string BeginLive(RecordingOrigin origin, SdCardDeviceConfiguration configuration, DateTimeOffset now)
     {
+        if (Has(origin.Recording))
+        {
+            throw new InvalidOperationException($"There is a recording {origin.Recording} already.");
+        }
+
         var info = new RecordingInfo
         {
             Name = origin.Recording,
@@ -255,7 +265,7 @@ public sealed partial class RecordingLibrary
             Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
             Faults = fault is null ? info.Faults : [.. info.Faults, fault],
         };
-        File.Move(live, PathOf(name), overwrite: true);
+        File.Move(live, PathOf(name), overwrite: false);
         SaveInfo(info);
         return info;
     }
@@ -324,6 +334,15 @@ public sealed partial class RecordingLibrary
         foreach (var part in List().Where(i => i.Recording == recording && i.Health is not null))
         {
             SaveInfo(part with { Health = null });
+        }
+    }
+
+    /// <summary>Takes over what another monitor found out about a recording that is here already.</summary>
+    public void TakeHealth(string name, long size, string crc32, RecordingHealth health)
+    {
+        if (Find(name) is { } info && info.Size == size && info.Crc32 == crc32 && info.Health != health)
+        {
+            SaveInfo(info with { Health = health });
         }
     }
 

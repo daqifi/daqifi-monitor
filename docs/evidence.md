@@ -1,6 +1,6 @@
 # What we know, and from where
 
-**No part of the monitor has run with a real board yet.**
+**Recording and copying have run with real boards on a Mac, on December 29 and 30, 2026. The web version has run only with the simulated board.** Each paragraph below says which version and which kind of board.
 
 ## The monitor, with the simulated board only
 
@@ -49,7 +49,11 @@ On 2026-12-30, a real loss of power for one minute did not end well with 0.2.3. 
 - A folder holds up to 64 files. The next ones go to `P001`, and so on to `P064`. The board refuses a start when all are full.
 - The board serves one TCP client. It closes a second one and keeps the first.
 
-On 2026-12-30, 0.2.4 ran on a board with an early build of firmware 3.10.0, which refuses to tell its state during a recording. So this was no test of the recording. It showed three faults: the page said that the board had sent nothing, the list said "Recording stopped." while the board still recorded, and the monitor opened the USB port of another board to search. Version 0.2.5 corrects them. That ran only with the simulated board.
+On 2026-12-30, 0.2.4 ran on a board with an early build of firmware 3.10.0, which refuses to tell its state during a recording. So this was no test of the recording. It showed three faults: the page said that the board had sent nothing, the list said "Recording stopped." while the board still recorded, and the monitor opened the USB port of another board to search. Version 0.2.5 corrects them.
+
+The same day, 0.2.5 ran over USB on a board without a card. The board refused the start three times in 10 seconds, and the monitor recorded straight to the computer. After one minute without power it went on by itself. The cut file is marked with gaps, and the next one is complete. A stop was answered within about 1 second. A recording on the card with 0.2.5 has not run on a board with the published firmware yet.
+
+Version 0.2.6 gives each file a name that is not in use, also when the clock goes back, and corrects two faults in the transfer to the web version. It ran only with the simulated board.
 
 ## From tests that others ran
 

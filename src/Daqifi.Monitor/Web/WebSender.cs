@@ -22,6 +22,12 @@ public sealed class WebSender(
 
     private bool _wasRefused;
 
+    /// <summary>
+    /// A transfer that does not move for so long is given up. A large file takes hours on a slow line, so there
+    /// is no limit for the whole of it. The last bytes can still be on their way after the file was read.
+    /// </summary>
+    public TimeSpan GiveUpAfter { get; init; } = TimeSpan.FromMinutes(5);
+
     public async Task<IReadOnlyList<string>> ReportAsync(CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -30,7 +36,7 @@ public sealed class WebSender(
         var report = new WebReport(
             view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
             // A recording goes there once, with what its check found.
-            library.List().Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32)).ToList());
+            library.List().Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList());
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
@@ -45,11 +51,13 @@ public sealed class WebSender(
             return;
         }
 
-        await using var file = File.OpenRead(library.PathOf(info.Name));
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(GiveUpAfter);
+        await using var file = new WatchedFile(library.PathOf(info.Name), () => limit.CancelAfter(GiveUpAfter));
         using var request = NewRequest(HttpMethod.Put, $"link/recordings/{Uri.EscapeDataString(info.Name)}");
         request.Headers.Add(InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(info, JsonSerializerOptions.Web)));
         request.Content = new StreamContent(file);
-        using var answer = await http.SendAsync(request, ct);
+        using var answer = await http.SendAsync(request, limit.Token);
         answer.EnsureSuccessStatusCode();
     }
 
@@ -114,4 +122,14 @@ public sealed class WebSender(
         {
             Headers = { Authorization = new AuthenticationHeaderValue("Bearer", link.Key) },
         };
+
+    /// <summary>A file that says when a part of it is taken.</summary>
+    private sealed class WatchedFile(string path, Action onRead) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            onRead();
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
 }
