@@ -562,7 +562,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_minute);
 
         Assert.Equal(
-            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STOR:SD:MAXS?", "SYST:STR:INT?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
+            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STOR:SD:MAXS?", "SYST:STR:INT?", "SYST:STR:START?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
             setup.Board.Commands.Skip(before).Distinct().Order(StringComparer.Ordinal));
     }
 

@@ -315,12 +315,13 @@ public sealed partial class BoardSession : IAsyncDisposable
 
         // Only one program can have the port, but another one can have started the stream and left.
         var target = int.Parse(state.Groups[3].Value, CultureInfo.InvariantCulture);
-        var facts = new StreamFacts(SerialOf(state.Groups[1].Value), target, null, null);
-        if (isOurs is not null && await FindAsync("*IDN?;:SYST:STOR:SD:MAXS?", t => StreamMark().Match(t) is { Success: true } m ? m : null, ct) is { } mark)
+        var facts = new StreamFacts(SerialOf(state.Groups[1].Value), target, null, null, null);
+        if (isOurs is not null && await FindAsync("*IDN?;:SYST:STOR:SD:MAXS?;:SYST:STR:START?", t => StreamMark().Match(t) is { Success: true } m ? m : null, ct) is { } mark)
         {
             facts = facts with
             {
                 Mark = long.Parse(mark.Groups[1].Value, CultureInfo.InvariantCulture),
+                RateHz = long.Parse(mark.Groups[2].Value, CultureInfo.InvariantCulture),
                 Counters = await FindAsync("SYST:STR:STATS?", ReadCounters, ct),
             };
         }
@@ -457,7 +458,7 @@ public sealed partial class BoardSession : IAsyncDisposable
     [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r?\n", RegexOptions.IgnoreCase)]
     private static partial Regex StreamState();
 
-    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18})\r?\n", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r?\n", RegexOptions.IgnoreCase)]
     private static partial Regex StreamMark();
 
     [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r?\n")]
