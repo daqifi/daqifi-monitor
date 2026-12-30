@@ -29,7 +29,8 @@ internal sealed class TestSetup : IAsyncDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-test-").FullName;
 
-    private const string UsbPort = "/dev/ttyTEST";
+    /// <summary>The port of the board. It has another name in another USB socket.</summary>
+    public string UsbPort { get; set; } = "/dev/ttyTEST";
 
     public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize, bool isUsb = false)
     {
@@ -111,6 +112,11 @@ internal sealed class TestSetup : IAsyncDisposable
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Open = async (host, port, stopsStream, ct) =>
             {
+                if (BoardSession.IsUsb(host) && host != UsbPort)
+                {
+                    throw new BoardUnreachableException($"No board is at {host}.");
+                }
+
                 if (host != UsbPort)
                 {
                     return await BoardSession.OpenAsync(host, port, ct);

@@ -229,6 +229,31 @@ public sealed class MonitorEngineTests
         Assert.False(other.Streaming);
     }
 
+    [Fact(DisplayName = "INV-036, INV-037, INV-091: A board in another USB socket is found at the next look")]
+    public async Task A_board_in_another_USB_socket_is_found_at_the_next_look()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_minute);
+        setup.Board.LosePower();
+        setup.UsbPort = "/dev/ttyMOVED";
+        setup.Finder.Boards.Add(new FoundBoard("USB cable", "99", "/dev/ttyOTHER", 0));
+
+        // Not found yet, as with a board that is still starting.
+        await setup.PassAsync(_minute);
+        Assert.Equal("/dev/ttyTEST", setup.Engine.View().Host);
+        setup.Finder.Boards.Add(new FoundBoard("USB cable", "1234", setup.UsbPort, 0));
+        for (var i = 0; i < 5; i++)
+        {
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.Equal("/dev/ttyMOVED", setup.Engine.View().Host);
+        Assert.True(setup.Board.Streaming);
+        Assert.Contains(setup.Engine.View().Events, e => e.Text.Contains("/dev/ttyMOVED"));
+    }
+
     [Fact(DisplayName = "INV-024: A full folder on the card does not hide a recording")]
     public async Task A_full_folder_on_the_card_does_not_hide_a_recording()
     {
