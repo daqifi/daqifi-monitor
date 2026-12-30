@@ -195,7 +195,7 @@ public sealed class WebAppTests : IAsyncLifetime
     [Fact(DisplayName = "INV-095: A slow file that still moves is not given up")]
     public async Task A_slow_file_that_still_moves_is_not_given_up()
     {
-        var bytes = new byte[1_000_000];
+        var bytes = new byte[2_000_000];
         var info = new RecordingInfo
         {
             Name = "slow.bin", CardPath = "slow.bin", Size = bytes.Length,
