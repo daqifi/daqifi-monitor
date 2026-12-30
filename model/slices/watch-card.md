@@ -15,7 +15,7 @@ When its card fails, a board goes on sampling. From outside it looks healthy. So
 
 - INV-068 — At each look during a recording, read what the board streamed, what its card got, what was lost and how many writes failed. Ask only questions that the board answers then.
 - INV-069 — The card has failed if the board switched it off, if it lost data at three looks in a row, or if it got nothing for three looks while the board streamed at least 4,096 bytes. A slow recording that writes seldom is no failure.
-- INV-070 — Take a USB stream for our own recording without its card only if the card is off, the same stream has written to the card, and it is as old as the recording. Leave any other stream alone.
+- INV-070 — Take a USB stream for our own recording without its card only if the same stream has written to the card and has the proof of INV-099. Leave any other stream alone.
 
 ## Scenarios
 

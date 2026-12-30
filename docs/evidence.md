@@ -61,6 +61,10 @@ Version 0.2.6 gives each file a name that is not in use, also when the clock goe
 
 On 2026-12-30, 0.2.6 ran over WiFi on a board with the early build of 3.10.0 that refuses its state. This test did not pass. After a minute the page said that the board was offline, and a stop never reached it. A recording on the card had 56 write errors, and one of its files could not be read. The monitor marked it with gaps. After three refused starts of the card, the samples came straight over WiFi, and both of those files arrived. The same day, 0.2.8 ran on that board. It answered 10 stops within 2 seconds and never called the board offline while it recorded to its card. One of these stops came during a recording to the card, and the board had really stopped. The others came after a card fault, while the samples came straight over WiFi. The card failed after 41 to 85 seconds in each run, so a look during a longer recording to the card is still open. With 0.2.7, the page once showed the rest of a stream as an error. Version 0.2.11 reads past it. That ran only with the simulated board.
 
+The same day, 0.2.9 ran over USB on a third board with the published firmware 3.10.0, and passed. A short run with 0.2.10 passed too, with more than 2 minutes on the card.
+
+Version 0.2.12 stops a stream only with a proof that it is the monitor's own. Three facts under it come from the firmware source and have not run on a board yet: the board tells its largest file size during a stream, its counters start at zero with each stream, and they go on when the card fails.
+
 ## From tests that others ran
 
 - The firmware bench copied 32 of 32 files over WiFi without a wrong byte, at about 290 KB per second (firmware issue 1260).

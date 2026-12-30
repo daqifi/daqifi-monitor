@@ -41,7 +41,17 @@ public sealed record CardFile(string Path, long Size)
 public sealed record CardSpace(long Free, long Total);
 
 /// <summary>What the board has to record: which inputs, how often, and into which file.</summary>
-public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital, int RateHz, string FileName);
+public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital, int RateHz, string FileName)
+{
+    /// <summary>The largest file size for this recording. Each one has another, and that marks its stream as the monitor's own.</summary>
+    public long Mark { get; init; } = Board.MaxFileSize;
+}
+
+/// <summary>
+/// What a board tells about a stream while it runs. It does not tell the name of the file then. The mark is the largest
+/// file size that was set last. Null: the board did not tell it.
+/// </summary>
+public sealed record StreamFacts(string Serial, int? Interface, long? Mark, StreamCounters? Counters);
 
 /// <summary>A file that came from the card. The checksum is of what arrived.</summary>
 public sealed record Downloaded(long Size, uint Crc32);
@@ -67,6 +77,9 @@ public sealed class Board(BoardSession session)
     /// <summary>The board has at most 64 files in a folder, and puts the next ones into P001 to P064.</summary>
     public const int MaxFolder = 64;
 
+    /// <summary>The marks of the recordings are this much below the largest file at most, so that they change little.</summary>
+    private const int Marks = 10_000_000;
+
     private const string EndOfList = "__END_OF_LIST__";
     private const string EndOfFile = "__END_OF_FILE__";
 
@@ -80,6 +93,26 @@ public sealed class Board(BoardSession session)
 
     /// <summary>The card needs a moment after the WiFi module went off. Without it, 1 of 3 recordings did not start.</summary>
     public TimeSpan WifiOffDelay => 2 * BusyRetryDelay;
+
+    public static long NewMark() => MaxFileSize - Random.Shared.Next(1, Marks);
+
+    /// <summary>All that can tell whose stream runs. A board answers these questions during a stream.</summary>
+    public async Task<StreamFacts> GetStreamFactsAsync(int? streamInterface, CancellationToken ct)
+    {
+        long? mark = null;
+        StreamCounters? counters = null;
+        try
+        {
+            mark = long.TryParse(await session.AskAsync("SYST:STOR:SD:MAXS?", ct), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : null;
+            counters = await GetCountersAsync(ct);
+        }
+        catch (BoardRefusedException)
+        {
+            // Then nothing proves whose stream it is.
+        }
+
+        return new StreamFacts(session.Serial, streamInterface, mark, counters);
+    }
 
     public async Task<BoardStatus> GetStatusAsync(CancellationToken ct)
     {
@@ -150,14 +183,10 @@ public sealed class Board(BoardSession session)
             // Then nobody can tell whose stream it is.
         }
 
-        // DAQiFi,Nq1,<serial number in hex>,<revision>
-        var id = session.Identification.Split(',');
         last ??= new BoardStatus(
-            id.ElementAtOrDefault(1) ?? "",
+            session.Identification.Split(',').ElementAtOrDefault(1) ?? "",
             "",
-            ulong.TryParse(id.ElementAtOrDefault(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var serial)
-                ? serial.ToString(CultureInfo.InvariantCulture)
-                : "",
+            session.Serial,
             0, 0, 0, false, false,
             new SdCardDeviceConfiguration
             {
@@ -182,10 +211,13 @@ public sealed class Board(BoardSession session)
     public async Task<bool> IsCardOnAsync(CancellationToken ct) => await session.AskAsync("SYST:STOR:SD:ENA?", ct) == "1";
 
     /// <summary>The counters of the stream. The board also gives them during a recording, and after it until the next start.</summary>
-    public async Task<StreamCounters> GetCountersAsync(CancellationToken ct)
+    public async Task<StreamCounters> GetCountersAsync(CancellationToken ct) =>
+        ReadCounters(await session.AskLinesAsync("SYST:STR:STATS?", ct));
+
+    internal static StreamCounters ReadCounters(IEnumerable<string> lines)
     {
         var values = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var line in await session.AskLinesAsync("SYST:STR:STATS?", ct))
+        foreach (var line in lines)
         {
             var parts = line.Split('=');
             if (parts.Length == 2 && long.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
@@ -293,6 +325,7 @@ public sealed class Board(BoardSession session)
         await WhenCardIsFreeAsync(() => session.DoAsync("SYST:STOR:SD:ENA 0", ct), ct);
         await session.DoAsync($"SYST:STR:INT {(isUsb ? UsbInterface : WifiInterface)}", ct);
         await ChooseInputsAsync(request, ct);
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {request.Mark}"), ct);
         await session.SendAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STR:START {request.RateHz}"), ct);
     }
 
@@ -302,7 +335,7 @@ public sealed class Board(BoardSession session)
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
         await session.DoAsync($"SYST:STR:INT {SdInterface}", ct);
         await ChooseInputsAsync(request, ct);
-        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {MaxFileSize}"), ct);
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {request.Mark}"), ct);
 
         // Right after SD:ENA the card can still be busy. A name that is refused and not noticed would
         // send the recording into the file of an earlier one, so the board has to repeat the name.

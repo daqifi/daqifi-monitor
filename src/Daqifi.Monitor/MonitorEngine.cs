@@ -64,13 +64,27 @@ public sealed class MonitorEngine : IDisposable
     private const int BadLooksBeforeRestart = 3;
     private const int FailuresBeforeDetour = 3;
 
+    private const int UsbInterface = 0;
+    private const int WifiInterface = 1;
+    private const int CardInterface = 2;
+
     private const string Stopped = "Recording stopped.";
+    private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
+
+    /// <summary>How much the clocks of the board and of the computer may differ.</summary>
+    private const double ClockError = 0.002;
 
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
     private const long EnoughToWrite = 4096;
 
     /// <summary>For so long the card has to take all data until its trouble is over.</summary>
     private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
+
+    /// <summary>How late the answer with the samples of a stream may come.</summary>
+    private static readonly TimeSpan _slack = TimeSpan.FromSeconds(3);
+
+    /// <summary>The same when the connection ended with the start. The board needs some seconds to get its card ready.</summary>
+    private static readonly TimeSpan _slackOfStart = TimeSpan.FromSeconds(15);
 
     private static readonly TimeSpan _longestWait = TimeSpan.FromHours(8);
 
@@ -94,6 +108,7 @@ public sealed class MonitorEngine : IDisposable
     private CardWatch? _watch;
     private LiveRecording? _live;
     private bool _isCopying;
+    private bool _isStopCertain;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
     {
@@ -107,9 +122,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>How long the last samples of a stream may take to arrive after its stop.</summary>
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Opens a connection to a board. The last argument says whether to end a stream that nobody reads.</summary>
-    internal Func<string, int, bool, CancellationToken, Task<BoardSession>> Open { get; init; } =
-        (host, port, stopsStream, ct) => BoardSession.OpenAsync(host, port, ct, stopsStream);
+    /// <summary>Opens a connection to a board. The third argument decides whether to end a stream that comes over the cable.</summary>
+    internal Func<string, int, Func<StreamFacts, bool>, CancellationToken, Task<BoardSession>> Open { get; init; } =
+        (host, port, isOurs, ct) => BoardSession.OpenAsync(host, port, ct, isOurs);
 
     /// <summary>Whether the computer still has this USB port.</summary>
     internal Func<string, bool> PortIsThere { get; init; } =
@@ -198,6 +213,12 @@ public sealed class MonitorEngine : IDisposable
             (_status, _space, _cardFiles, _watch) = (status, null, null, null);
         }
 
+        if (_saved.Current is { } left && status.Serial != _saved.Serial)
+        {
+            Change(s => s with { Current = null });
+            Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
+        }
+
         Change(s => s with { Host = host, Port = port, Serial = status.Serial, CardTrouble = null });
         Note(IsUsb ? $"Connected to the board on the USB cable, {host}." : $"Connected to the board at {host}.");
         if (!status.Recording && !status.StreamsElsewhere)
@@ -228,6 +249,12 @@ public sealed class MonitorEngine : IDisposable
             if (status.Recording)
             {
                 throw new MonitorException("The board records already. Another program started it.");
+            }
+
+            if (_saved.Current is { } left)
+            {
+                // Its stop never reached the board, and it has ended by itself.
+                Change(s => s with { Current = null, ToCollect = left.IsLive ? s.ToCollect : [.. s.ToCollect, left] });
             }
 
             if (!plan.WithoutCard)
@@ -286,7 +313,11 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>Ends the recording. The files come after it, with a look that does not wait for the next minute.</summary>
-    public async Task StopAsync(CancellationToken ct)
+    /// <param name="isCertain">
+    /// The owner says that the stream of the board has to end, although nothing proves that it is the recording. That
+    /// needs a recording whose stop is still open, on the same board.
+    /// </param>
+    public async Task StopAsync(CancellationToken ct, bool isCertain = false)
     {
         // Before the wait for the board: a collection that runs now then does not start the next file. And
         // if the board can't be reached, the monitor does not start the recording again later.
@@ -312,11 +343,12 @@ public sealed class MonitorEngine : IDisposable
         {
             isRunning |= DropPlan();
             await EndLiveAsync();
+            _isStopCertain = isCertain;
             try
             {
                 await UseBoardAsync(async board =>
                 {
-                    await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
+                    await LookOrThrowIfInUseAsync(board, ct);
                     await EndFileAsync(board, ct);
                     if (isRunning)
                     {
@@ -337,6 +369,10 @@ public sealed class MonitorEngine : IDisposable
                     isProblem: _saved.Current is not null);
                 throw;
             }
+            finally
+            {
+                _isStopCertain = false;
+            }
 
             // The owner is here, so files that did not come before get new tries.
             Change(s => s with { ToCollect = s.ToCollect.Select(f => f with { BrokenDownloads = 0 }).ToList() });
@@ -353,7 +389,7 @@ public sealed class MonitorEngine : IDisposable
         await EndLiveAsync();
         await UseBoardAsync(async board =>
         {
-            await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
+            await LookOrThrowIfInUseAsync(board, ct);
             await CollectAndGoOnAsync(board, retryBroken: true, ct);
         }, ct);
         await StartLiveAsync(ct);
@@ -397,9 +433,9 @@ public sealed class MonitorEngine : IDisposable
     {
         await UseBoardAsync(async board =>
         {
-            var status = await LookWithoutLiveAsync(board, ct);
+            var (status, isOurs) = await LookWithoutLiveAsync(board, ct);
             var current = _saved.Current;
-            if (status.StreamsElsewhere && !await IsOursAsync(board, status, ct))
+            if (!isOurs && (status.StreamsElsewhere || status.Recording))
             {
                 return;
             }
@@ -461,58 +497,120 @@ public sealed class MonitorEngine : IDisposable
         }, ct);
     }
 
-    /// <summary>The state of the board, after the end of a stream that came here. Nobody reads that one any more.</summary>
-    private async Task<BoardStatus> LookWithoutLiveAsync(Board board, CancellationToken ct)
+    /// <summary>
+    /// The state of the board, and whether its stream is the recording of the monitor. Every stop, copy and start goes
+    /// through here first. A stream that is not known as ours counts as one of another program, also one to the card.
+    /// A stream of ours that came here has ended after this: nobody reads it any more.
+    /// </summary>
+    private async Task<(BoardStatus Status, bool IsOurs)> LookWithoutLiveAsync(Board board, CancellationToken ct)
     {
         var status = await board.GetStatusAsync(_status, _saved.Current is not null, ct);
-        if (_saved.Current is not null && status is { StreamsElsewhere: true, Interface: null })
+        if (_saved.Current is not { } current)
         {
-            // A saved recording is no proof, and neither are counters that fit it: another program can have started a
-            // stream of its own just after ours ended.
-            throw new BoardRefusedException("to tell where its stream goes", "it can be the stream of another program");
+            return (Seen(status), false);
         }
 
-        if (_saved.Current is { IsLive: true })
+        if (status is { Recording: false, StreamsElsewhere: false })
         {
-            // Only this connection can get a stream over WiFi, so it is the one that broke off.
-            if (status.StreamsElsewhere && status.Interface == 1)
+            Doubt(false);
+            if (current.IsLive)
             {
-                await board.StopRecordingAsync(ct);
-                status = status with { StreamsElsewhere = false, Interface = null };
+                Change(s => s with { Current = null });
             }
 
+            return (Seen(status), false);
+        }
+
+        if (!Owns(await board.GetStreamFactsAsync(status.Interface, ct)))
+        {
+            Doubt(true);
+            if (status.Interface is null)
+            {
+                throw new BoardRefusedException("to tell where its stream goes", "it can be the stream of another program");
+            }
+
+            return (Seen(status with { Recording = false, StreamsElsewhere = true }), false);
+        }
+
+        Doubt(false);
+        if (current.IsLive)
+        {
+            await board.StopRecordingAsync(ct);
+            status = status with { Recording = false, StreamsElsewhere = false, Interface = null };
             Change(s => s with { Current = null });
         }
 
-        return Seen(status);
+        return (Seen(status), true);
     }
 
     /// <summary>
-    /// When the board loses its card, it goes on over USB, to nobody. That looks like the stream of another program.
-    /// The counters start at zero with each stream. So it is ours if this same stream has written to the card before,
-    /// the card is off now, and the stream is as old as our recording.
+    /// The one decision whether a stream is the recording that the monitor started last. The board does not tell the name
+    /// of its file during a stream. So the board has to be the same one, the stream has to go where ours went, the mark of
+    /// our start has to be on the board, and the samples have to go on from where the monitor last saw them. The counters
+    /// start at zero with each stream. A stream that began later has fewer samples. In all other cases the owner decides.
     /// </summary>
-    private async Task<bool> IsOursAsync(Board board, BoardStatus status, CancellationToken ct)
+    private bool Owns(StreamFacts facts)
     {
-        if (_saved.Current is not { IsLive: false } current || status.Interface != 0 || await board.IsCardOnAsync(ct))
+        if (_saved.Current is not { } current || facts.Serial != _saved.Serial)
         {
             return false;
         }
 
-        var counters = await board.GetCountersAsync(ct);
-        if (counters is { WrittenBytes: <= 0, WriteErrors: <= 0 })
+        if (_isStopCertain)
         {
-            // It never went to the card, so it began as a stream over USB.
+            return true;
+        }
+
+        if (current.Mark is null || facts is not { Mark: { } mark, Interface: { } target, Counters: { } counters })
+        {
             return false;
         }
 
-        var expected = (_time.GetUtcNow() - current.StartedAt).TotalSeconds * current.RateHz;
-        return Math.Abs(counters.Samples + counters.LostSamples - expected) <= Math.Max(5 * current.RateHz, expected * 0.02);
+        // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
+        var isAround = target == UsbInterface && current.Interface == CardInterface && counters is not { WrittenBytes: <= 0, WriteErrors: <= 0 };
+        var now = _time.GetUtcNow();
+        var samples = counters.Samples + counters.LostSamples;
+        var (seen, since, slack) = current.SeenSamples is { } count
+            ? (count, current.SeenAt, _slack)
+            : (0, current.StartedAt, _slackOfStart);
+        var passed = (now - since).TotalSeconds;
+        var ahead = samples - seen - (passed * current.RateHz);
+        var most = (slack.TotalSeconds + (passed * ClockError)) * current.RateHz;
+        if (mark != current.Mark || (target != current.Interface && !isAround) || samples < seen || ahead < -most)
+        {
+            // Another stream, or one that began later, so ours has ended. After more time this would be harder to see.
+            Change(s => s with { Current = s.Current! with { Mark = null } });
+            return false;
+        }
+
+        if (ahead > most)
+        {
+            return false;
+        }
+
+        Change(s => s with { Current = s.Current! with { SeenSamples = samples, SeenAt = now } });
+        return true;
+    }
+
+    /// <summary>Keeps for the page that a stream may be the recording, and says it once.</summary>
+    private void Doubt(bool isInDoubt)
+    {
+        if (_saved.Current is not { } current || current.IsInDoubt == isInDoubt)
+        {
+            return;
+        }
+
+        Change(s => s with { Current = current with { IsInDoubt = isInDoubt } });
+        if (isInDoubt)
+        {
+            Note(InDoubt, isProblem: true);
+        }
     }
 
     /// <summary>Without a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.</summary>
     private async Task<bool> HasLostCardAsync(Board board, CancellationToken ct) =>
-        !await board.IsCardOnAsync(ct) && await TryAsync(() => board.GetCountersAsync(ct)) is { Samples: > 0 };
+        // After a stream of another program, the card and the counters tell nothing about our recording.
+        _saved.Current is { Mark: not null } && !await board.IsCardOnAsync(ct) && await TryAsync(() => board.GetCountersAsync(ct)) is { Samples: > 0 };
 
     /// <summary>
     /// Compares the counters with those of the last look. The board goes on sampling when its card takes nothing, so
@@ -649,15 +747,20 @@ public sealed class MonitorEngine : IDisposable
             var status = _status!;
 
             // Before the start, so that a stream without its reader is known as ours.
-            Change(s => s with { Current = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz, IsLive = true } });
+            var file = new StartedFile(name, now, plan.Label)
+            {
+                RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? UsbInterface : WifiInterface,
+            };
+            Change(s => s with { Current = file });
             var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name), status, path, LastWait, RetryDelay, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, ct);
             lock (_lock)
             {
                 _live = live;
             }
 
+            Change(s => s with { Current = file with { SeenSamples = live.Rows, SeenAt = _time.GetUtcNow() } });
             Seen(status with { Recording = true });
             Succeeded();
         }
@@ -795,12 +898,16 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>Stops the recording. Its file waits for the copy.</summary>
+    /// <summary>Stops the recording, if it still runs. Its file waits for the copy. Only for a stream that is ours, after a look.</summary>
     private async Task EndFileAsync(Board board, CancellationToken ct)
     {
         Show("Stopping the recording");
-        await board.StopRecordingAsync(ct);
-        Seen(_status! with { Recording = false, StreamsElsewhere = false, Interface = null });
+        if (_status is { Recording: true } or { StreamsElsewhere: true })
+        {
+            await board.StopRecordingAsync(ct);
+            Seen(_status with { Recording = false, StreamsElsewhere = false, Interface = null });
+        }
+
         if (_saved.Current is { } ended)
         {
             ended = await WithCountersAsync(board, ended, ct);
@@ -895,7 +1002,8 @@ public sealed class MonitorEngine : IDisposable
     {
         var expected = (_time.GetUtcNow() - file.StartedAt).TotalSeconds * file.RateHz;
         if (await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
-            || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz))
+            || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz)
+            || counters.Samples + counters.LostSamples < file.SeenSamples)
         {
             return file;
         }
@@ -1077,7 +1185,7 @@ public sealed class MonitorEngine : IDisposable
         var name = NewName("log", now);
 
         // Before the start: if the connection ends right after it, the file is still known.
-        var file = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz };
+        var file = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = CardInterface };
         Change(s => s with { Current = file });
         try
         {
@@ -1092,7 +1200,11 @@ public sealed class MonitorEngine : IDisposable
                 await board.RestartCardAsync(ct);
             }
 
-            await board.StartRecordingAsync(new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name), ct);
+            await board.StartRecordingAsync(new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, ct);
+            if (await TryAsync(() => board.GetCountersAsync(ct)) is { } counters)
+            {
+                Change(s => s with { Current = file with { SeenSamples = counters.Samples + counters.LostSamples, SeenAt = _time.GetUtcNow() } });
+            }
         }
         catch (BoardRefusedException)
         {
@@ -1207,6 +1319,7 @@ public sealed class MonitorEngine : IDisposable
         try
         {
             await using var session = await OpenAsync(host, port, ct);
+            ThrowIfOtherBoard(session, host);
             var result = await use(new Board(session) { BusyRetryDelay = RetryDelay });
             Succeeded();
             return result;
@@ -1228,8 +1341,12 @@ public sealed class MonitorEngine : IDisposable
         {
             try
             {
-                // A stream over USB while a recording of the monitor should run is that recording, without its card.
-                return await Open(host, port, _saved.Plan is not null || _saved.Current is not null, ct);
+                return await Open(host, port, Owns, ct);
+            }
+            catch (BoardInUseException) when (_saved.Current is not null && host == _saved.Host)
+            {
+                Doubt(true);
+                throw new BoardInUseException(InDoubt);
             }
             catch (BoardUnreachableException) when (attempt < 3)
             {
@@ -1239,23 +1356,33 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>The board, the network or a full disk. All of them can pass.</summary>
-    private static bool IsExpected(Exception e) =>
-        e is BoardUnreachableException or BoardRefusedException or IOException or UnauthorizedAccessException;
-
-    private async Task ThrowIfInUseAsync(Board board, BoardStatus status, CancellationToken ct)
+    /// <summary>After a change in the network, another board can have the address of ours. Then a search has to find ours.</summary>
+    private void ThrowIfOtherBoard(BoardSession session, string host)
     {
-        if (!status.StreamsElsewhere || !await IsOursAsync(board, status, ct))
+        if (host == _saved.Host && !string.IsNullOrEmpty(_saved.Serial) && session.Serial != _saved.Serial)
         {
-            ThrowIfInUse(status);
+            throw new BoardUnreachableException($"Another board answers at {host}.");
         }
     }
 
-    private static void ThrowIfInUse(BoardStatus status)
+    /// <summary>The board, the network or a full disk. All of them can pass.</summary>
+    private static bool IsExpected(Exception e) =>
+        e is BoardUnreachableException or BoardRefusedException or BoardInUseException or IOException or UnauthorizedAccessException;
+
+    private async Task LookOrThrowIfInUseAsync(Board board, CancellationToken ct)
+    {
+        var (status, isOurs) = await LookWithoutLiveAsync(board, ct);
+        if (!isOurs)
+        {
+            ThrowIfInUse(status with { StreamsElsewhere = status.StreamsElsewhere || status.Recording });
+        }
+    }
+
+    private void ThrowIfInUse(BoardStatus status)
     {
         if (status.StreamsElsewhere)
         {
-            throw new MonitorException("Another program streams from the board. Stop it there first.");
+            throw new MonitorException(_saved.Current is { IsInDoubt: true } ? InDoubt : "Another program streams from the board. Stop it there first.");
         }
     }
 

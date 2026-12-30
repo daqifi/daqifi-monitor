@@ -91,6 +91,23 @@ test('INV-080: the page says that the card failed and where the samples go', asy
   assert.match(await page.locator('#card-problem').textContent(), /No data reaches the SD card\. The samples come straight to the computer\. .*Data is missing\.$/);
 });
 
+test('INV-100: a stream in doubt can be stopped only after a question', async () => {
+  await change(() => {}, state => {
+    const at = new Date().toISOString();
+    state.monitor.current = { name: 'log.bin', startedAt: at, isInDoubt: true };
+    state.monitor.board = { ...state.monitor.board, recording: false, streamsElsewhere: true };
+  });
+  await page.goto(address);
+  await page.getByText('nothing proves that it is the recording of the monitor').waitFor();
+  let question;
+  page.once('dialog', dialog => {
+    question = dialog.message();
+    dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Stop it anyway' }).click();
+  assert.match(question, /If another program records, its recording ends/);
+});
+
 test('INV-080: only a recording that was checked is called complete', async () => {
   const at = new Date().toISOString();
   const recording = (name, more) => ({ name, size: 1000, startedAt: at, downloadedAt: at, cardPath: name, ...more });

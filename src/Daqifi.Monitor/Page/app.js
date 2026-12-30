@@ -118,7 +118,7 @@ function renderWeb() {
     $('facts').replaceChildren();
     say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${m.plan && m.current ? ' At that time the board was recording, and it goes on without the computer.' : ''}`);
   }
-  $('collect').hidden = $('stop').hidden = true;
+  $('collect').hidden = $('stop').hidden = $('stop-anyway').hidden = true;
   $('start-form').hidden = $('card-section').hidden = $('address-section').hidden = true;
   $('web-end').hidden = false;
   $('reported').textContent = reportedAt ? `Last report ${when(reportedAt)}` : '';
@@ -128,9 +128,10 @@ function renderWeb() {
 
 function renderBoard(m) {
   const b = m.board;
-  const recording = !!(b?.recording || (m.plan && m.current));
+  const recording = !!(b?.recording || (m.plan && m.current && !m.current.isInDoubt));
   const live = !!m.current?.isLive;
-  $('headline').textContent = m.plan && live ? `Recording straight to the computer, over ${m.isUsb ? 'USB' : 'WiFi'}` : m.plan && m.current ? 'Recording' : b?.recording ? 'Recording, started by another program'
+  const doubt = !!m.current?.isInDoubt;
+  $('headline').textContent = doubt ? 'In use, perhaps by another program' : m.plan && live ? `Recording straight to the computer, over ${m.isUsb ? 'USB' : 'WiFi'}` : m.plan && m.current ? 'Recording' : b?.recording ? 'Recording, started by another program'
     : b?.streamsElsewhere ? 'In use by another program' : m.plan ? 'Between two files' : m.activity ? 'Working' : b ? 'Ready' : 'No contact yet';
   const plan = m.plan;
   $('subline').textContent = plan
@@ -139,6 +140,10 @@ function renderBoard(m) {
   say('problem', m.problem
     ? `${m.problem}${m.lastSeenAt ? ` Last contact ${when(m.lastSeenAt)}.` : ''}${recording && !live ? ' The board goes on recording to its card without the monitor.' : ''}`
     : null);
+  say('doubt', doubt
+    ? 'The board streams, and nothing proves that it is the recording of the monitor. If no other program uses the board, stop it here.'
+    : null);
+  $('stop-anyway').hidden = !doubt;
   const trouble = m.plan && m.cardTrouble;
   say('card-problem', trouble
     ? `The SD card is in trouble since ${when(trouble.since)}. ${trouble.text} ${trouble.detourUntil
@@ -346,6 +351,9 @@ async function showPicture(target, path) {
 $('collect').addEventListener('click', () => act('answer', () => ask('api/collect')));
 $('stop').addEventListener('click', () => {
   if (window.confirm('Stop the recording? The files are copied after it.')) act('answer', () => ask('api/stop'));
+});
+$('stop-anyway').addEventListener('click', () => {
+  if (window.confirm('Stop whatever the board does now? If another program records, its recording ends.')) act('answer', () => ask('api/stop-anyway'));
 });
 $('read-card').addEventListener('click', () => {
   if (window.confirm('Read the list now? With many files on the card, the WiFi of a board can stop until someone turns the board off and on. Do this only if someone is near it.')) {
