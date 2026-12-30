@@ -447,6 +447,14 @@ public sealed class Board(BoardSession session)
                 continue;
             }
 
+            if (shift == 0 && b == (byte)'*')
+            {
+                // An error in place of the state. As the length of a state, this would be only 42 bytes.
+                var line = await session.ReadLineAsync(TimeSpan.FromSeconds(12), ct);
+                var error = await session.EmptyErrorQueueAsync(ct);
+                throw new BoardRefusedException("to tell its state", error ?? "*" + line);
+            }
+
             length |= (long)(b & 0x7F) << shift;
             if (b < 0x80)
             {

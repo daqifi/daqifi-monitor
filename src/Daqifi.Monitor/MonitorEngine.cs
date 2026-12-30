@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Ports;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -63,6 +64,8 @@ public sealed class MonitorEngine : IDisposable
     private const int BadLooksBeforeRestart = 3;
     private const int FailuresBeforeDetour = 3;
 
+    private const string Stopped = "Recording stopped.";
+
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
     private const long EnoughToWrite = 4096;
 
@@ -107,6 +110,10 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Opens a connection to a board. The last argument says whether to end a stream that nobody reads.</summary>
     internal Func<string, int, bool, CancellationToken, Task<BoardSession>> Open { get; init; } =
         (host, port, stopsStream, ct) => BoardSession.OpenAsync(host, port, ct, stopsStream);
+
+    /// <summary>Whether the computer still has this USB port.</summary>
+    internal Func<string, bool> PortIsThere { get; init; } =
+        port => port.StartsWith('/') ? File.Exists(port) : SerialPort.GetPortNames().Contains(port, StringComparer.OrdinalIgnoreCase);
 
     public MonitorView View()
     {
@@ -283,29 +290,53 @@ public sealed class MonitorEngine : IDisposable
     {
         // Before the wait for the board: a collection that runs now then does not start the next file. And
         // if the board can't be reached, the monitor does not start the recording again later.
-        DropPlan();
+        var isRunning = DropPlan();
+        bool isCopying;
         lock (_lock)
         {
-            if (_isCopying)
+            isCopying = _isCopying;
+        }
+
+        if (isCopying)
+        {
+            // The board has stopped already. The copy ends by itself, and no file starts after it.
+            if (isRunning)
             {
-                // The board has stopped already. The copy ends by itself, and no file starts after it.
-                return;
+                Note(Stopped);
             }
+
+            return;
         }
 
         await WithBoardAsync(async () =>
         {
-            DropPlan();
+            isRunning |= DropPlan();
             await EndLiveAsync();
-            await UseBoardAsync(async board =>
+            try
             {
-                await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
-                await EndFileAsync(board, ct);
-                if (_saved.ToCollect.Count == 0)
+                await UseBoardAsync(async board =>
                 {
-                    await RestoreWifiAsync(board, ct);
-                }
-            }, ct);
+                    await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
+                    await EndFileAsync(board, ct);
+                    if (isRunning)
+                    {
+                        Note(Stopped);
+                        isRunning = false;
+                    }
+
+                    if (_saved.ToCollect.Count == 0)
+                    {
+                        await RestoreWifiAsync(board, ct);
+                    }
+                }, ct);
+            }
+            catch (Exception e) when (isRunning && IsExpected(e))
+            {
+                // A recording that came straight here has ended without the board.
+                Note(_saved.Current is null ? Stopped : "The stop did not reach the board, so it can still record. The monitor tries again at each look.",
+                    isProblem: _saved.Current is not null);
+                throw;
+            }
 
             // The owner is here, so files that did not come before get new tries.
             Change(s => s with { ToCollect = s.ToCollect.Select(f => f with { BrokenDownloads = 0 }).ToList() });
@@ -379,6 +410,12 @@ public sealed class MonitorEngine : IDisposable
                 if (current is not null
                     || (!status.Recording && _saved.ToCollect.Any(IsDue)))
                 {
+                    if (current is not null && status.Recording)
+                    {
+                        await EndFileAsync(board, ct);
+                        Note(Stopped);
+                    }
+
                     await CollectAsync(board, retryBroken: false, ct);
                 }
                 else if (!status.Recording && _space is null)
@@ -951,13 +988,16 @@ public sealed class MonitorEngine : IDisposable
         ToCollect = s.ToCollect.Select(f => f.Name == name ? f with { BrokenDownloads = f.BrokenDownloads + 1, LastTriedAt = _time.GetUtcNow() } : f).ToList(),
     });
 
-    private void DropPlan()
+    /// <summary>From now on, no recording should run. Returns whether one should have run until now.</summary>
+    private bool DropPlan()
     {
-        if (_saved.Plan is not null)
+        if (_saved.Plan is null)
         {
-            Change(s => s with { Plan = null });
-            Note("Recording stopped.");
+            return false;
         }
+
+        Change(s => s with { Plan = null });
+        return true;
     }
 
     private async Task CopyAsync(
@@ -1022,10 +1062,14 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>A port that is gone is no passing trouble like a bad network: the cable is out, or in another socket.</summary>
+    /// <summary>
+    /// A port that is gone is no passing trouble like a bad network: the cable is out, or in another socket. While the
+    /// port is there, only the board is silent. A search opens every port, also those of other programs, so it waits then.
+    /// </summary>
     private bool IsTimeToSearch => IsUsb
-        ? _failures % FailuresBetweenUsbSearches == 1
-        : _failures % FailuresBetweenSearches == FailuresBeforeSearch;
+        && !PortIsThere(_saved.Host!)
+            ? _failures % FailuresBetweenUsbSearches == 1
+            : _failures % FailuresBetweenSearches == FailuresBeforeSearch;
 
     /// <summary>
     /// The board has another address after a restart of the router, or another port in another USB socket. Its serial

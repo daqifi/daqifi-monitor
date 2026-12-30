@@ -94,6 +94,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>Early builds of firmware 3.10.0 answer the question for their state with an error during a recording.</summary>
+    public bool RefusesState { get; set; }
+
     /// <summary>So many commands that switch the WiFi module off are still refused, as by a board that has just started.</summary>
     public int WifiOffRefusals { get; set; }
 
@@ -397,7 +400,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             }
             else
             {
-                answer = command == "SYST:SYSINFOPB?"
+                answer = command == "SYST:SYSINFOPB?" && !(RefusesState && Streaming)
                     ? Delimited(State())
                     : Encoding.ASCII.GetBytes(Answer(line, command, arguments));
             }

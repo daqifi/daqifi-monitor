@@ -49,6 +49,8 @@ On 2026-12-30, a real loss of power for one minute did not end well with 0.2.3. 
 - A folder holds up to 64 files. The next ones go to `P001`, and so on to `P064`. The board refuses a start when all are full.
 - The board serves one TCP client. It closes a second one and keeps the first.
 
+On 2026-12-30, 0.2.4 ran on a board with an early build of firmware 3.10.0, which refuses to tell its state during a recording. So this was no test of the recording. It showed three faults: the page said that the board had sent nothing, the list said "Recording stopped." while the board still recorded, and the monitor opened the USB port of another board to search. Version 0.2.5 corrects them. That ran only with the simulated board.
+
 ## From tests that others ran
 
 - The firmware bench copied 32 of 32 files over WiFi without a wrong byte, at about 290 KB per second (firmware issue 1260).
