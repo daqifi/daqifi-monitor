@@ -853,18 +853,21 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// Copies a recording of the monitor by its name, without the list of the card. The board goes on in log_…-1.bin,
-    /// log_…-2.bin and so on at the largest file size, and after each write error. It notes these files at the end.
-    /// Without that note, the monitor tries the next names. A file that can't be read does not keep the others there.
+    /// log_…-2.bin and so on at the largest file size, and after each write error. It notes each file when it closes it.
+    /// So after a loss of power, the last file is not in the note, and the monitor tries the next names. A file that
+    /// can't be read does not keep the others there.
     /// </summary>
     private async Task CopyRecordingAsync(Board board, StartedFile started, BoardStatus status, CancellationToken ct)
     {
-        var noted = await board.GetPartsAsync(started.Name, ct);
+        var noted = await board.GetPartsAsync(started.Name, ct) ?? [];
+        var isWholeNote = noted.Count > 0 && started.Counted is not null;
         var stem = Path.GetFileNameWithoutExtension(started.Name);
         var missing = 0;
+        var hasFolder = false;
         BoardRefusedException? refusal = null;
-        for (var part = 0; noted is null ? missing < 2 : part < noted.Count; part++)
+        for (var part = 0; part < noted.Count || (!isWholeNote && missing < 2); part++)
         {
-            var path = noted?[part].Path;
+            var path = part < noted.Count ? noted[part].Path : null;
             var name = path is not null ? path[(path.LastIndexOf('/') + 1)..]
                 : part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
             var first = part == 0 ? started : started with { StartedAt = default };
@@ -872,23 +875,24 @@ public sealed class MonitorEngine : IDisposable
             try
             {
                 isThere = _library.FindCardName(name) is not null
-                          || (path is null ? await CopyFromAnyFolderAsync(board, name, first, status, ct) : await TryCopyAsync(board, path, first, status, ct));
+                          || (path is null ? await CopyFromAnyFolderAsync(board, name, first, status, isNext: part > 0 && hasFolder, ct) : await TryCopyAsync(board, path, first, status, ct));
             }
             catch (BoardRefusedException e)
             {
                 refusal ??= e;
-                missing++;
+                missing += path is null ? 1 : 0;
                 continue;
             }
 
             if (isThere)
             {
                 missing = 0;
+                hasFolder |= path is null;
                 continue;
             }
 
-            missing++;
-            if (part == 0 || noted is not null)
+            missing += path is null ? 1 : 0;
+            if (part == 0 || path is not null)
             {
                 Note($"{name} is not on the card.", isProblem: true);
             }
@@ -897,6 +901,11 @@ public sealed class MonitorEngine : IDisposable
         if (refusal is not null)
         {
             throw refusal;
+        }
+
+        if (hasFolder && _library.List().All(r => r.Recording != started.Name))
+        {
+            Note($"{started.Name} is empty on the card.", isProblem: true);
         }
     }
 
@@ -914,9 +923,10 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>A full folder makes the board use the next one: none, P001, P002 and so on. The search begins at the last one.</summary>
-    private async Task<bool> CopyFromAnyFolderAsync(Board board, string name, StartedFile started, BoardStatus status, CancellationToken ct)
+    private async Task<bool> CopyFromAnyFolderAsync(Board board, string name, StartedFile started, BoardStatus status, bool isNext, CancellationToken ct)
     {
-        for (var i = 0; i <= Board.MaxFolder; i++)
+        // The next file of a recording is in the same folder, or in the one after it.
+        for (var i = 0; i <= (isNext ? 1 : Board.MaxFolder); i++)
         {
             var folder = (_saved.CardFolder + i) % (Board.MaxFolder + 1);
             var path = folder == 0 ? name : string.Create(CultureInfo.InvariantCulture, $"P{folder:000}/{name}");
