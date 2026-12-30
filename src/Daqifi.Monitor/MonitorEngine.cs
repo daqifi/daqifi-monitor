@@ -489,7 +489,8 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// When the board loses its card, it goes on over USB, to nobody. That looks like the stream of another program.
-    /// It is ours if the card is off and the stream is as old as our recording.
+    /// The counters start at zero with each stream. So it is ours if this same stream has written to the card before,
+    /// the card is off now, and the stream is as old as our recording.
     /// </summary>
     private async Task<bool> IsOursAsync(Board board, BoardStatus status, CancellationToken ct)
     {
@@ -499,6 +500,12 @@ public sealed class MonitorEngine : IDisposable
         }
 
         var counters = await board.GetCountersAsync(ct);
+        if (counters is { WrittenBytes: <= 0, WriteErrors: <= 0 })
+        {
+            // It never went to the card, so it began as a stream over USB.
+            return false;
+        }
+
         var expected = (_time.GetUtcNow() - current.StartedAt).TotalSeconds * current.RateHz;
         return Math.Abs(counters.Samples + counters.LostSamples - expected) <= Math.Max(5 * current.RateHz, expected * 0.02);
     }

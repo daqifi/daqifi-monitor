@@ -287,6 +287,36 @@ public sealed class MonitorEngineTests
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
     }
 
+    [Theory(DisplayName = "INV-005: A stream over USB that never went to the card is not the monitor's recording without its card")]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(40, true)]
+    public async Task A_stream_over_USB_that_never_went_to_the_card_is_not_the_recording(int secondsLater, bool collects)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Time.Pass(TimeSpan.FromSeconds(secondsLater));
+        setup.Board.EndRecording();
+        setup.Board.StreamTo(0, withCard: false);
+
+        if (collects)
+        {
+            await setup.PassAsync(_hour);
+            await setup.PassAsync(_minute);
+        }
+        else
+        {
+            var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+            Assert.StartsWith("Another program streams", problem.Message);
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(0, setup.Board.Interface);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
     [Theory(DisplayName = "INV-005, INV-098: A recording that the monitor has saved is no proof that the stream is its own")]
     [InlineData(2, false, false)]
     [InlineData(2, false, true)]
