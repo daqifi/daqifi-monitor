@@ -7,7 +7,7 @@ public sealed class BoardTests
 {
     private static readonly RecordingRequest _request = new([0, 5], true, 10, "log_20261231_050000.bin");
 
-    [Fact]
+    [Fact(DisplayName = "INV-020: A download is the file of the card byte for byte")]
     public async Task A_download_is_the_file_of_the_card_byte_for_byte()
     {
         await using var setup = new TestSetup();
@@ -27,7 +27,7 @@ public sealed class BoardTests
         Assert.Single(await new Board(session).ListFilesAsync(default));
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-002: What an earlier client left unread is skipped")]
     public async Task What_an_earlier_client_left_unread_is_skipped()
     {
         await using var setup = new TestSetup();
@@ -38,7 +38,7 @@ public sealed class BoardTests
         Assert.False((await new Board(session).GetStatusAsync(default)).Recording);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-006, INV-039: While the board records only its state can be asked")]
     public async Task While_the_board_records_only_its_state_can_be_asked()
     {
         await using var setup = new TestSetup();
@@ -66,7 +66,7 @@ public sealed class BoardTests
         Assert.Equal([new CardFile("DAQiFi/x.bin", 3)], files);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-038: A list that was cut short is not taken for the whole card")]
     public async Task A_list_that_was_cut_short_is_not_taken_for_the_whole_card()
     {
         await using var setup = new TestSetup();
@@ -78,7 +78,7 @@ public sealed class BoardTests
         await Assert.ThrowsAsync<BoardRefusedException>(() => new Board(session).ListFilesAsync(default));
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-013, INV-014: The name of a file that exists does not start a recording")]
     public async Task The_name_of_a_file_that_exists_does_not_start_a_recording()
     {
         await using var setup = new TestSetup();
@@ -91,7 +91,7 @@ public sealed class BoardTests
         Assert.Equal([1, 2, 3], setup.Board.Files["DAQiFi/" + _request.FileName]);
     }
 
-    [Fact]
+    [Fact(DisplayName = "INV-001: A port with nothing behind it is reported as such")]
     public async Task A_port_with_nothing_behind_it_is_reported_as_such()
     {
         await using var setup = new TestSetup();

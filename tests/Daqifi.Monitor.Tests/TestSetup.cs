@@ -28,9 +28,12 @@ internal sealed class TestSetup : IAsyncDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-test-").FullName;
 
-    public TestSetup()
+    private readonly long _splitsAt;
+
+    public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize)
     {
-        Board = new SimulatedBoard(Time);
+        _splitsAt = splitsAt;
+        Board = new SimulatedBoard(Time) { SplitsAt = splitsAt };
         (Library, Engine) = Open();
     }
 
@@ -75,6 +78,7 @@ internal sealed class TestSetup : IAsyncDisposable
             new StateStore(Path.Combine(_folder, "monitor.json")), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             RetryDelay = TimeSpan.FromMilliseconds(20),
+            SplitsAt = _splitsAt,
         });
     }
 }

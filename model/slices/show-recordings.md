@@ -1,0 +1,31 @@
+---
+schemaVersion: 1
+pattern: state-view
+swimlane: Library → Owner
+status: draft
+version: 1
+---
+
+# Show the recordings
+
+Answer one question: what did the board measure? The owner sees each file as a chart and takes it along as a table or as it was on the card.
+
+## Invariants
+
+- INV-026 — Show volts, with the calibration of the board that made the file.
+- INV-027 — Give each value the time of its sample. Without a known start, show the time since the start and no date.
+- INV-028 — Name each column by its input.
+- INV-029 — Show the lowest and the highest value of each part of the chart, so that a short peak stays visible.
+- INV-030 — Serve only files of the recording folder, whatever name is asked for.
+
+## Scenarios
+
+| Given | When | Then |
+| --- | --- | --- |
+| `AI0` and `AI5` were recorded for an hour at 10 Hz | The owner saves the table | Write 36,000 rows with a time, `AI0 (V)`, `AI5 (V)` and the digital column. |
+| A recording has one short peak | The owner opens its chart | Show the peak. |
+| A file has no date in its name | The owner saves the table | Write the time since the start. |
+
+## Limits
+
+The clock of the computer dates a file when the monitor starts it. The board has no clock with a date.
