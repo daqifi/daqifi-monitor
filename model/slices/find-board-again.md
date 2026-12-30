@@ -27,4 +27,4 @@ A router can give the board another address after a restart, and another USB soc
 
 ## Not known yet
 
-On 2026-12-29, version 0.2.3 did not show a real board again after it moved to another USB socket. Someone chose the port by hand. That version searches after three failed looks. Nobody noted if it had that time.
+The search has not run with a real board. On 2026-12-29 a board moved to another USB socket, and someone chose its port by hand after 26 seconds. Version 0.2.3 searches only after three failed looks, so it had no time to find the board.
