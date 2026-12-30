@@ -195,7 +195,12 @@ public static class WebApp
                 }
 
                 await library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
-                shares.EndOthers(info);
+                // Not this info: yet another recording can have come in between, and its links stay.
+                if (library.Find(name) is { } now)
+                {
+                    shares.EndOthers(now);
+                }
+
                 return Results.Ok(new { });
             }
             catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)

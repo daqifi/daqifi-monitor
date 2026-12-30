@@ -107,6 +107,9 @@ public sealed partial class RecordingLibrary
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
+    /// <summary>Held while a file and its info change or are compared, so that they always belong together. Never held for the length of a file.</summary>
+    private readonly Lock _pairs = new();
+
     public RecordingLibrary(string folder)
     {
         Folder = folder;
@@ -221,31 +224,35 @@ public sealed partial class RecordingLibrary
 
     /// <summary>
     /// Moves a file that arrived to its place. Its info goes first and comes last, so that the info of an earlier file
-    /// of this name never stands beside the bytes of the new one. <see cref="OpenFile"/> relies on this order.
+    /// of this name never stands beside the bytes of the new one, also when the program stops in between.
     /// </summary>
     private void Put(string part, RecordingInfo info)
     {
-        if (ReadInfo(InfoPathOf(info.Name)) is { } before)
+        lock (_pairs)
         {
-            File.Delete(InfoPathOf(info.Name));
-            File.Delete(PreviewPathOf(before));
-        }
+            if (ReadInfo(InfoPathOf(info.Name)) is { } before)
+            {
+                File.Delete(InfoPathOf(info.Name));
+                File.Delete(PreviewPathOf(before));
+            }
 
-        File.Move(part, PathOf(info.Name), overwrite: true);
-        SaveInfo(info);
+            File.Move(part, PathOf(info.Name), overwrite: true);
+            SaveInfo(info);
+        }
     }
 
     /// <summary>Opens the file of exactly this recording. If another one takes its name later, the open file stays what it was.</summary>
     /// <exception cref="FileNotFoundException">The recording is gone, or another one has its name now.</exception>
     private FileStream OpenFile(RecordingInfo info)
     {
-        var file = new FileStream(PathOf(info.Name), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, useAsync: true);
-        if (ReadInfo(InfoPathOf(info.Name)) is { } now && now.IsSameFileAs(info))
+        lock (_pairs)
         {
-            return file;
+            if (ReadInfo(InfoPathOf(info.Name)) is { } now && now.IsSameFileAs(info))
+            {
+                return new FileStream(PathOf(info.Name), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, useAsync: true);
+            }
         }
 
-        file.Dispose();
         throw new FileNotFoundException($"{info.Name} is not here any more.");
     }
 
@@ -271,7 +278,11 @@ public sealed partial class RecordingLibrary
             IsLive = true,
             Scaling = BoardScaling.From(configuration),
         };
-        SaveInfo(info);
+        lock (_pairs)
+        {
+            SaveInfo(info);
+        }
+
         return PathOf(info.Name) + LiveEnd;
     }
 
@@ -296,8 +307,12 @@ public sealed partial class RecordingLibrary
             Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
             Faults = fault is null ? info.Faults : [.. info.Faults, fault],
         };
-        File.Move(live, PathOf(name), overwrite: false);
-        SaveInfo(info);
+        lock (_pairs)
+        {
+            File.Move(live, PathOf(name), overwrite: false);
+            SaveInfo(info);
+        }
+
         return info;
     }
 
@@ -354,7 +369,7 @@ public sealed partial class RecordingLibrary
             : new RecordingHealth(HealthState.Unknown, "The board lost its counters, so the monitor can't tell if the end is missing.");
         foreach (var part in parts)
         {
-            SaveInfo(part with { Health = health });
+            SetHealth(part, health);
         }
 
         return health;
@@ -365,7 +380,7 @@ public sealed partial class RecordingLibrary
     {
         foreach (var part in List().Where(i => i.Recording == recording && i.Health is not null))
         {
-            SaveInfo(part with { Health = null });
+            SetHealth(part, null);
         }
     }
 
@@ -374,7 +389,19 @@ public sealed partial class RecordingLibrary
     {
         if (Find(name) is { } info && info.Size == size && info.Crc32 == crc32 && info.Health != health)
         {
-            SaveInfo(info with { Health = health });
+            SetHealth(info, health);
+        }
+    }
+
+    /// <summary>Nothing happens if another recording has the name by now.</summary>
+    private void SetHealth(RecordingInfo info, RecordingHealth? health)
+    {
+        lock (_pairs)
+        {
+            if (Find(info.Name) is { } now && now.IsSameFileAs(info))
+            {
+                SaveInfo(now with { Health = health });
+            }
         }
     }
 
@@ -545,6 +572,7 @@ public sealed partial class RecordingLibrary
     private static bool IsSafeName(string name) =>
         name.Length is > 0 and < 200 && name[0] != '.' && !UnsafeCharacter().IsMatch(name);
 
+    /// <summary>Call it with <see cref="_pairs"/> held.</summary>
     private void SaveInfo(RecordingInfo info)
     {
         var path = InfoPathOf(info.Name);
