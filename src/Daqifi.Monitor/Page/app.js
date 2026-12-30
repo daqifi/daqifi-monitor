@@ -96,7 +96,7 @@ function render() {
   if (!m.host) $('address-section').open = true;
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
-  if (m.board) renderInputs(m.board.analogChannels);
+  if (m.board?.analogChannels) renderInputs(m.board.analogChannels);
   renderEstimate();
   renderRecordings();
   renderCard(m);
@@ -144,7 +144,7 @@ function renderBoard(m) {
   const plan = m.plan;
   $('subline').textContent = plan
     ? [plan.label, `${plan.channels.map(c => `AI${c}`).join(', ')}${plan.digital ? ' and digital' : ''} at ${plan.rateHz} Hz`].filter(Boolean).join(' · ')
-    : b ? `${b.model} with firmware ${b.firmware}` : '';
+    : b ? b.firmware ? `${b.model} with firmware ${b.firmware}` : b.model : '';
   say('problem', m.problem
     ? `${m.problem}${m.lastSeenAt ? ` Last contact ${when(m.lastSeenAt)}.` : ''}${recording && !live ? ' The board goes on recording to its card without the monitor.' : ''}`
     : null);
@@ -168,7 +168,7 @@ function renderBoard(m) {
   if (live && m.liveRows != null) facts.push(['Samples in this file', m.liveRows.toLocaleString()]);
   if (plan) facts.push([live ? 'Next file' : 'Next collection', m.nextCollectionAt ? when(m.nextCollectionAt) : 'when you ask']);
   if (m.lastCollectedAt) facts.push(['Last collection', when(m.lastCollectedAt)]);
-  if (b) facts.push(['Battery', `${b.batteryPercent} %`]);
+  if (b && !b.isOld) facts.push(['Battery', `${b.batteryPercent} %`]);
   if (m.space && !live) {
     const left = plan ? m.space.free / (rowSize(plan.channels.length, plan.digital) * plan.rateHz) : null;
     facts.push(['Free on the card', bytes(m.space.free) + (left && left < 30 * 86400 ? `, about ${length(left)}` : '')]);

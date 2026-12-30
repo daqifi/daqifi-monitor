@@ -207,7 +207,7 @@ public sealed class WebAppTests : IAsyncLifetime
             new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan },
             TimeSpan.FromHours(1), NullLogger<WebSender>.Instance)
         {
-            GiveUpAfter = TimeSpan.FromMilliseconds(600),
+            GiveUpAfter = TimeSpan.FromSeconds(2),
         };
 
         await sender.SendAsync(info.Name, default);
@@ -355,7 +355,7 @@ public sealed class WebAppTests : IAsyncLifetime
         private sealed class SlowStream : MemoryStream
         {
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
-                await Task.Delay(150, cancellationToken);
+                await Task.Delay(400, cancellationToken);
         }
     }
 

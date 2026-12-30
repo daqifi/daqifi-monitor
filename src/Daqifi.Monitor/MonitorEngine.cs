@@ -316,7 +316,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 await UseBoardAsync(async board =>
                 {
-                    await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct), ct);
+                    await ThrowIfInUseAsync(board, await LookWithoutLiveAsync(board, ct, isStop: true), ct);
                     await EndFileAsync(board, ct);
                     if (isRunning)
                     {
@@ -462,9 +462,9 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>The state of the board, after the end of a stream that came here. Nobody reads that one any more.</summary>
-    private async Task<BoardStatus> LookWithoutLiveAsync(Board board, CancellationToken ct)
+    private async Task<BoardStatus> LookWithoutLiveAsync(Board board, CancellationToken ct, bool isStop = false)
     {
-        var status = await board.GetStatusAsync(ct);
+        var status = await board.GetStatusAsync(_status, _saved.Current is { } own ? (own.IsLive ? 1 : 2) : null, isStop, ct);
         if (_saved.Current is { IsLive: true })
         {
             // Only this connection can get a stream over WiFi, so it is the one that broke off.
@@ -792,6 +792,19 @@ public sealed class MonitorEngine : IDisposable
             ended = await WithCountersAsync(board, ended, ct);
             Change(s => s with { Current = null, ToCollect = [.. s.ToCollect, ended] });
         }
+
+        if (_status!.IsOld)
+        {
+            // Now it tells the rest. The recording has ended without that too.
+            try
+            {
+                Seen(await board.GetStatusAsync(ct));
+            }
+            catch (BoardRefusedException e)
+            {
+                _log.LogWarning("After the stop: {Message}", e.Message);
+            }
+        }
     }
 
     /// <summary>
@@ -802,6 +815,12 @@ public sealed class MonitorEngine : IDisposable
     private async Task CollectAsync(Board board, bool retryBroken, CancellationToken ct)
     {
         await EndFileAsync(board, ct);
+        if (_status!.IsOld)
+        {
+            // The files need the scaling of the board.
+            Seen(await board.GetStatusAsync(ct));
+        }
+
         SetCopying(true);
         try
         {

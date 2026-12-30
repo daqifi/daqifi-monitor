@@ -14,6 +14,7 @@ The owner ends the recording and gets the last file.
 
 - INV-031 — Collect the last file right after the stop.
 - INV-032 — Keep a stop that could not reach the board. Stop the recording at the next contact, and never start it again. Say that the recording stopped only when the board has stopped.
+- INV-098 — Some firmware refuses to tell its state during a recording. Then ask only whether the board streams, and to where. No refused question keeps a stop from the board: its own answer decides.
 - INV-090 — Answer a stop as soon as the board has stopped, and copy the files after it. During a copy the board has stopped already, so answer at once.
 
 ## Scenarios
@@ -22,8 +23,13 @@ The owner ends the recording and gets the last file.
 | --- | --- | --- |
 | A recording runs | The owner stops it | Stop the board and say so. Then copy the last file and start no other. |
 | The board has no network | The owner stops the recording | Say that the stop did not reach the board, and that it can still record. Stop it and copy the file when it is back. |
+| The board refuses to tell its state | A minute passes, or the owner stops the recording | Show that it records, without its battery. Stop it at once, like any other board. |
 | A collection runs | The owner stops the recording | Say at once that it stopped. Finish the copy and start no next file. |
 
 ## Why the answer does not wait
 
 On a real board over WiFi only, two of six stops with version 0.2.3 got no answer within 100 seconds. The board had stopped, but the monitor still tried to copy files that the card could not read (2026-12-29).
+
+## Firmware that refuses its state
+
+An early build of firmware 3.10.0 answered `SYSTem:SYSInfoPB?` with -221 during a recording to its card. Version 0.2.6 then called the board offline after a minute. A stop failed with it, and the board recorded on until somebody stopped it over USB (real board over WiFi, 2026-12-30).

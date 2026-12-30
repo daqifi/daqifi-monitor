@@ -1,4 +1,5 @@
 using Daqifi.Monitor.Boards;
+using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 
 namespace Daqifi.Monitor.Tests;
@@ -210,23 +211,78 @@ public sealed class MonitorEngineTests
         Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
     }
 
-    [Fact(DisplayName = "INV-032, INV-094: A board that refuses to tell its state is not called silent, and a stop stays open")]
-    public async Task A_board_that_refuses_to_tell_its_state_is_not_called_silent()
+    [Theory(DisplayName = "INV-094, INV-098: A board that refuses to tell its state is recorded, collected and stopped like any other")]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_board_that_refuses_to_tell_its_state_is_stopped_like_any_other(bool refusesInterface, bool computerRestarts)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, refusesInterface);
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Online);
+        Assert.True(setup.Engine.View().Board!.Recording);
+        await setup.PassAsync(_hour);
+        Assert.Single(setup.Library.List());
+        Assert.True(setup.Board.Streaming);
+
+        if (computerRestarts)
+        {
+            setup.Restart();
+        }
+
+        setup.Time.Pass(_minute);
+        await setup.Engine.StopAsync(default);
+        Assert.False(setup.Board.Streaming);
+        Assert.Contains(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.False(setup.Engine.View().Board!.IsOld);
+
+        await setup.Engine.TickAsync(default);
+        Assert.Equal(2, setup.Library.List().Count);
+        Assert.All(setup.Library.List(), r => Assert.Equal(HealthState.Complete, r.Health!.State));
+        Assert.All(setup.Library.List(), r => Assert.Equal(16, r.Scaling!.AnalogPorts));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
+    }
+
+    [Fact(DisplayName = "INV-032, INV-094, INV-098: A stop reaches a board that refuses every question about its state")]
+    public async Task A_stop_reaches_a_board_that_refuses_every_question_about_its_state()
     {
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        setup.Board.RefusesState = true;
+        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, true);
 
-        var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
-
-        Assert.Equal("The board refused to tell its state: -221,\"Settings conflict\"", problem.Message);
-        Assert.True(setup.Board.Streaming);
-        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
-        setup.Board.RefusesState = false;
         await setup.PassAsync(_minute);
+        Assert.Equal("The board refused to tell its state: -221,\"Settings conflict\"", setup.Engine.View().Problem);
+        Assert.True(setup.Board.Streaming);
+        await setup.Engine.StopAsync(default);
+
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        (setup.Board.RefusesState, setup.Board.RefusesAllState) = (false, false);
+        await setup.PassAsync(_minute);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-098: The stream of another program goes on when the board refuses to tell its state")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_stream_of_another_program_goes_on_when_the_board_refuses_to_tell_its_state(bool refusesInterface)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, refusesInterface);
+        setup.Board.StreamTo(0);
+
+        await setup.PassAsync(_minute);
+        var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.StartsWith("Another program streams", problem.Message);
+        Assert.True(setup.Board.Streaming);
     }
 
     [Fact(DisplayName = "INV-091: While the USB port is there, a silent board starts no search of the other ports before the third look")]

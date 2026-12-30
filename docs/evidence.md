@@ -53,7 +53,9 @@ On 2026-12-30, 0.2.4 ran on a board with an early build of firmware 3.10.0, whic
 
 The same day, 0.2.5 ran over USB on a board without a card. The board refused the start three times in 10 seconds, and the monitor recorded straight to the computer. After one minute without power it went on by itself. The cut file is marked with gaps, and the next one is complete. A stop was answered within about 1 second. A recording on the card with 0.2.5 has not run on a board with the published firmware yet.
 
-Version 0.2.6 gives each file a name that is not in use, also when the clock goes back, and corrects two faults in the transfer to the web version. It ran only with the simulated board.
+Version 0.2.6 gives each file a name that is not in use, also when the clock goes back, and corrects two faults in the transfer to the web version.
+
+On 2026-12-30, 0.2.6 ran over WiFi on a board with the early build of 3.10.0 that refuses its state. This test did not pass. After a minute the page said that the board was offline, and a stop never reached it. A recording on the card had 56 write errors, and one of its files could not be read. The monitor marked it with gaps. After three refused starts of the card, the samples came straight over WiFi, and both of those files arrived. Version 0.2.7 stops such a board. It ran only with the simulated board.
 
 ## From tests that others ran
 
