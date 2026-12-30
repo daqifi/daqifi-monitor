@@ -87,7 +87,7 @@ On the web version, you can also make a link for some days. Whoever has it sees 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.
 - During a recording you see the state of the board, but not its readings. They come with the next collection.
 - Without a network the board goes on recording to its card. The monitor collects the file when the board is back. A recording without the card ends when the connection does.
-- After a restart of the board or of the computer, the monitor starts the recording again.
+- After a restart of the board, the monitor starts the recording again. After a restart of the computer it does so too, unless the board still records. Then it can't prove that this is its own recording, so the recording goes on and the page asks you.
 - A file counts as collected only if the board sent all of it. Nothing on the SD card is deleted or written over.
 - The monitor fetches its own files by name. It reads the list of the card only when you ask: with many files, that list can come cut off over WiFi, and a board has stopped answering after one.
 - The monitor leaves the board alone while another program streams from it.

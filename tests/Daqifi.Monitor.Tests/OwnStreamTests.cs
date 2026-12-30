@@ -168,6 +168,129 @@ public class OwnStreamTests
         Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START ", StringComparison.Ordinal));
     }
 
+    /// <summary>The clock of the computer is wrong, or was set, while the monitor was off or while it runs.</summary>
+    [Theory(DisplayName = "INV-005, INV-099: A clock that is set makes no other recording ours")]
+    [InlineData(3, -3, true, true)]
+    [InlineData(3, -6, true, false)]
+    [InlineData(7, -3, true, false)]
+    [InlineData(3, -3, false, true)]
+    [InlineData(3, -6, false, false)]
+    [InlineData(7, -3, false, false)]
+    [InlineData(60, -3600, true, true)]
+    [InlineData(60, 3600, true, false)]
+    public async Task A_clock_that_is_set_makes_no_other_recording_ours(int seconds, int off, bool restarts, bool stops)
+    {
+        await using var setup = await RecordingAsync(isUsb: false);
+        if (restarts)
+        {
+            setup.Engine.Dispose();
+        }
+
+        await ReplaceAsync(setup, seconds);
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        if (restarts)
+        {
+            setup.Restart();
+        }
+
+        await AssertNothingEndsItAsync(setup, stops);
+    }
+
+    [Theory(DisplayName = "INV-005, INV-099: After a restart of the computer, another recording is not ours, whatever its clock says")]
+    [InlineData(3, -3, true)]
+    [InlineData(7, -3, false)]
+    [InlineData(60, -60, true)]
+    [InlineData(60, 0, false)]
+    public async Task After_a_restart_of_the_computer_another_recording_is_not_ours(int seconds, int off, bool stops)
+    {
+        await using var setup = await RecordingAsync(isUsb: false);
+        setup.Engine.Dispose();
+        await ReplaceAsync(setup, seconds);
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        setup.Time.RestartComputer();
+        // The new start of the computer lasts longer than the first one did until the last look.
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops);
+    }
+
+    [Theory(DisplayName = "INV-099, INV-100: After a restart of the computer the recording goes on, and the owner can stop it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task After_a_restart_of_the_computer_the_owner_decides(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
+        await setup.PassAsync(_minute);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        await setup.PassAsync(10 * _hour);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        await setup.Engine.StopAsync(default, isCertain: true);
+        await setup.PassAsync(TimeSpan.Zero);
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-099: A clock that is set does not hide the monitor's own recording from it")]
+    [InlineData(-3600)]
+    [InlineData(3600)]
+    public async Task A_clock_that_is_set_does_not_hide_our_own_recording(int off)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        await setup.PassAsync(5 * _minute);
+        await setup.PassAsync(5 * _hour);
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        setup.Restart();
+
+        await setup.PassAsync(_minute);
+
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        await setup.StopAsync();
+        Assert.False(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-099: The time since the start of the computer goes on")]
+    public async Task The_time_since_the_start_of_the_computer_goes_on()
+    {
+        var first = RunTime.Read();
+        await Task.Delay(50);
+        var second = RunTime.Read();
+
+        Assert.NotNull(first);
+        Assert.NotEmpty(first.Start);
+        Assert.Equal(first.Start, second!.Start);
+        Assert.InRange(second.Passed - first.Passed, TimeSpan.FromMilliseconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Another program ends the recording, and a second later it records at the same rate and with our mark.</summary>
+    private static async Task ReplaceAsync(TestSetup setup, int seconds)
+    {
+        setup.Board.EndRecording();
+        setup.Time.Skip(TimeSpan.FromSeconds(1));
+        await using (var session = await setup.SessionAsync())
+        {
+            await session.DoAsync("SYST:STR:INT 2", default);
+            await session.DoAsync("SYST:STOR:SD:FILE \"theirs.bin\"", default);
+            await session.DoAsync("SYST:STR:START 10", default);
+        }
+
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds - 1));
+    }
+
+    private static async Task AssertNothingEndsItAsync(TestSetup setup, bool stops)
+    {
+        var before = setup.Board.Commands.Count;
+        await Assert.ThrowsAsync<MonitorException>(() => stops ? setup.Engine.StopAsync(default) : setup.Engine.CollectNowAsync(default));
+        await setup.PassAsync(_hour);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop || c.StartsWith("SYST:STR:START ", StringComparison.Ordinal));
+    }
+
     [Fact(DisplayName = "INV-036, INV-099: A board that takes the address before the stream starts gets no recording")]
     public async Task A_board_that_takes_the_address_before_the_stream_starts_gets_no_recording()
     {
