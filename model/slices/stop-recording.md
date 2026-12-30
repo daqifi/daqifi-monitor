@@ -14,7 +14,7 @@ The owner ends the recording and gets the last file.
 
 - INV-031 — Collect the last file right after the stop.
 - INV-032 — Keep a stop that could not reach the board. Stop the recording at the next contact, and never start it again. Say that the recording stopped only when the board has stopped.
-- INV-098 — Some firmware refuses to tell its state during a recording. Then ask only whether the board streams, and to where. No refused question keeps a stop from the board: its own answer decides.
+- INV-098 — Some firmware refuses to tell its state during a recording. Then ask only whether the board streams, and to where. When it refuses to tell that too, the counters of its stream have to fit the age of the recording. Without this proof, leave the stream alone, keep the stop open and tell the owner.
 - INV-090 — Answer a stop as soon as the board has stopped, and copy the files after it. During a copy the board has stopped already, so answer at once.
 
 ## Scenarios

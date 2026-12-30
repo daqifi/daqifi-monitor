@@ -257,7 +257,6 @@ public sealed class MonitorEngineTests
         (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, true);
 
         await setup.PassAsync(_minute);
-        Assert.Equal("The board refused to tell its state: -221,\"Settings conflict\"", setup.Engine.View().Problem);
         Assert.True(setup.Board.Streaming);
         await setup.Engine.StopAsync(default);
 
@@ -266,6 +265,55 @@ public sealed class MonitorEngineTests
         (setup.Board.RefusesState, setup.Board.RefusesAllState) = (false, false);
         await setup.PassAsync(_minute);
         Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-098: A recording that the monitor has saved is no proof that the stream is its own")]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_saved_recording_is_no_proof_that_the_stream_is_its_own(bool refusesToSayIfItStreams, bool collects)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Time.Pass(TimeSpan.FromMinutes(20));
+        setup.Board.EndRecording();
+        setup.Board.StreamTo(0);
+        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, refusesToSayIfItStreams);
+
+        if (collects)
+        {
+            await setup.PassAsync(_hour);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+            Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith("The stop did not reach the board"));
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(0, setup.Board.Interface);
+        Assert.Equal("The board refused to tell where its stream goes: it can be the stream of another program", setup.Engine.View().Problem);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Fact(DisplayName = "INV-032, INV-098: Without any proof whose stream it is, a stop stays open until the board tells more")]
+    public async Task Without_any_proof_a_stop_stays_open()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesCounters) = (true, true, true);
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        Assert.True(setup.Board.Streaming);
+
+        setup.Board.RefusesCounters = false;
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
     }
 
     [Theory(DisplayName = "INV-005, INV-098: The stream of another program goes on when the board refuses to tell its state")]

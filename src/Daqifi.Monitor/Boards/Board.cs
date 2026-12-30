@@ -122,9 +122,11 @@ public sealed class Board(BoardSession session)
     /// whether they stream. That has to be enough for a look and for a stop.
     /// </summary>
     /// <param name="last">What the board told before, or null.</param>
-    /// <param name="expected">Where the stream of the monitor goes, for a board that refuses to tell that too. Null: it has none.</param>
-    /// <param name="isStop">A stop of that stream goes to the board also when it refuses to tell if it streams.</param>
-    public async Task<BoardStatus> GetStatusAsync(BoardStatus? last, int? expected, bool isStop, CancellationToken ct)
+    /// <param name="hasRecording">
+    /// The monitor has a recording there. Then a board that also refuses to tell if it streams counts as one that does.
+    /// </param>
+    /// <returns>When the board refuses to tell where its stream goes, <see cref="BoardStatus.Interface"/> is null.</returns>
+    public async Task<BoardStatus> GetStatusAsync(BoardStatus? last, bool hasRecording, CancellationToken ct)
     {
         try
         {
@@ -132,20 +134,20 @@ public sealed class Board(BoardSession session)
         }
         catch (BoardRefusedException)
         {
-            if (!await IsStreamingAsync(isStop && expected is not null, ct))
+            if (!await IsStreamingAsync(hasRecording, ct))
             {
                 throw;
             }
         }
 
-        var target = expected;
+        int? target = null;
         try
         {
             target = int.Parse(await session.AskAsync("SYST:STR:INT?", ct), NumberStyles.None, CultureInfo.InvariantCulture);
         }
         catch (Exception e) when (e is BoardRefusedException or FormatException)
         {
-            // Then what the monitor started is the best guess. Without a recording of its own, the stream is not its own.
+            // Nobody can tell whose stream it is by this, so the caller needs another proof.
         }
 
         // DAQiFi,Nq1,<serial number in hex>,<revision>
