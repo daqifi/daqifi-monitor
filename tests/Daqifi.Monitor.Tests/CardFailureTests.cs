@@ -262,6 +262,47 @@ public sealed class CardFailureTests
         Assert.Equal(0, setup.Board.CardReadsWithWifi);
     }
 
+    [Theory(DisplayName = "INV-025, INV-093: The file that a loss of power ended comes here, also when the note does not have it")]
+    [InlineData(false, 0, 1)]
+    [InlineData(true, 0, 1)]
+    [InlineData(true, 1, 3)]
+    public async Task The_file_that_a_loss_of_power_ended_comes_here(bool isUsb, int folder, int files)
+    {
+        await using var setup = new TestSetup(splitsAt: files == 1 ? 10_000_000 : 200_000, isUsb: isUsb);
+        setup.Board.Folder = folder;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(59);
+        setup.Board.LosePower();
+        Assert.Equal(files, setup.Recordings().Length);
+
+        await setup.PassMinutesAsync(1);
+
+        var cut = setup.Library.List();
+        Assert.Equal(files, cut.Count);
+        Assert.All(cut, r =>
+        {
+            Assert.Equal(HealthState.Gaps, r.Health!.State);
+            Assert.Contains("stopped by itself", r.Health.Text);
+            Assert.Equal("Greenhouse", r.Label);
+        });
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-093: A file that a loss of power left empty is reported")]
+    public async Task A_file_that_a_loss_of_power_left_empty_is_reported()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        setup.Board.LosePower();
+        setup.Board.AddFile("DAQiFi/log_20261231_050000.bin", []);
+
+        await setup.PassMinutesAsync(1);
+
+        Assert.Empty(setup.Library.List());
+        Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("empty on the card"));
+        Assert.True(setup.Board.Streaming);
+    }
+
     [Theory(DisplayName = "INV-092: A board in standby is switched on for the start of a recording")]
     [InlineData(false)]
     [InlineData(true)]

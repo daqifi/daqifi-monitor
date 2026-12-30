@@ -215,7 +215,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     {
         lock (_lock)
         {
-            Finish();
+            Finish(losesPower: true);
             (_startedAt, _endedAt) = (default, default);
             _parts.Clear();
             (_sdEnabled, _wifiPower) = (true, true);
@@ -567,7 +567,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private void LoseCardAt(DateTimeOffset at)
     {
         EndPart(at);
-        WriteFiles();
+        WriteFiles(losesPower: false);
         _writeErrors++;
         (Interface, _sdEnabled) = (0, false);
         _log.AddRange([
@@ -578,7 +578,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
         ]);
     }
 
-    private void Finish()
+    private void Finish(bool losesPower = false)
     {
         if (Streaming)
         {
@@ -592,16 +592,20 @@ public sealed class SimulatedBoard : IAsyncDisposable
         else if (Streaming && Interface == 2)
         {
             EndPart(_endedAt);
-            WriteFiles();
+            WriteFiles(losesPower);
         }
 
         Streaming = false;
     }
 
-    private void WriteFiles()
+    /// <summary>
+    /// A real board creates the note with the first file, and adds a line when it closes a file. So after a loss of
+    /// power, the note is there without the last file.
+    /// </summary>
+    private void WriteFiles(bool losesPower)
     {
         var folder = Folder > 0 ? string.Create(CultureInfo.InvariantCulture, $"P{Folder:000}/") : "";
-        var note = new StringBuilder();
+        var note = new List<string>();
         var number = 0;
         foreach (var (from, to) in _parts)
         {
@@ -615,13 +619,13 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 number++;
                 var file = content[(int)at..(int)Math.Min(content.Length, at + SplitsAt)];
                 _files[path] = file;
-                note.Append(CultureInfo.InvariantCulture, $"{path},{file.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(file):X8}\n");
+                note.Add(string.Create(CultureInfo.InvariantCulture, $"{path},{file.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(file):X8}\n"));
             }
         }
 
         if (!WritesNoNote)
         {
-            _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(note.ToString());
+            _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(string.Concat(note.Take(note.Count - (losesPower ? 1 : 0))));
         }
     }
 
