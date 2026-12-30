@@ -175,6 +175,7 @@ public static class MonitorApp
                 : engine.ConnectAsync(address.Host!, address.Port ?? BoardSession.DefaultPort, running)));
         app.MapPost("/api/start", (RecordingPlan plan, MonitorEngine engine) => DoAsync(() => engine.StartAsync(plan, running)));
         app.MapPost("/api/stop", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running)));
+        app.MapPost("/api/stop-anyway", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (MonitorEngine engine) => DoAsync(() => engine.CollectNowAsync(running)));
         app.MapPost("/api/card", (MonitorEngine engine) => DoAsync(() => engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, MonitorEngine engine) => DoAsync(() => engine.FetchAsync(file.Path ?? "", running)));

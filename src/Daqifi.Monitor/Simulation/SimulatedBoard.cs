@@ -18,6 +18,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private const uint TimestampHz = 42_000_000;
     private const long CardSize = 7_800_000_000;
 
+    /// <summary>What a board has until a program sets it, and again after a loss of power.</summary>
+    private const long NoLargestFile = 4_185_448_858;
+
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _lock = new();
@@ -32,6 +35,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private bool _digital;
     private uint _mask;
     private int _rate;
+    private long _largestFile = NoLargestFile;
     private string _file = "default.bin";
     private DateTimeOffset _startedAt;
     private DateTimeOffset _endedAt;
@@ -68,7 +72,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The size at which the next file of a recording begins. A real board keeps its samples whole there.</summary>
     public long SplitsAt { get; init; } = Boards.Board.MaxFileSize;
 
-    public ulong SerialNumber { get; init; } = 1234;
+    public ulong SerialNumber { get; set; } = 1234;
 
     /// <summary>The next downloads end after this many bytes, and the connection with them.</summary>
     public Queue<int> CutDownloads { get; } = new();
@@ -231,7 +235,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
         lock (_lock)
         {
             Finish(losesPower: true);
-            (_startedAt, _endedAt) = (default, default);
+            (_startedAt, _endedAt, _largestFile) = (default, default, NoLargestFile);
             _parts.Clear();
             (_sdEnabled, _wifiPower) = (true, true);
             // On the cable, a real board comes back in standby. Without one it stays off, and this board makes it easier.
@@ -455,7 +459,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             case "SYST:ECHO":
                 return "";
             case "*IDN?":
-                return "DAQiFi,Nq1,00000000000004D2,01-02\r\n";
+                return string.Create(CultureInfo.InvariantCulture, $"DAQiFi,Nq1,{SerialNumber:X16},01-02\r\n");
             case "SYST:ERR?":
                 return (_errors.TryDequeue(out var error) ? error : "0,\"No error\"") + "\r\n";
             case "SYST:POW:STAT?":
@@ -465,6 +469,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 }
 
                 return _isInStandby ? "0\r\n" : "1\r\n";
+            case "SYST:STOR:SD:MAXS?":
+                return string.Create(CultureInfo.InvariantCulture, $"{_largestFile}\r\n");
             case "SYST:STREAMDATA?" when RefusesAllState:
                 return Refuse("-221,\"Settings conflict\"");
             case "SYST:STREAMDATA?":
@@ -503,6 +509,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             case "SYST:STOR:SD:FILE" or "SYST:STOR:SD:SPAC?" or "SYST:STOR:SD:LIS?" when HasNoCard:
                 return "\r\nError !! No SD Card Detected\r\n" + Refuse("-200,\"Execution error\"");
             case "SYST:STOR:SD:MAXS":
+                _largestFile = long.Parse(arguments, CultureInfo.InvariantCulture);
                 return "";
             case "SYST:STR:INT":
                 Interface = int.Parse(arguments, CultureInfo.InvariantCulture);

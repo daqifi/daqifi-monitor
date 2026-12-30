@@ -44,6 +44,8 @@ internal sealed class TestSetup : IAsyncDisposable
         (Library, Engine) = Open();
     }
 
+    public string StatePath => Path.Combine(_folder, "monitor.json");
+
     public ManualTime Time { get; } = new();
     public ListFinder Finder { get; } = new();
     public SimulatedBoard Board { get; }
@@ -113,10 +115,10 @@ internal sealed class TestSetup : IAsyncDisposable
     {
         var library = new RecordingLibrary(Path.Combine(_folder, "recordings"));
         return (library, new MonitorEngine(
-            new StateStore(Path.Combine(_folder, "monitor.json")), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
+            new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             RetryDelay = TimeSpan.FromMilliseconds(20),
-            Open = async (host, port, stopsStream, ct) =>
+            Open = async (host, port, isOurs, ct) =>
             {
                 if (BoardSession.IsUsb(host) && host != UsbPort)
                 {
@@ -140,7 +142,7 @@ internal sealed class TestSetup : IAsyncDisposable
                     throw new BoardUnreachableException("No cable.", e);
                 }
 
-                return await BoardSession.GreetAsync(client, client.GetStream(), isUsb: true, stopsStream, ct);
+                return await BoardSession.GreetAsync(client, client.GetStream(), isUsb: true, isOurs, ct);
             },
             PortIsThere = port => port == UsbPort,
             LastWait = TimeSpan.FromMilliseconds(100),

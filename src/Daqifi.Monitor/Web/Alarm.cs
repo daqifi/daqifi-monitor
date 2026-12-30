@@ -24,6 +24,7 @@ public sealed record Trouble(DateTimeOffset Since, string Text)
     {
         { Plan: null } => null,
         { Problem: { } problem } => new Trouble(monitor.LastSeenAt ?? at, $"no contact with the board. {problem}"),
+        { Current.IsInDoubt: true } => new Trouble(known ?? at, "the board streams, but nothing proves that it is the recording. The monitor needs you to decide."),
         { Board.Recording: false, Activity: null } => new Trouble(known ?? at, "the board does not record, although it should."),
         _ => null,
     };

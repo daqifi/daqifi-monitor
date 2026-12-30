@@ -43,6 +43,20 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     /// <summary>Whether it comes straight to this computer, and not to the card.</summary>
     public bool IsLive { get; init; }
 
+    /// <summary>Set on the board before the start. A stream with another mark is not this recording. Null: a later stream has replaced it.</summary>
+    public long? Mark { get; init; }
+
+    /// <summary>Where its stream goes: 0 is USB, 1 is WiFi, 2 is the SD card.</summary>
+    public int Interface { get; init; }
+
+    /// <summary>How many samples the board had taken when the monitor last knew its stream. Null: it has not yet.</summary>
+    public long? SeenSamples { get; init; }
+
+    public DateTimeOffset SeenAt { get; init; }
+
+    /// <summary>The board streams, but nothing proves that it is this recording. The monitor does not touch it then.</summary>
+    public bool IsInDoubt { get; init; }
+
     /// <summary>What the board counted at its end.</summary>
     public long? Counted { get; init; }
 

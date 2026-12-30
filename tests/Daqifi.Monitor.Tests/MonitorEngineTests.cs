@@ -308,7 +308,7 @@ public sealed class MonitorEngineTests
         else
         {
             var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
-            Assert.StartsWith("Another program streams", problem.Message);
+            Assert.StartsWith("The board streams, and nothing proves", problem.Message);
             await setup.PassAsync(_minute);
         }
 
@@ -560,7 +560,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_minute);
 
         Assert.Equal(
-            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STR:INT?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
+            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STOR:SD:MAXS?", "SYST:STR:INT?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
             setup.Board.Commands.Skip(before).Distinct().Order(StringComparer.Ordinal));
     }
 
