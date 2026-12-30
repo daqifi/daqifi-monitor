@@ -14,6 +14,7 @@ Answer one question: is the board well? The owner can be far away and reads this
 
 - INV-008 — Show a problem with the time of the last contact. Never show an old state as the state of now.
 - INV-009 — Report one loss of contact once in the list of events, and not at each look.
+- INV-094 — Tell a board that is silent from one that answers with an error. Show the error of the board.
 - INV-010 — Refuse a request that another site sends through the browser of the owner, and a request under an unknown host name.
 - INV-011 — Listen on this computer only. Other devices come in through Tailscale.
 
@@ -23,6 +24,7 @@ Answer one question: is the board well? The owner can be far away and reads this
 | --- | --- | --- |
 | The board answers | The owner opens the page | Show that it is online, its battery and the free space of the card. |
 | The board does not answer for three looks | The owner opens the page | Show that it is offline and when it was seen last. Show one problem in the list of events. |
+| The board answers the question for its state with an error | The owner opens the page | Show the error. Do not say that the board sent nothing. |
 | The owner has another site open | That site sends a request to stop the recording | Refuse it. |
 
 ## Decision

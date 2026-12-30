@@ -21,7 +21,13 @@ internal sealed class ListFinder : IBoardFinder
 {
     public List<FoundBoard> Boards { get; } = [];
 
-    public Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<FoundBoard>>(Boards.ToList());
+    public int Searches { get; private set; }
+
+    public Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct)
+    {
+        Searches++;
+        return Task.FromResult<IReadOnlyList<FoundBoard>>(Boards.ToList());
+    }
 }
 
 /// <summary>A monitor with a simulated board, in a folder of its own. Time stands still until the test lets it pass.</summary>
@@ -136,6 +142,7 @@ internal sealed class TestSetup : IAsyncDisposable
 
                 return await BoardSession.GreetAsync(client, client.GetStream(), isUsb: true, stopsStream, ct);
             },
+            PortIsThere = port => port == UsbPort,
             LastWait = TimeSpan.FromMilliseconds(100),
         });
     }

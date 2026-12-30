@@ -200,11 +200,48 @@ public sealed class MonitorEngineTests
         setup.Time.Pass(_hour);
 
         await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith("The stop did not reach the board"));
         setup.Board.ComeBack();
         await setup.PassAsync(_minute);
 
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Library.List());
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Fact(DisplayName = "INV-032, INV-094: A board that refuses to tell its state is not called silent, and a stop stays open")]
+    public async Task A_board_that_refuses_to_tell_its_state_is_not_called_silent()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.RefusesState = true;
+
+        var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.Equal("The board refused to tell its state: -221,\"Settings conflict\"", problem.Message);
+        Assert.True(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        setup.Board.RefusesState = false;
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Fact(DisplayName = "INV-091: While the USB port is there, a silent board starts no search of the other ports before the third look")]
+    public async Task A_silent_board_on_its_USB_port_starts_no_search_at_once()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.Board.GoOfflineAsync();
+
+        await setup.PassAsync(_minute);
+        await setup.PassAsync(_minute);
+        Assert.Equal(0, setup.Finder.Searches);
+        await setup.PassAsync(_minute);
+        Assert.Equal(1, setup.Finder.Searches);
     }
 
     [Fact(DisplayName = "INV-003, INV-036, INV-037: A board with a new address is found by its serial number")]
@@ -242,6 +279,7 @@ public sealed class MonitorEngineTests
 
         // Not found yet, as with a board that is still starting.
         await setup.PassAsync(_minute);
+        Assert.Equal(1, setup.Finder.Searches);
         Assert.Equal("/dev/ttyTEST", setup.Engine.View().Host);
         setup.Finder.Boards.Add(new FoundBoard("USB cable", "1234", setup.UsbPort, 0));
         for (var i = 0; i < 5; i++)
