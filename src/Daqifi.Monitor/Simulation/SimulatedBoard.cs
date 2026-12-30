@@ -103,6 +103,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether it then also refuses to tell where its stream goes.</summary>
     public bool RefusesInterface { get; set; }
 
+    /// <summary>The rest of a stream, which comes in front of the next answer of the error queue.</summary>
+    public byte[] StreamRest { get; set; } = [];
+
     /// <summary>Whether it refuses the counters of its stream. No known board does.</summary>
     public bool RefusesCounters { get; set; }
 
@@ -412,6 +415,10 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 answer = command == "SYST:SYSINFOPB?" && !(RefusesState && Streaming)
                     ? Delimited(State())
                     : Encoding.ASCII.GetBytes(Answer(line, command, arguments));
+                if (command == "SYST:ERR?" && StreamRest.Length > 0)
+                {
+                    (answer, StreamRest) = ([.. StreamRest, .. answer], []);
+                }
             }
         }
 

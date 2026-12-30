@@ -33,6 +33,8 @@ public sealed partial class BoardSession : IAsyncDisposable
     /// <summary>The longest wait for an answer. A start can take 5 s on the board, until the card has the file.</summary>
     private static readonly TimeSpan _answerTimeout = TimeSpan.FromSeconds(12);
 
+    private const string NotAnAnswer = "The board sends data that is not an answer.";
+
     /// <summary>The board puts this in front of the error when it finds no card.</summary>
     private const string NoCard = "Error !! No SD Card";
 
@@ -122,23 +124,27 @@ public sealed partial class BoardSession : IAsyncDisposable
         {
             await SendAsync("SYST:ERR?", ct);
             string line;
+            Match entry;
+            var skipped = 0;
             do
             {
-                line = await ReadLineAsync(_answerTimeout, ct);
-            }
-            while (ErrorLine().IsMatch(line) || line.StartsWith(NoCard, StringComparison.Ordinal));
+                if (skipped++ > 100)
+                {
+                    throw new BoardUnreachableException(NotAnAnswer);
+                }
 
-            if (line.StartsWith("0,", StringComparison.Ordinal))
+                // The refusal itself, or the rest of a stream that just ended. That can also stand in front of the entry.
+                line = await ReadLineAsync(_answerTimeout, ct);
+                entry = QueueEntry().Match(line);
+            }
+            while (ErrorLine().IsMatch(line) || !entry.Success);
+
+            if (entry.Value.EndsWith("\"No error\"", StringComparison.Ordinal))
             {
                 return first;
             }
 
-            if (!QueueEntry().IsMatch(line))
-            {
-                throw new BoardUnreachableException($"The board sent \"{Shorten(line)}\" in place of its error state.");
-            }
-
-            first ??= line;
+            first ??= entry.Value;
         }
 
         throw new BoardUnreachableException("The board reports one error after the other.");
@@ -170,7 +176,7 @@ public sealed partial class BoardSession : IAsyncDisposable
             lines.Add(line);
         }
 
-        throw new BoardUnreachableException("The board sends data that is not an answer.");
+        throw new BoardUnreachableException(NotAnAnswer);
     }
 
     public async Task SendAsync(string command, CancellationToken ct)
@@ -202,7 +208,7 @@ public sealed partial class BoardSession : IAsyncDisposable
                 line.Append((char)b);
                 if (line.Length > 4096)
                 {
-                    throw new BoardUnreachableException("The board sends data that is not an answer.");
+                    throw new BoardUnreachableException(NotAnAnswer);
                 }
             }
             else if (line.Length > 0)
@@ -392,8 +398,6 @@ public sealed partial class BoardSession : IAsyncDisposable
         (_start, _end) = (0, read);
     }
 
-    private static string Shorten(string line) => line.Length > 60 ? line[..60] + "…" : line;
-
     [GeneratedRegex(@"\*\*ERROR: (-?\d+.*)$")]
     private static partial Regex ErrorLine();
 
@@ -403,6 +407,6 @@ public sealed partial class BoardSession : IAsyncDisposable
     [GeneratedRegex(@"^(/dev/(cu|tty|pts/)[\w./-]*|COM\d{1,3})$", RegexOptions.IgnoreCase)]
     private static partial Regex UsbAddress();
 
-    [GeneratedRegex(@"^-?\d+,")]
+    [GeneratedRegex("""(?<![\d-])-?\d+,"[^"]*"(?=\s*$)""")]
     private static partial Regex QueueEntry();
 }
