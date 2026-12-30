@@ -32,3 +32,12 @@
 - How long a real collection pauses a recording.
 - Whether a board stays reachable for a week.
 - Whether the search for boards works on a Mac that has not allowed the local network.
+
+## A board that connects by itself
+
+Checked on 2026-12-28, on one computer and with the simulated board:
+
+- The draft code of the firmware (`DialOut.c`) logged in, a recording of 3 seconds at 1,000 Hz arrived byte for byte, and after a break the code came again by itself. To repeat it, build `run_dial_out_client` in `tests/host` of the firmware and set `FIRMWARE_CALLER` to its path before `dotnet test`.
+- The same code read the list of the card through nginx, over TLS 1.2 with `DHE-RSA-AES128-GCM-SHA256`. A helper program (socat) did the TLS in place of the WiFi module.
+
+Not checked: a real board, its WiFi module, a public server and a certificate of a public authority.

@@ -16,6 +16,12 @@ if (options.ShowHelp)
 
 try
 {
+    if (options.DoorSetup)
+    {
+        MonitorApp.SetUpDoor(options, Console.Out);
+        return 0;
+    }
+
     if (options.WebSetup)
     {
         WebApp.SetUp(options, Console.In, Console.Out);

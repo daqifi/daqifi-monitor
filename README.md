@@ -50,6 +50,31 @@ dotnet Daqifi.Monitor.dll --link https://monitor.example.com
 
 This is a first version. It has not run on a public server yet.
 
+## Without a computer beside the board
+
+This is a draft and needs firmware that does not exist as a release yet. The board connects to a server by itself, and the monitor runs on that server.
+
+1. On the server, run the monitor once with `--door-setup`. It shows a command. Send it to the board over USB.
+2. Start the monitor with `--door 8901`.
+3. Put a proxy with HTTPS in front of that port, for the path `/link/board` only. The WiFi module of the board knows only older ciphers, so the proxy needs a certificate with an RSA key and `DHE-RSA-AES128-GCM-SHA256`. With nginx:
+
+```nginx
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_ciphers ECDHE+AESGCM:DHE-RSA-AES128-GCM-SHA256;
+ssl_dhparam /etc/nginx/dhparam.pem;
+
+location = /link/board {
+    proxy_pass http://127.0.0.1:8901;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection upgrade;
+    proxy_read_timeout 10m;
+}
+```
+
+4. On the page, search for boards and choose "The board that calls in". The page has no password, so open it over Tailscale.
+
 ## What to expect
 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.

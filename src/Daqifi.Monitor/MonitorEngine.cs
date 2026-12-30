@@ -44,6 +44,7 @@ public sealed class MonitorEngine : IDisposable
     private readonly IBoardFinder _finder;
     private readonly TimeProvider _time;
     private readonly ILogger<MonitorEngine> _log;
+    private readonly BoardDoor? _door;
     private readonly SemaphoreSlim _board = new(1, 1);
     private readonly Lock _lock = new();
 
@@ -56,9 +57,9 @@ public sealed class MonitorEngine : IDisposable
     private IReadOnlyList<CardFile>? _cardFiles;
     private Activity? _activity;
 
-    public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
+    public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log, BoardDoor? door = null)
     {
-        (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
+        (_store, _library, _finder, _time, _log, _door) = (store, library, finder, time, log, door);
         _saved = store.Load();
     }
 
@@ -236,7 +237,12 @@ public sealed class MonitorEngine : IDisposable
         }, ct),
         ct);
 
-    public Task<IReadOnlyList<FoundBoard>> FindBoardsAsync(CancellationToken ct) => _finder.FindAsync(ct);
+    /// <summary>The boards in this network, and the one that connected by itself.</summary>
+    public async Task<IReadOnlyList<FoundBoard>> FindBoardsAsync(CancellationToken ct)
+    {
+        var found = await _finder.FindAsync(ct);
+        return _door?.Serial is { } serial ? [new FoundBoard("The board that calls in", serial, BoardDoor.Host, 0), .. found] : found;
+    }
 
     public void Dispose() => _board.Dispose();
 
@@ -513,7 +519,9 @@ public sealed class MonitorEngine : IDisposable
         {
             try
             {
-                return await BoardSession.OpenAsync(host, port, ct);
+                return _door is not null && host == BoardDoor.Host
+                    ? await BoardSession.OpenAsync(_door, ct)
+                    : await BoardSession.OpenAsync(host, port, ct);
             }
             catch (BoardUnreachableException) when (attempt < 3)
             {

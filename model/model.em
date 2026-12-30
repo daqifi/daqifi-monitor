@@ -289,3 +289,38 @@ storyline "See it on the web" after "Record and collect" {
     view Trouble again from "Alert Sent"
   }
 }
+
+storyline "Without a computer beside the board" after "Record and collect" {
+  slice "Set up Door" {
+    ui Server Terminal @Owner
+    command Make Board Key note "slices/set-up-door.md"
+    event Board Key Made @Board {
+      key assigned
+    }
+  }
+
+  slice "Show Board Key" {
+    view Board Key from "Board Key Made" note "slices/set-up-door.md" {
+      key
+    }
+    ui Server Terminal @Owner
+  }
+
+  slice "Receive Board" {
+    translation Board Call
+    command Receive Board note "slices/receive-board.md" {
+      "serial number"
+      proof
+    }
+    event Board Came In @Board {
+      "serial number"
+    }
+  }
+
+  slice "Show Found Boards" {
+    view Found Boards from "Board Came In" note "slices/receive-board.md" {
+      "serial number"
+    }
+    ui Address Form @Owner
+  }
+}

@@ -12,6 +12,12 @@ public sealed record MonitorOptions
           --data <folder>    Where recordings and settings are kept ("DAQiFi Monitor" in your home folder)
           --demo             Use a simulated board and a folder of its own
 
+        A board that connects by itself (needs new firmware):
+
+          --door-setup       Make a key, and show what to send to the board over USB
+          --door <number>    Wait for the board on this port, beside the page. Only this computer can reach the
+                             port. Put a proxy with HTTPS in front.
+
         The web version, on a server:
 
           --web-setup        Ask for a password, and show the key for the monitor
@@ -29,6 +35,8 @@ public sealed record MonitorOptions
     public int? Port { get; init; }
     public string? DataFolder { get; init; }
     public bool Demo { get; init; }
+    public bool DoorSetup { get; init; }
+    public int? Door { get; init; }
     public bool Web { get; init; }
     public bool WebSetup { get; init; }
     public string? PublicName { get; init; }
@@ -49,6 +57,13 @@ public sealed record MonitorOptions
                     break;
                 case "--demo":
                     options = options with { Demo = true };
+                    break;
+                case "--door-setup":
+                    options = options with { DoorSetup = true };
+                    break;
+                case "--door" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var door) && door is >= 0 and <= 65535:
+                    options = options with { Door = door };
+                    i++;
                     break;
                 case "--web":
                     options = options with { Web = true };
@@ -81,6 +96,12 @@ public sealed record MonitorOptions
         if (options.PublicName is not null && !options.Web)
         {
             fault = $"\"--name\" belongs to \"--web\".\n\n{Help}";
+            return null;
+        }
+
+        if (options.Web && options.Door is not null)
+        {
+            fault = $"\"--door\" belongs to the monitor, and \"--web\" only shows.\n\n{Help}";
             return null;
         }
 
