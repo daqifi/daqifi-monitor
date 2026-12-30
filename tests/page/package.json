@@ -2,7 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test page.test.mjs"
+    "test": "node --test page.test.mjs web.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.63.0"

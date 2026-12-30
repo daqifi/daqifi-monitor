@@ -14,8 +14,17 @@
     <h1>DAQiFi Monitor</h1>
     <span id="link" class="chip" role="status"></span>
   </header>
-  <p id="lost" class="notice problem" hidden>This page can't reach the monitor. Is the computer on, and is Tailscale connected?</p>
-  <main>
+  <p id="lost" class="notice problem" hidden>This page can't reach the monitor. Is the computer on, and is this device online?</p>
+  <form id="login" class="card" hidden>
+    <h2>Log in</h2>
+    <label>Password
+      <input id="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="primary" type="submit">Log in</button>
+    <p id="login-answer" class="notice problem" role="alert" hidden></p>
+  </form>
+  <main hidden>
+    <p id="no-report" class="notice" hidden>No monitor has reported here yet. On its computer, run it once with <code>--link</code> and the address of this page, and give it the key from the setup.</p>
     <section id="board-section" class="card" hidden>
       <div class="headline">
         <h2 id="headline"></h2>
@@ -98,6 +107,7 @@
       </form>
       <p id="address-answer" class="notice problem" role="alert" hidden></p>
     </details>
+    <p id="web-end" class="row quiet" hidden><span id="reported"></span> <button id="logout" type="button">Log out</button></p>
   </main>
 </body>
 </html>

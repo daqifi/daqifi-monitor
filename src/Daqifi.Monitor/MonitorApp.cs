@@ -5,6 +5,7 @@ using System.Text;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
+using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace Daqifi.Monitor;
@@ -23,23 +24,10 @@ public static class MonitorApp
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
     public static async Task<WebApplication> CreateAsync(
-        MonitorOptions options, IBoardFinder? finder = null, TimeProvider? time = null, TimeSpan? lookEvery = null)
+        MonitorOptions options, IBoardFinder? finder = null, TimeProvider? time = null, TimeSpan? lookEvery = null, TimeSpan? reportEvery = null)
     {
-        var data = options.DataFolder ?? (options.Demo
-            ? Path.Combine(Path.GetTempPath(), "daqifi-monitor-demo")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "DAQiFi Monitor"));
-
-        // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Logging.AddFilter("Daqifi", LogLevel.Information);
-        builder.Logging.AddSimpleConsole(c =>
-        {
-            c.SingleLine = true;
-            c.TimestampFormat = "yyyy-MM-dd HH:mm:ss ";
-        });
-        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, options.Port));
-
+        var data = options.Folder;
+        var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(finder ?? new NetworkBoardFinder());
         builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
@@ -48,10 +36,20 @@ public static class MonitorApp
         builder.Services.AddHostedService(s => new MonitorLoop(
             s.GetRequiredService<MonitorEngine>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
 
+        if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
+        {
+            // A long file takes its time. The reports have a limit of their own.
+            var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
+            builder.Services.AddHostedService(s => new WebSender(
+                link, s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<RecordingLibrary>(), http,
+                reportEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<WebSender>>()));
+        }
+
         var app = builder.Build();
-        app.Use(GuardAsync);
+        app.Use((context, next) => GuardAsync(context, next, null));
         MapPage(app);
         MapApi(app);
+        MapRecordings(app);
 
         if (options.Demo)
         {
@@ -74,6 +72,24 @@ public static class MonitorApp
         return app;
     }
 
+    /// <summary>Where the monitor keeps the address and the key of the web version.</summary>
+    public static string LinkPath(MonitorOptions options) => Path.Combine(options.Folder, "web-link.json");
+
+    internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
+    {
+        // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.Logging.AddFilter("Daqifi", LogLevel.Information);
+        builder.Logging.AddSimpleConsole(c =>
+        {
+            c.SingleLine = true;
+            c.TimestampFormat = "yyyy-MM-dd HH:mm:ss ";
+        });
+        builder.WebHost.ConfigureKestrel(k => k.Listen(address, port));
+        return builder;
+    }
+
     /// <summary>The simulated board of the last demo is gone, and its recording with it.</summary>
     private static async Task DropDemoPlanAsync(MonitorEngine engine)
     {
@@ -87,13 +103,15 @@ public static class MonitorApp
         }
     }
 
-    private static async Task GuardAsync(HttpContext context, RequestDelegate next)
+    /// <param name="publicName">The name of the web version. A program with the key needs no header of the page.</param>
+    internal static async Task GuardAsync(HttpContext context, RequestDelegate next, string? publicName)
     {
         // The name check stops a site that points its own name to this computer.
         var host = context.Request.Host.Host;
-        var known = host is "localhost" or "127.0.0.1" or "[::1]" || host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase);
+        var known = host is "localhost" or "127.0.0.1" or "[::1]" || host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(host, publicName, StringComparison.OrdinalIgnoreCase);
         var changes = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
-        if (!known || (changes && !context.Request.Headers.ContainsKey(RequestHeader)))
+        if (!known || (changes && !context.Request.Headers.ContainsKey(RequestHeader) && !context.Request.Headers.ContainsKey("Authorization")))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -108,7 +126,7 @@ public static class MonitorApp
         await next(context);
     }
 
-    private static void MapPage(WebApplication app)
+    internal static void MapPage(WebApplication app)
     {
         foreach (var (path, file, type) in new[]
                  {
@@ -147,6 +165,10 @@ public static class MonitorApp
         app.MapPost("/api/card", (MonitorEngine engine) => DoAsync(() => engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, MonitorEngine engine) => DoAsync(() => engine.FetchAsync(file.Path ?? "", running)));
 
+    }
+
+    internal static void MapRecordings(IEndpointRouteBuilder app)
+    {
         app.MapGet("/api/recordings/{name}", (string name, RecordingLibrary library) =>
             library.Find(name) is { } info
                 ? Results.File(library.PathOf(info.Name), "application/octet-stream", info.Name, enableRangeProcessing: true)

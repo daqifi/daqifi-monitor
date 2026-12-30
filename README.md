@@ -29,6 +29,27 @@ tailscale serve --bg 8787
 
 It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. Do not use `tailscale funnel`, which makes the page public.
 
+## Use it without Tailscale
+
+The web version is the same program on a server. The monitor sends its state and its recordings there, and you open the page with a password. It shows, but does not control the board. It sends an alert when a recording should run and something is wrong for 15 minutes, also when the computer beside the board has no power.
+
+On the server, set it up and start it:
+
+```sh
+dotnet Daqifi.Monitor.dll --web-setup                       # asks for a password, shows the key
+dotnet Daqifi.Monitor.dll --web --name monitor.example.com
+```
+
+With `--name`, it listens on port 8788 for other computers. Put a proxy with HTTPS in front of it, and let only that proxy reach the port. Without `--name`, only the server itself can open the page.
+
+On the computer beside the board, run this once and give it the key. Then start the monitor again:
+
+```sh
+dotnet Daqifi.Monitor.dll --link https://monitor.example.com
+```
+
+This is a first version. It has not run on a public server yet.
+
 ## What to expect
 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.

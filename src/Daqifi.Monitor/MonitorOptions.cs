@@ -1,4 +1,5 @@
 using System.Globalization;
+using Daqifi.Monitor.Web;
 
 namespace Daqifi.Monitor;
 
@@ -10,12 +11,28 @@ public sealed record MonitorOptions
           --port <number>    The page is at http://localhost:<number> (8787)
           --data <folder>    Where recordings and settings are kept ("DAQiFi Monitor" in your home folder)
           --demo             Use a simulated board and a folder of its own
+
+        The web version, on a server:
+
+          --web-setup        Ask for a password, and show the key for the monitor
+          --web              Show what a monitor sends here (http://localhost:8788)
+          --name <name>      The public name of the server, for example monitor.example.com. With it, other
+                             computers can connect. Put a proxy with HTTPS in front.
+          --link <address>   On the computer of the monitor: ask for the key, and send to this address from now on
+
           --help             Show this text
         """;
 
-    public int Port { get; init; } = 8787;
+    public const int MonitorPort = 8787;
+    public const int WebPort = 8788;
+
+    public int? Port { get; init; }
     public string? DataFolder { get; init; }
     public bool Demo { get; init; }
+    public bool Web { get; init; }
+    public bool WebSetup { get; init; }
+    public string? PublicName { get; init; }
+    public string? LinkTo { get; init; }
     public bool ShowHelp { get; init; }
 
     public static MonitorOptions? Parse(IReadOnlyList<string> args, out string? fault)
@@ -33,6 +50,20 @@ public sealed record MonitorOptions
                 case "--demo":
                     options = options with { Demo = true };
                     break;
+                case "--web":
+                    options = options with { Web = true };
+                    break;
+                case "--web-setup":
+                    options = options with { WebSetup = true };
+                    break;
+                case "--name" when value is not null && Uri.CheckHostName(value) is not UriHostNameType.Unknown:
+                    options = options with { PublicName = value };
+                    i++;
+                    break;
+                case "--link" when value is not null && WebAddress.IsSafe(value):
+                    options = options with { LinkTo = value };
+                    i++;
+                    break;
                 case "--data" when value is not null:
                     options = options with { DataFolder = value };
                     i++;
@@ -47,6 +78,17 @@ public sealed record MonitorOptions
             }
         }
 
+        if (options.PublicName is not null && !options.Web)
+        {
+            fault = $"\"--name\" belongs to \"--web\".\n\n{Help}";
+            return null;
+        }
+
         return options;
     }
+
+    /// <summary>The web version has a folder of its own, so that it can also run beside a monitor.</summary>
+    public string Folder => DataFolder ?? (Demo
+        ? Path.Combine(Path.GetTempPath(), "daqifi-monitor-demo")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Web || WebSetup ? "DAQiFi Monitor Web" : "DAQiFi Monitor"));
 }
