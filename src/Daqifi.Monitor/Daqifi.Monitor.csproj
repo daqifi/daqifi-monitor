@@ -5,8 +5,8 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Daqifi.Core" Version="2.5.2" />
-    <PackageReference Include="System.IO.Hashing" Version="10.0.0" />
+    <PackageReference Include="Daqifi.Core" Version="2.6.0" />
+    <PackageReference Include="System.IO.Hashing" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Page/*" LogicalName="Page/%(Filename)%(Extension)" />
