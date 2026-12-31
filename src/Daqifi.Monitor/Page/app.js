@@ -491,8 +491,9 @@ $('find').addEventListener('click', () => search('found', 'address-answer', 'Con
 $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
 
 async function askForAlerts() {
-  const answer = await fetch('api/alerts');
-  if (answer.ok) alerts = await answer.json();
+  const answer = await fetch('api/alerts').catch(() => null);
+  // Without an answer the section goes away, and the next refresh asks again.
+  alerts = answer?.ok ? await answer.json() : null;
 }
 function renderAlerts() {
   $('alerts-section').hidden = !alerts;

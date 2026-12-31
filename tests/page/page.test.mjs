@@ -269,6 +269,28 @@ test('INV-119, INV-120, INV-122: messages are set up on the page, and an address
   assert.equal(await page.locator('#alerts-now').textContent(), 'off');
 });
 
+test('INV-120: after a save the page never shows the old address, also if the question for the new one fails', async () => {
+  let host = 'old.example.com';
+  let fails = false;
+  await page.route('**/api/alerts', async route => {
+    if (route.request().method() === 'POST') {
+      [host, fails] = ['new.example.com', true];
+      await route.fulfill({ json: {} });
+    } else if (fails) {
+      fails = false;
+      await route.fulfill({ status: 503 });
+    } else {
+      await route.fulfill({ json: { host, canChange: true } });
+    }
+  });
+  await page.goto(address);
+  await page.getByText('Messages when something is wrong').click();
+  await page.locator('#alerts-address').fill('https://new.example.com/secret');
+  await page.getByRole('button', { name: 'Send a test and save' }).click();
+  await page.getByText('Saved. A test message is on its way').waitFor();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'new.example.com');
+});
+
 test('INV-121: on another device the page only shows where messages go', async () => {
   await page.route('**/api/alerts', route => route.fulfill({ json: { host: 'hooks.example.com', canChange: false } }));
   await page.goto(address);
