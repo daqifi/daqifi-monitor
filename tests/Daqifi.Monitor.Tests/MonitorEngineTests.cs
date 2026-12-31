@@ -162,6 +162,58 @@ public sealed class MonitorEngineTests
         Assert.Equal(2, setup.Library.List().Count);
     }
 
+    [Fact(DisplayName = "INV-101: Files on the card of the earlier board wait until the owner chooses that board again")]
+    public async Task Files_on_the_card_of_the_earlier_board_wait_for_it()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_minute);
+        await setup.Engine.StopAsync(default);
+        await using var other = new SimulatedBoard(setup.Time) { SerialNumber = 99 };
+
+        await setup.Engine.ConnectAsync("127.0.0.1", other.Port, default);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem == false && e.Text.StartsWith("One recording is still on the card of the earlier board."));
+        await setup.PassAsync(_hour);
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_hour);
+        await setup.StopAsync();
+
+        Assert.DoesNotContain(other.Commands, c => c.Contains("log_20261231_050000", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("not on the card"));
+        Assert.DoesNotContain(setup.Library.List(), r => r.Name == "log_20261231_050000.bin");
+
+        setup.Restart();
+        await setup.ConnectAsync();
+        await setup.PassAsync(_minute);
+        Assert.Contains(setup.Library.List(), r => r is { Name: "log_20261231_050000.bin", Health.State: HealthState.Complete });
+    }
+
+    [Fact(DisplayName = "INV-024, INV-101: The last file is found in its folder after a change of boards")]
+    public async Task The_last_file_is_found_in_its_folder_after_a_change_of_boards()
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        setup.Board.WritesNoNote = true;
+        setup.Board.Folder = 3;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassMinutesAsync(60);
+        setup.Board.EndRecording();
+        setup.Board.MoveFile("P003/log_20261231_050000-2.bin", "P004/log_20261231_050000-2.bin");
+        setup.Board.UnreadableFile = "log_20261231_050000-2.bin";
+        await setup.StopAsync();
+        Assert.Equal(2, setup.Library.List().Count);
+
+        await using var other = new SimulatedBoard(setup.Time) { SerialNumber = 99 };
+        await setup.Engine.ConnectAsync("127.0.0.1", other.Port, default);
+        setup.Board.UnreadableFile = null;
+        setup.Restart();
+        await setup.ConnectAsync();
+        await setup.PassMinutesAsync(1);
+
+        Assert.Equal(3, setup.Library.List().Count);
+    }
+
     [Fact(DisplayName = "INV-005: A stream of another program is left alone")]
     public async Task A_stream_of_another_program_is_left_alone()
     {

@@ -16,9 +16,10 @@ The board can't send a file while it records. A collection stops the recording, 
 - INV-020 — Count a file as collected only if the board said that it sent all of it and as many bytes arrived. Keep no part of a file.
 - INV-021 — Never delete or change a file on the card.
 - INV-022 — Try a broken download again. After three, record on and try it again after 1, 2, 4 and then every 8 hours, after a copy that worked, or when the owner asks. Only a file that the board does not find leaves the list.
-- INV-023 — If the card can't give one file, continue with the next file, also of the same recording, and report it.
-- INV-024 — Find a file by its name, in each folder that the board uses. Never ask for the list of the card without the owner.
+- INV-023 — If the card can't give one file, continue with the next file, also of the same recording, and report it. If a file ended the connection, copy the others of its recording first at the next try.
+- INV-024 — Find a file by its name, in each folder that the board uses. Never ask for the list of the card without the owner. Begin the search for the next file of a recording in the folder of the one before it.
 - INV-025 — Collect every file that belongs to a recording, by the note that the board writes beside the first one. Without a note, try the next names. The board begins a new file at the largest size and after each write error.
+- INV-101 — Keep the waiting files of a board when the owner chooses another one. Ask only the board that has them.
 
 ## Scenarios
 
@@ -30,6 +31,9 @@ The board can't send a file while it records. A collection stops the recording, 
 | No recording runs, and the card refused a file three times | An hour passes | Try the file again. |
 | The folder on the card has 64 files | The board puts the next file into `P001` | Find it there. |
 | Two writes failed during the recording | The collection comes | Copy all three files, whatever their size. |
+| Two of three files are here, and the third is in the next folder | The owner chose another board and then this one again | Find the third file. |
+| Files of the first board wait | The owner chooses another board | Say that they wait. Copy them when the owner chooses the first board again. |
+| One of three files ends the connection each time | The next look comes | Copy the other two first. After three tries over WiFi, say that a USB cable can help. |
 | The recording is not on the card | The collection looks for it | Report that once and record on. |
 
 ## Why the monitor does not ask for the list

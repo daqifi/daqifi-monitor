@@ -98,6 +98,22 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>Puts a file into another folder of the card. A real board begins the next folder during a recording.</summary>
+    public void MoveFile(string from, string to)
+    {
+        lock (_lock)
+        {
+            _files.Remove("DAQiFi/" + from, out var file);
+            _files["DAQiFi/" + to] = file!;
+        }
+    }
+
+    /// <summary>The card can't give this file.</summary>
+    public string? UnreadableFile { get; set; }
+
+    /// <summary>The connection ends in the middle of each download of this file.</summary>
+    public string? BrokenFile { get; set; }
+
     /// <summary>Early builds of firmware 3.10.0 answer the question for their state with an error during a recording.</summary>
     public bool RefusesState { get; set; }
 
@@ -714,14 +730,26 @@ public sealed class SimulatedBoard : IAsyncDisposable
         var start = Encoding.ASCII.GetBytes(header + "#" + length.Length + length);
         // The faults are for recordings, not for the notes about them.
         var isNote = path.EndsWith(".mfst", StringComparison.Ordinal);
+        if (BrokenFile is not null && path.EndsWith(BrokenFile, StringComparison.Ordinal))
+        {
+            cut = true;
+            return [.. start, .. content.AsSpan(0, content.Length / 2)];
+        }
+
         if (!isNote && CutDownloads.TryDequeue(out var after))
         {
             cut = true;
             return [.. start, .. content.AsSpan(0, Math.Min(after, content.Length))];
         }
 
-        var last = !isNote && FailedDownloads.TryDequeue(out var reason) ? "FAILED " + reason : "OK " + length;
+        var last = !isNote && (FailedDownloads.TryDequeue(out var reason) || IsUnreadable(path, out reason)) ? "FAILED " + reason : "OK " + length;
         return [.. start, .. content, .. Encoding.ASCII.GetBytes("__END_OF_FILE__ " + last + "\r\n")];
+    }
+
+    private bool IsUnreadable(string path, out string? reason)
+    {
+        reason = UnreadableFile is { } name && path.EndsWith(name, StringComparison.Ordinal) ? "read" : null;
+        return reason is not null;
     }
 
     private static byte[] Record(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
