@@ -1,7 +1,7 @@
 // The web version in a browser. A monitor with the simulated board sends to it. Build the monitor first.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { cp, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
@@ -26,9 +26,31 @@ const run = (args, input, until) => new Promise((resolve, reject) => {
   child.stdin.end(input ?? '');
 });
 
+// A recording of three seconds, made by a monitor that is gone then.
+async function record(target) {
+  const folder = await mkdtemp(join(tmpdir(), 'monitor-source-'));
+  const source = await run(['--demo', '--port', '0', '--data', folder], null, /http:\/\/localhost:\d+/);
+  const ask = (path, body) => fetch(`${source.text}/api/${path}`, {
+    method: 'POST', headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }).then(answer => assert.ok(answer.ok, path));
+  await ask('start', { channels: [0, 5], rateHz: 100, label: 'Greenhouse' });
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  await ask('stop');
+  // The copy comes after the answer, and the check for gaps after the copy.
+  for (let i = 0; ; i++) {
+    const { recordings } = await (await fetch(`${source.text}/api/state`)).json();
+    if (recordings[0]?.health) break;
+    assert.ok(i < 100, 'the recording did not arrive');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  source.child.kill();
+  await cp(join(folder, 'recordings'), target, { recursive: true });
+}
+
 before(async () => {
   const web = await mkdtemp(join(tmpdir(), 'monitor-web-'));
   const beside = await mkdtemp(join(tmpdir(), 'monitor-beside-'));
+  await record(join(web, 'recordings'));
   const setup = await run(['--web-setup', '--data', web], `${password}\n\n`);
   const key = setup.text.match(/[0-9a-f]{64}/)[0];
   address = (await run(['--web', '--port', '0', '--data', web], null, /http:\/\/localhost:\d+/)).text;
@@ -83,4 +105,42 @@ test('INV-057: a silent monitor is shown as silent, and not with its old state',
   await page.getByText('Monitor silent').waitFor();
   assert.match(await page.locator('#problem').textContent(), /^Its last report came Yesterday, /);
   assert.equal(await page.locator('#facts').textContent(), '');
+});
+
+test('INV-081, INV-082: a link shows the recording to a visitor, until the owner ends it', async () => {
+  await page.goto(address);
+  await logIn(password);
+  await page.getByRole('button', { name: /^Share the recording/ }).click();
+  await page.getByRole('button', { name: 'Make a link' }).click();
+  const link = await page.getByLabel('Link', { exact: true }).inputValue();
+
+  const visitor = await (await browser.newContext()).newPage();
+  await visitor.goto(link);
+  await visitor.getByText('Greenhouse').waitFor();
+  assert.equal(await visitor.locator('.chart').count(), 2);
+  assert.ok(await visitor.getByText('Save all samples as CSV').isVisible());
+
+  await page.getByRole('button', { name: /^End the link/ }).click();
+  await page.locator('#shares-section').waitFor({ state: 'hidden' });
+  await visitor.reload();
+  await visitor.getByText('The link has ended').waitFor();
+  await visitor.context().close();
+});
+
+test('INV-084: a saved page opens from the disk, without a server', async () => {
+  await page.goto(address);
+  await logIn(password);
+  await page.getByRole('button', { name: /^Share the recording/ }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByText('Save as a page').click()]);
+  const file = join(await mkdtemp(join(tmpdir(), 'monitor-saved-')), download.suggestedFilename());
+  await download.saveAs(file);
+
+  const reader = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  await reader.goto(`file://${file}`);
+  await reader.getByText('Greenhouse').waitFor();
+  assert.equal(await reader.locator('.chart').count(), 2);
+  assert.ok(await reader.getByText('does not hold every sample').isVisible());
+  assert.equal(await reader.getByText('Save all samples as CSV').isVisible(), false);
+  if (process.env.PICTURES) await reader.screenshot({ path: join(process.env.PICTURES, 'saved.png'), fullPage: true });
+  await reader.close();
 });

@@ -39,6 +39,9 @@ public sealed record RecordingInfo
 
     /// <summary>The scaling of the board, one entry for each analog input.</summary>
     public BoardScaling? Scaling { get; init; }
+
+    /// <summary>A name can come again with another recording. The bytes tell.</summary>
+    public bool IsSameFileAs(RecordingInfo other) => (Name, Size, Crc32) == (other.Name, other.Size, other.Crc32);
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<HealthState>))]
@@ -103,6 +106,9 @@ public sealed partial class RecordingLibrary
     private const string LiveEnd = ".live";
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    /// <summary>Held while a file and its info change or are compared, so that they always belong together. Never held for the length of a file.</summary>
+    private readonly Lock _pairs = new();
 
     public RecordingLibrary(string folder)
     {
@@ -207,15 +213,47 @@ public sealed partial class RecordingLibrary
                 Faults = origin?.Faults ?? [],
                 Scaling = BoardScaling.From(configuration),
             };
-            File.Delete(PreviewPathOf(name));
-            File.Move(part, PathOf(name), overwrite: true);
-            await File.WriteAllTextAsync(InfoPathOf(name), JsonSerializer.Serialize(info, _json), ct);
+            Put(part, info);
             return info;
         }
         finally
         {
             File.Delete(part);
         }
+    }
+
+    /// <summary>
+    /// Moves a file that arrived to its place. Its info goes first and comes last, so that the info of an earlier file
+    /// of this name never stands beside the bytes of the new one, also when the program stops in between.
+    /// </summary>
+    private void Put(string part, RecordingInfo info)
+    {
+        lock (_pairs)
+        {
+            if (ReadInfo(InfoPathOf(info.Name)) is { } before)
+            {
+                File.Delete(InfoPathOf(info.Name));
+                File.Delete(PreviewPathOf(before));
+            }
+
+            File.Move(part, PathOf(info.Name), overwrite: true);
+            SaveInfo(info);
+        }
+    }
+
+    /// <summary>Opens the file of exactly this recording. If another one takes its name later, the open file stays what it was.</summary>
+    /// <exception cref="FileNotFoundException">The recording is gone, or another one has its name now.</exception>
+    private FileStream OpenFile(RecordingInfo info)
+    {
+        lock (_pairs)
+        {
+            if (ReadInfo(InfoPathOf(info.Name)) is { } now && now.IsSameFileAs(info))
+            {
+                return new FileStream(PathOf(info.Name), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, useAsync: true);
+            }
+        }
+
+        throw new FileNotFoundException($"{info.Name} is not here any more.");
     }
 
     /// <summary>Where a recording that comes live is written. It counts as a recording after <see cref="FinishLive"/>.</summary>
@@ -240,7 +278,11 @@ public sealed partial class RecordingLibrary
             IsLive = true,
             Scaling = BoardScaling.From(configuration),
         };
-        SaveInfo(info);
+        lock (_pairs)
+        {
+            SaveInfo(info);
+        }
+
         return PathOf(info.Name) + LiveEnd;
     }
 
@@ -265,8 +307,12 @@ public sealed partial class RecordingLibrary
             Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
             Faults = fault is null ? info.Faults : [.. info.Faults, fault],
         };
-        File.Move(live, PathOf(name), overwrite: false);
-        SaveInfo(info);
+        lock (_pairs)
+        {
+            File.Move(live, PathOf(name), overwrite: false);
+            SaveInfo(info);
+        }
+
         return info;
     }
 
@@ -285,7 +331,8 @@ public sealed partial class RecordingLibrary
             {
                 var step = TimeSpan.FromSeconds(1.0 / part.RateHz!.Value);
                 DateTime? last = null;
-                await foreach (var entry in (await ParseAsync(part, ct)).Samples.WithCancellation(ct))
+                await using var file = OpenFile(part);
+                await foreach (var entry in (await ParseAsync(part, file, ct)).Samples.WithCancellation(ct))
                 {
                     if (last is { } before && (entry.Timestamp - before) / step is > 1.5 and var steps)
                     {
@@ -322,7 +369,7 @@ public sealed partial class RecordingLibrary
             : new RecordingHealth(HealthState.Unknown, "The board lost its counters, so the monitor can't tell if the end is missing.");
         foreach (var part in parts)
         {
-            SaveInfo(part with { Health = health });
+            SetHealth(part, health);
         }
 
         return health;
@@ -333,7 +380,7 @@ public sealed partial class RecordingLibrary
     {
         foreach (var part in List().Where(i => i.Recording == recording && i.Health is not null))
         {
-            SaveInfo(part with { Health = null });
+            SetHealth(part, null);
         }
     }
 
@@ -342,7 +389,19 @@ public sealed partial class RecordingLibrary
     {
         if (Find(name) is { } info && info.Size == size && info.Crc32 == crc32 && info.Health != health)
         {
-            SaveInfo(info with { Health = health });
+            SetHealth(info, health);
+        }
+    }
+
+    /// <summary>Nothing happens if another recording has the name by now.</summary>
+    private void SetHealth(RecordingInfo info, RecordingHealth? health)
+    {
+        lock (_pairs)
+        {
+            if (Find(info.Name) is { } now && now.IsSameFileAs(info))
+            {
+                SaveInfo(now with { Health = health });
+            }
         }
     }
 
@@ -382,9 +441,7 @@ public sealed partial class RecordingLibrary
                 throw new InvalidDataException($"{info.Name} did not arrive as it was sent.");
             }
 
-            File.Delete(PreviewPathOf(info.Name));
-            File.Move(part, PathOf(info.Name), overwrite: true);
-            await File.WriteAllTextAsync(InfoPathOf(info.Name), JsonSerializer.Serialize(info, _json), CancellationToken.None);
+            Put(part, info);
         }
         finally
         {
@@ -394,7 +451,8 @@ public sealed partial class RecordingLibrary
 
     public async Task WriteCsvAsync(RecordingInfo info, TextWriter writer, CancellationToken ct)
     {
-        var source = await OpenAsync(info, ct);
+        await using var file = OpenFile(info);
+        var source = await OpenAsync(info, file, ct);
         await new CsvExporter().ExportAsync(
             source,
             writer,
@@ -408,7 +466,7 @@ public sealed partial class RecordingLibrary
 
     public async Task<Preview> GetPreviewAsync(RecordingInfo info, CancellationToken ct)
     {
-        var saved = PreviewPathOf(info.Name);
+        var saved = PreviewPathOf(info);
         if (File.Exists(saved))
         {
             await using var stream = File.OpenRead(saved);
@@ -425,7 +483,8 @@ public sealed partial class RecordingLibrary
 
     private async Task<Preview> ReadPreviewAsync(RecordingInfo info, CancellationToken ct)
     {
-        var session = await ParseAsync(info, ct);
+        await using var file = OpenFile(info);
+        var session = await ParseAsync(info, file, ct);
 
         // The file is read twice, first for its length in time, so that a long one does not have to be in memory.
         DateTime? first = null, last = null;
@@ -467,9 +526,9 @@ public sealed partial class RecordingLibrary
         Enumerable.Range(0, width).Select(_ => new double?[slots]).ToArray();
 
     /// <summary>One column for each input that was recorded. AsSampleSource of Core has one for each input of the board.</summary>
-    private async Task<ISampleSource> OpenAsync(RecordingInfo info, CancellationToken ct)
+    private static async Task<ISampleSource> OpenAsync(RecordingInfo info, FileStream file, CancellationToken ct)
     {
-        var session = await ParseAsync(info, ct);
+        var session = await ParseAsync(info, file, ct);
         return new SdCardLogSampleSource(
             session.Samples, session.ObservedAnalogValueCount, "DAQiFi", null, session.AnalogChannelNumbers)
         {
@@ -477,9 +536,10 @@ public sealed partial class RecordingLibrary
         };
     }
 
-    private Task<SdCardLogSession> ParseAsync(RecordingInfo info, CancellationToken ct) =>
-        SdCardLogFile.ParseFileAsync(
-            PathOf(info.Name),
+    private static Task<SdCardLogSession> ParseAsync(RecordingInfo info, FileStream file, CancellationToken ct) =>
+        SdCardLogFile.ParseAsync(
+            file,
+            info.Name,
             new SdCardParseOptions
             {
                 SessionStartTime = info.StartedAt?.DateTime,
@@ -512,6 +572,7 @@ public sealed partial class RecordingLibrary
     private static bool IsSafeName(string name) =>
         name.Length is > 0 and < 200 && name[0] != '.' && !UnsafeCharacter().IsMatch(name);
 
+    /// <summary>Call it with <see cref="_pairs"/> held.</summary>
     private void SaveInfo(RecordingInfo info)
     {
         var path = InfoPathOf(info.Name);
@@ -521,7 +582,8 @@ public sealed partial class RecordingLibrary
 
     private string InfoPathOf(string name) => PathOf(name) + ".info.json";
 
-    private string PreviewPathOf(string name) => PathOf(name) + ".preview.json";
+    // With the checksum, so that a picture of an earlier file of this name is never taken for this one.
+    private string PreviewPathOf(RecordingInfo info) => $"{PathOf(info.Name)}.{info.Crc32}.preview.json";
 
     [GeneratedRegex(@"[^A-Za-z0-9._-]")]
     private static partial Regex UnsafeCharacter();

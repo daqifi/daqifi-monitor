@@ -339,6 +339,104 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.Empty(_alerts.Sent);
     }
 
+    [Fact(DisplayName = "INV-081, INV-082, INV-083: A link opens one recording without a password, until the owner or its date ends it")]
+    public async Task A_link_opens_one_recording_until_the_owner_or_its_date_ends_it()
+    {
+        await RecordAsync();
+        var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        Task<HttpResponseMessage> ShareAsync(int days) => _http.PostAsJsonAsync($"/api/recordings/{name}/share", new ShareForm(days));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ShareAsync(7)).StatusCode);
+        await LogInAsync(Password);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ShareAsync(0)).StatusCode);
+        var links = new List<string>();
+        for (var i = 0; i < 2; i++)
+        {
+            links.Add("/" + (await (await ShareAsync(7)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("path").GetString());
+        }
+
+        // The file of the server does not give a link away.
+        Assert.All(links, l => Assert.DoesNotContain(l.Split('/')[2], File.ReadAllText(Path.Combine(_folder, "shares.json"))));
+        using var visitor = new HttpClient { BaseAddress = _http.BaseAddress };
+        async Task<bool> OpensAsync(string link) => (await visitor.GetAsync(link + "data")).IsSuccessStatusCode && (await visitor.GetAsync(link + "csv")).IsSuccessStatusCode;
+        Assert.True(await OpensAsync(links[0]));
+        var data = await visitor.GetStringAsync(links[0] + "data");
+        Assert.Contains("Greenhouse", data);
+        Assert.Contains("Complete", data);
+        Assert.DoesNotContain("cardPath", data, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.GetAsync($"/api/recordings/{name}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await visitor.GetAsync("/shared/1234/data")).StatusCode);
+
+        var state = await _http.GetFromJsonAsync<JsonElement>("/api/state");
+        var id = state.GetProperty("shares")[0].GetProperty("id").GetString();
+        (await _http.PostAsJsonAsync("/api/unshare", new EndForm(id))).EnsureSuccessStatusCode();
+        Assert.Single(new[] { await OpensAsync(links[0]), await OpensAsync(links[1]) }, opens => opens);
+        _setup.Time.Pass(TimeSpan.FromDays(7));
+        Assert.False(await OpensAsync(links[0]) || await OpensAsync(links[1]));
+    }
+
+    [Fact(DisplayName = "INV-081, INV-097: A link ends when another recording gets the name of its own")]
+    public async Task A_link_ends_when_another_recording_gets_the_name_of_its_own()
+    {
+        await RecordAsync();
+        var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        var first = Library.Find(name)!;
+        _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        await LogInAsync(Password);
+        async Task<string> ShareAsync() => "/" + (await (await _http.PostAsJsonAsync($"/api/recordings/{name}/share", new ShareForm(7)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("path").GetString();
+        var link = await ShareAsync();
+        using var visitor = new HttpClient { BaseAddress = _http.BaseAddress };
+        async Task<(HttpStatusCode Data, HttpStatusCode Csv)> OpenAsync(string l) =>
+            ((await visitor.GetAsync(l + "data")).StatusCode, (await visitor.GetAsync(l + "csv")).StatusCode);
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await OpenAsync(link));
+        var firstPreview = await Library.GetPreviewAsync(first, default);
+
+        // The same file again, as after a transfer whose answer got lost: the link stays.
+        await sender.SendAsync(name, default);
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), await OpenAsync(link));
+
+        // Another recording, with the name of the first.
+        await _setup.Engine.StartAsync(TestSetup.Plan() with { Label = "Secret" }, default);
+        await _setup.PassMinutesAsync(3);
+        await _setup.StopAsync();
+        var second = _setup.Library.List().Single(r => r.Label == "Secret");
+        var bytes = File.ReadAllBytes(_setup.Library.PathOf(second.Name));
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/link/recordings/" + name);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _key);
+        request.Headers.Add(WebSender.InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(second with { Name = name }, JsonSerializerOptions.Web)));
+        request.Content = new ByteArrayContent(bytes);
+        (await _http.SendAsync(request)).EnsureSuccessStatusCode();
+
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), await OpenAsync(link));
+        Assert.Equal(0, (await _http.GetFromJsonAsync<JsonElement>("/api/state")).GetProperty("shares").GetArrayLength());
+        // A visitor who came a moment before the change gets nothing of the new recording either.
+        await Assert.ThrowsAsync<FileNotFoundException>(() => Library.WriteCsvAsync(first, new StringWriter(), default));
+        Assert.NotEqual(firstPreview.Rows, (await Library.GetPreviewAsync(Library.Find(name)!, default)).Rows);
+
+        var newLink = await ShareAsync();
+        Assert.Contains("Secret", await visitor.GetStringAsync(newLink + "data"));
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), await OpenAsync(link));
+    }
+
+    [Fact(DisplayName = "INV-083, INV-084: A saved page has all that it needs in it, and no name can break it")]
+    public async Task A_saved_page_has_all_that_it_needs_in_it()
+    {
+        await RecordAsync(TestSetup.Plan() with { Label = "</script><b>x" });
+        var recording = Assert.Single(_setup.Library.List());
+
+        var page = SharedPage.ForFile(await SharedRecording.FromAsync(_setup.Library, recording, default));
+
+        Assert.DoesNotContain("src=", page);
+        Assert.DoesNotContain("<link", page);
+        Assert.DoesNotContain("</script><b>", page);
+        Assert.DoesNotContain("cardPath", page);
+    }
+
     /// <summary>A server that takes each part of a file after a pause.</summary>
     private sealed class SlowLine : HttpMessageHandler
     {
@@ -408,9 +506,9 @@ public sealed class WebAppTests : IAsyncLifetime
         await _app.DisposeAsync();
     }
 
-    private async Task RecordAsync()
+    private async Task RecordAsync(RecordingPlan? plan = null)
     {
-        await _setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await _setup.Engine.StartAsync(plan ?? TestSetup.Plan(), default);
         _setup.Time.Pass(TimeSpan.FromMinutes(1));
         await _setup.Engine.StopAsync(default);
         // The check for gaps comes with the next look.

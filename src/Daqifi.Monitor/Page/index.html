@@ -7,6 +7,7 @@
   <title>DAQiFi Monitor</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23119EDA'/%3E%3Cpath d='M2 9h3l2-5 3 8 1.5-3H14' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
+  <script src="chart.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -88,6 +89,12 @@
       <p id="no-recordings" class="quiet">Nothing here yet. Files come from the board at each collection.</p>
       <ul id="recordings"></ul>
       <button id="more" type="button" hidden>Show all</button>
+    </section>
+
+    <section id="shares-section" class="card" hidden>
+      <h2>Links that work</h2>
+      <ul id="shares"></ul>
+      <p id="shares-answer" class="notice problem" role="alert" hidden></p>
     </section>
 
     <details id="card-section" class="card" hidden>

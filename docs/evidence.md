@@ -36,6 +36,10 @@ After a restart of the board, 0.2.2 copied the file that was cut, marked its mis
 
 On 2026-12-30, a real loss of power for one minute did not end well with 0.2.3. The board came back in standby and refused its WiFi module, its card and three starts. The monitor recorded straight to the computer after that, and a little over 4 minutes are missing. Version 0.2.3.1 switches the board on first. On the same board it recorded on the card again 13 and 17 seconds after two such cuts. But the two cut files stayed on the card without a message, because the note of the board beside them was empty. Version 0.2.3.2 asks for these files by name. It passed two more such cuts on that board: new recordings began 37 and 16 seconds after the power came back, and both cut files came by themselves, marked with gaps. The note of the board had 0 bytes for each recording that a loss of power ended. An update of the monitor during a recording passed too.
 
+## Shared recordings
+
+On 2026-12-29, in Chromium on one computer: a link opened a recording for a visitor without a password, and ended when the owner ended it. A saved page opened from the disk without a server. No link has been used on a public server, and no file went anywhere.
+
 ## The web version, on one computer only
 
 - On 2026-12-28, a monitor with the simulated board sent its state and a recording to a web version on the same computer. The file arrived without a difference.

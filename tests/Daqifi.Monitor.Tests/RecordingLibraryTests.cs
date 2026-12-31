@@ -83,4 +83,32 @@ public sealed class RecordingLibraryTests
         // The file has no date, so the table has none either (INV-027).
         Assert.StartsWith("Relative Time (s)", table.ToString());
     }
+
+    [Fact(DisplayName = "INV-097: Two recordings that arrive at once under one name never mix")]
+    public async Task Two_recordings_that_arrive_at_once_under_one_name_never_mix()
+    {
+        await using var setup = new TestSetup();
+        var library = setup.Library;
+        byte[][] files = [[1, 1], [2, 2]];
+
+        for (var round = 0; round < 200; round++)
+        {
+            using var together = new Barrier(files.Length);
+            await Task.WhenAll(files.Select(bytes => Task.Run(async () =>
+            {
+                var info = new RecordingInfo { Name = "same.bin", CardPath = "same.bin", Size = bytes.Length, Crc32 = CrcOf(bytes) };
+                together.SignalAndWait();
+                await library.ReceiveAsync(info, new MemoryStream(bytes), default);
+                // The report of the other monitor also writes the info, with the mark of a file that may be gone.
+                library.TakeHealth(info.Name, info.Size, info.Crc32, new RecordingHealth(HealthState.Complete));
+            })));
+
+            Assert.Equal(CrcOf(await File.ReadAllBytesAsync(library.PathOf("same.bin"))), library.Find("same.bin")!.Crc32);
+        }
+
+        Assert.DoesNotContain(Directory.EnumerateFiles(library.Folder), f => f.EndsWith(".part", StringComparison.Ordinal) || f.EndsWith(".new", StringComparison.Ordinal));
+    }
+
+    private static string CrcOf(byte[] bytes) =>
+        System.IO.Hashing.Crc32.HashToUInt32(bytes).ToString("X8", CultureInfo.InvariantCulture);
 }

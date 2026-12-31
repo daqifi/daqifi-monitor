@@ -7,6 +7,10 @@ namespace Daqifi.Monitor.Web;
 
 public sealed record LoginForm(string? Password);
 
+public sealed record ShareForm(int Days);
+
+public sealed record EndForm(string? Id);
+
 /// <summary>
 /// The web version: the page of the monitor on a server, for one owner with a password. The monitor sends its
 /// data here. It only shows: nothing here reaches the board.
@@ -60,6 +64,7 @@ public static class WebApp
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton<WebDoor>();
         builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(options.Folder, "recordings")));
+        builder.Services.AddSingleton(s => new ShareDesk(Path.Combine(options.Folder, "shares.json"), s.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             settings.AlertAddress, new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, s.GetRequiredService<ILogger<WebhookAlertSender>>()));
         builder.Services.AddSingleton(s => new WebDesk(
@@ -75,16 +80,27 @@ public static class WebApp
         MonitorApp.MapPage(app);
         MapLogin(app, isPublic: options.PublicName is not null);
         MapLink(app, settings);
+        MapShared(app);
 
         var inside = app.MapGroup("").AddEndpointFilter(async (context, next) =>
             IsIn(context.HttpContext) ? await next(context) : Results.Unauthorized());
         MonitorApp.MapRecordings(inside);
-        inside.MapGet("/api/state", (WebDesk desk, RecordingLibrary library) => Results.Ok(new
+        inside.MapGet("/api/state", (WebDesk desk, RecordingLibrary library, ShareDesk shares) => Results.Ok(new
         {
             desk.State.Monitor,
             Web = new { desk.State.ReportedAt, desk.IsSilent },
             Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
+            Shares = shares.List().Select(s => new { s.Id, s.Name, s.Until }),
         }));
+        inside.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, RecordingLibrary library, ShareDesk shares) =>
+            library.Find(name) is not { } info ? Results.NotFound()
+            : form.Days is < 1 or > ShareDesk.MaxDays ? Results.BadRequest()
+            : Results.Ok(new { Path = $"shared/{shares.Open(info, form.Days)}/" }));
+        inside.MapPost("/api/unshare", (EndForm form, ShareDesk shares) =>
+        {
+            shares.End(form.Id ?? "");
+            return Results.Ok(new { });
+        });
 
         app.Lifetime.ApplicationStarted.Register(() =>
             Console.WriteLine($"The web version of DAQiFi Monitor is at {app.Urls.First().Replace("127.0.0.1", "localhost")}"));
@@ -126,6 +142,30 @@ public static class WebApp
         });
     }
 
+    /// <summary>What a link opens, without a password. The original file stays inside, because it has the serial number of the board.</summary>
+    private static void MapShared(WebApplication app)
+    {
+        static RecordingInfo? Find(string secret, ShareDesk shares, RecordingLibrary library) =>
+            shares.Find(secret) is { } share && library.Find(share.Name) is { } info && share.IsFor(info) ? info : null;
+
+        // The same page for a wrong link, which says that it has ended.
+        app.MapGet("/shared/{secret}/", () => Results.Content(SharedPage.ForLink(), "text/html; charset=utf-8"));
+        app.MapGet("/shared/{secret}/data", async (string secret, ShareDesk shares, RecordingLibrary library, CancellationToken ct) =>
+        {
+            try
+            {
+                return Find(secret, shares, library) is { } info ? Results.Ok(await SharedRecording.FromAsync(library, info, ct)) : Results.NotFound();
+            }
+            catch (FileNotFoundException)
+            {
+                // Another recording took the name at this moment.
+                return Results.NotFound();
+            }
+        });
+        app.MapGet("/shared/{secret}/csv", (string secret, ShareDesk shares, RecordingLibrary library, HttpContext context) =>
+            MonitorApp.SendCsvAsync(Find(secret, shares, library), library, context));
+    }
+
     private static void MapLink(WebApplication app, WebSettings settings)
     {
         // Not an endpoint filter: that one runs after the body was read.
@@ -143,7 +183,7 @@ public static class WebApp
             await next(context);
         }));
         app.MapPost("/link/report", (WebReport report, WebDesk desk) => Results.Ok(desk.Take(report)));
-        app.MapPut("/link/recordings/{name}", async (string name, HttpContext context, RecordingLibrary library) =>
+        app.MapPut("/link/recordings/{name}", async (string name, HttpContext context, RecordingLibrary library, ShareDesk shares) =>
         {
             try
             {
@@ -155,6 +195,12 @@ public static class WebApp
                 }
 
                 await library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
+                // Not this info: yet another recording can have come in between, and its links stay.
+                if (library.Find(name) is { } now)
+                {
+                    shares.EndOthers(now);
+                }
+
                 return Results.Ok(new { });
             }
             catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)

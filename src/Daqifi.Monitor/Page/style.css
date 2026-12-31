@@ -83,3 +83,6 @@ details[open] summary { margin-bottom: 8px; }
 .health { font-weight: 600; }
 .health.gaps, .health.unknown { color: var(--problem); }
 .health.complete { color: var(--good); }
+#shares-section .row span { overflow-wrap: anywhere; min-width: 0; }
+li .notice .button, li .notice button { margin: 0 0 12px; }
+main.card { display: block; }
