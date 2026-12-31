@@ -1553,6 +1553,12 @@ public sealed class MonitorEngine : IDisposable
     private async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct, bool isAnyBoard = false)
     {
         var session = await TryToOpenAsync(host, port, ct);
+        if (!isAnyBoard && string.IsNullOrEmpty(_saved.Serial))
+        {
+            // The page saves both. In a file written by hand it can be missing, and without it no stream is ever ours.
+            Change(s => s with { Serial = session.Serial });
+        }
+
         if (isAnyBoard || string.IsNullOrEmpty(_saved.Serial) || session.Serial == _saved.Serial)
         {
             return session;
