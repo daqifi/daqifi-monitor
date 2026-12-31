@@ -25,8 +25,9 @@ case "$system" in
     log() { tail -50 "$HOME/Library/Logs/DAQiFi Monitor.log"; }
     ;;
   windows)
-    # Without this, Git Bash takes /VERYSILENT for a path.
+    # Git Bash takes /VERYSILENT for a path of its own, and programs of Windows don't know those paths.
     export MSYS_NO_PATHCONV=1
+    work=$(cygpath -m "$work")
     program="/c/Program Files/DAQiFi Monitor/program/Daqifi.Monitor.exe" data="/c/ProgramData/DAQiFi Monitor"
     install() { "$(realpath "$1")" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=desktop; }
     remove() { "/c/Program Files/DAQiFi Monitor/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART; }
