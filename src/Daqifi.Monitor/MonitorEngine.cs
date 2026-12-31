@@ -110,6 +110,9 @@ public sealed class MonitorEngine : IDisposable
     private IReadOnlyList<CardFile>? _cardFiles;
     private Activity? _activity;
     private CardWatch? _watch;
+
+    /// <summary>How many recordings in a row ended between two looks with the card off, without a proof of the reason.</summary>
+    private int _endsWithCardOff;
     private LiveRecording? _live;
     private bool _isCopying;
     private bool _isStopCertain;
@@ -262,6 +265,7 @@ public sealed class MonitorEngine : IDisposable
 
         // The trouble of the last recording says nothing about this one: the owner can have changed the card.
         Change(s => s with { CardTrouble = null });
+        _endsWithCardOff = 0;
         BoardRefusedException? refusal = null;
         await UseBoardAsync(async board =>
         {
@@ -499,15 +503,26 @@ public sealed class MonitorEngine : IDisposable
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
-                else if (await CardLossAsync(board, status, ct) is { } reason)
-                {
-                    await RestartAfterCardFailureAsync(
-                        board, "The board switched its SD card off" + (reason.Length == 0 ? "." : $": {reason}."), ct);
-                }
                 else
                 {
+                    var card = status.StreamsElsewhere ? (IsOff: true, IsOurs: true) : await LookAtCardAsync(board, current, ct);
+                    if (card.IsOurs)
+                    {
+                        var reason = await TryAsync(() => board.GetCardMessageAsync(ct));
+                        await RestartAfterCardFailureAsync(
+                            board, "The board switched its SD card off" + (string.IsNullOrEmpty(reason) ? "." : $": {reason}."), ct);
+                        return;
+                    }
+
                     Note("The board had stopped the recording by itself. The monitor starts it again.", isProblem: true);
                     AddFault("The board stopped by itself, so the end is missing.");
+                    _endsWithCardOff = card.IsOff ? _endsWithCardOff + 1 : 0;
+                    if (_endsWithCardOff >= FailuresBeforeDetour)
+                    {
+                        // Nobody knows why, but a next file would not get further.
+                        CardFailed($"The recording ended early {FailuresBeforeDetour} times in a row, and the SD card was off after it.", isLast: true);
+                    }
+
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
             }
@@ -560,6 +575,7 @@ public sealed class MonitorEngine : IDisposable
         }
 
         Doubt(false);
+        _endsWithCardOff = 0;
         if (current.IsLive)
         {
             await board.StopRecordingAsync(ct);
@@ -659,22 +675,20 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>
-    /// Null: the card was not lost, as far as the monitor knows. Else what the board noted about it, or nothing. Without
-    /// a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.
-    /// Another program can switch the card off too, so a stream that ended needs its proof or a write error of its own.
-    /// The board counts those from zero for each stream, but its notes can be about an earlier recording.
+    /// Whether the card is off after a recording that ended by itself, and whether that is certainly a failure during our
+    /// recording. Without a program on the USB cable, the board stops a while after it lost the card. But another program
+    /// can use the board between two looks, with errors of its own, and switch the card off. So only the proof counts.
     /// </summary>
-    private async Task<string?> CardLossAsync(Board board, BoardStatus status, CancellationToken ct)
+    private async Task<(bool IsOff, bool IsOurs)> LookAtCardAsync(Board board, StartedFile file, CancellationToken ct)
     {
-        if (!status.StreamsElsewhere
-            && (_saved.Current is not { Mark: not null } current || await board.IsCardOnAsync(ct)
-                || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
-                || (counters.WriteErrors == 0 && await OwnCountersAsync(board, current, ct) is null)))
+        // After a stream of another program, the card tells nothing about our recording. After a loss of power there are no counters.
+        if (file.Mark is null || await board.IsCardOnAsync(ct)
+            || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 })
         {
-            return null;
+            return (false, false);
         }
 
-        return await TryAsync(() => board.GetCardMessageAsync(ct)) ?? "";
+        return (true, await OwnCountersAsync(board, file, ct) is not null);
     }
 
     /// <summary>
@@ -779,7 +793,7 @@ public sealed class MonitorEngine : IDisposable
             trouble = trouble with { Detours = trouble.Detours + 1, DetourUntil = now.AddHours(hours) };
         }
 
-        _watch = null;
+        (_watch, _endsWithCardOff) = (null, 0);
         Change(s => s with { CardTrouble = trouble });
         Note(problem + (trouble.DetourUntil is null
             ? " The monitor starts a new file."

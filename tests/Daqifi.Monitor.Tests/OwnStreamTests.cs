@@ -400,12 +400,32 @@ public class OwnStreamTests
         Assert.DoesNotContain("samples are missing", ours.Health.Text);
     }
 
-    [Theory(DisplayName = "INV-102: A stream of another program between two looks says nothing about our file")]
-    [InlineData(10, 0, false)]
-    [InlineData(20, 0, false)]
-    [InlineData(10, 1, false)]
-    [InlineData(10, 1, true)]
-    public async Task A_stream_between_two_looks_says_nothing_about_our_file(int rate, int target, bool hadCardError)
+    /// <summary>All that another program can do between two looks: where it streams, how fast and how long, and what happens to the card.</summary>
+    public static TheoryData<int, int, int, string, bool, bool> OtherStreams()
+    {
+        var all = new TheoryData<int, int, int, string, bool, bool>();
+        foreach (var target in (int[])[0, 1, 2])
+        {
+            foreach (var error in (string[])(target == 2 ? ["none", "passing", "lost"] : ["none"]))
+            {
+                foreach (var rate in (int[])[10, 20])
+                {
+                    foreach (var seconds in (int[])[10, 120])
+                    {
+                        all.Add(target, rate, seconds, error, target == 1, false);
+                        all.Add(target, rate, seconds, error, true, true);
+                    }
+                }
+            }
+        }
+
+        return all;
+    }
+
+    [Theory(DisplayName = "INV-069, INV-102: What another program does between two looks says nothing about our file or the card")]
+    [MemberData(nameof(OtherStreams))]
+    public async Task A_stream_between_two_looks_says_nothing_about_our_file(
+        int target, int rate, int seconds, string error, bool leavesCardOff, bool hadCardError)
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
         if (hadCardError)
@@ -422,15 +442,31 @@ public class OwnStreamTests
         setup.Board.EndRecording();
         await using (var session = await setup.SessionAsync())
         {
-            if (target == 1)
+            await session.DoAsync($"SYST:STOR:SD:ENA {(target == 1 ? 0 : 1)}", default);
+            await session.DoAsync($"SYST:STR:INT {target}", default);
+            if (target == 2)
+            {
+                await session.DoAsync("SYST:STOR:SD:FILE \"other.bin\"", default);
+            }
+
+            await session.DoAsync($"SYST:STR:START {rate}", default);
+            setup.Time.Pass(TimeSpan.FromSeconds(seconds / 2));
+            if (error == "passing")
+            {
+                setup.Board.FailWrite(TimeSpan.FromSeconds(1));
+            }
+            else if (error == "lost")
+            {
+                setup.Board.LoseCard();
+            }
+
+            setup.Time.Pass(TimeSpan.FromSeconds(seconds / 2));
+            // Not by a command: over WiFi, the samples come in front of its answer.
+            setup.Board.EndRecording();
+            if (leavesCardOff && target != 1)
             {
                 await session.DoAsync("SYST:STOR:SD:ENA 0", default);
             }
-
-            await session.DoAsync($"SYST:STR:INT {target}", default);
-            await session.DoAsync($"SYST:STR:START {rate}", default);
-            setup.Time.Pass(2 * _minute);
-            setup.Board.EndRecording();
         }
 
         await setup.PassAsync(TimeSpan.Zero);
@@ -439,7 +475,29 @@ public class OwnStreamTests
         Assert.Equal(HealthState.Gaps, ours.Health!.State);
         Assert.Contains("stopped by itself", ours.Health.Text);
         Assert.DoesNotContain("samples are missing", ours.Health.Text);
-        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("SD card off"));
+        Assert.DoesNotContain("SD card", ours.Health.Text);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("SD card off") || e.Text.Contains("straight to this computer"));
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(2, setup.Board.Interface);
+    }
+
+    [Fact(DisplayName = "INV-069: Three early ends in a row with the card off lead around the card, and the page does not claim a reason")]
+    public async Task Three_early_ends_in_a_row_with_the_card_off_lead_around_the_card()
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(2, setup.Board.Interface);
+            setup.Time.Skip(TimeSpan.FromSeconds(10));
+            setup.Board.LoseCard();
+            setup.Time.Skip(TimeSpan.FromSeconds(10));
+            setup.Board.EndRecording();
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.Equal(1, setup.Board.Interface);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("ended early 3 times in a row"));
+        Assert.All(setup.Library.List(), r => Assert.DoesNotContain("SD card failed", r.Health!.Text ?? ""));
     }
 
     [Fact(DisplayName = "INV-100: When the other stream ends, the monitor collects its file and records again")]
