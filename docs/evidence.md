@@ -73,7 +73,15 @@ On 2026-12-31, 0.2.15 ran on two boards with firmware 3.10.0 and a Mac:
 - It left the stream of another program alone. "Stop it anyway" ended that stream after a question.
 - Over WiFi, 22 minutes: it noticed the failed card after 40 seconds and recorded straight to the computer. The five files are complete, with 4 to 6 seconds between two files.
 
-The same tests showed three faults. The monitor asked a newly chosen board for the files of the earlier one and then forgot them. Over WiFi, one unreadable file held back the others of its recording. And after a stream of another program, it took the counters of that stream for its own file. Version 0.2.16 corrects them, with the simulated board only.
+The same tests showed three faults. The monitor asked a newly chosen board for the files of the earlier one and then forgot them. Over WiFi, one unreadable file held back the others of its recording. And after a stream of another program, it took the counters of that stream for its own file. Version 0.2.16 corrects them.
+
+Also on 2026-12-31, 0.2.16 with Daqifi.Core 2.7.0 ran on two boards with firmware 3.10.0:
+
+- One board lost its power after a recording, and the other one was chosen. The page said that a recording waits on the card of the earlier board. The file arrived 18 seconds after that board was chosen again.
+- A recording of 3 minutes to the card, copied over USB, is complete.
+- Over WiFi, two recordings of 3 minutes did not stay on the card. The board refused the first one three times, and the second one lost samples after 49 seconds. Both went on straight to the computer, and those parts are complete. The part on the card is marked with gaps. One of its files came only over USB. The known fault of firmware 3.10.0 with WiFi (firmware issue 1657) prevents a clean recording to the card there.
+
+The files of an unreadable card and the counters after the stream of another program were tested with the simulated board only.
 
 ## From tests that others ran
 
