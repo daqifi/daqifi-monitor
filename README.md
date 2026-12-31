@@ -42,13 +42,13 @@ Over WiFi only, the module has to stay on. The monitor notices a card that fails
 
 ## Use it from anywhere
 
-The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices:
+The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices. If other people are in your Tailscale network, first [limit the access](https://tailscale.com/kb/1018/acls) to your own devices, because whoever reaches the page can also stop a recording. Then run:
 
 ```sh
 tailscale serve --bg 8787
 ```
 
-It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. If other people are in your Tailscale network, first [limit the access](https://tailscale.com/kb/1018/acls) to your own devices, because whoever reaches the page can also stop a recording. Do not use `tailscale funnel`, which makes the page public.
+It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. Do not use `tailscale funnel`, which makes the page public.
 
 ## Use it without Tailscale
 
