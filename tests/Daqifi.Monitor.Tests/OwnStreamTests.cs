@@ -400,6 +400,38 @@ public class OwnStreamTests
         Assert.DoesNotContain("samples are missing", ours.Health.Text);
     }
 
+    [Theory(DisplayName = "INV-102: A stream of another program between two looks says nothing about our file")]
+    [InlineData(10, 0)]
+    [InlineData(20, 0)]
+    [InlineData(10, 1)]
+    public async Task A_stream_between_two_looks_says_nothing_about_our_file(int rate, int target)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        await setup.PassAsync(_minute);
+        setup.Time.Pass(_minute / 6);
+        setup.Board.EndRecording();
+        await using (var session = await setup.SessionAsync())
+        {
+            if (target == 1)
+            {
+                await session.DoAsync("SYST:STOR:SD:ENA 0", default);
+            }
+
+            await session.DoAsync($"SYST:STR:INT {target}", default);
+            await session.DoAsync($"SYST:STR:START {rate}", default);
+            setup.Time.Pass(2 * _minute);
+            setup.Board.EndRecording();
+        }
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        var ours = Assert.Single(setup.Library.List());
+        Assert.Equal(HealthState.Gaps, ours.Health!.State);
+        Assert.Contains("stopped by itself", ours.Health.Text);
+        Assert.DoesNotContain("samples are missing", ours.Health.Text);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("SD card off"));
+    }
+
     [Fact(DisplayName = "INV-100: When the other stream ends, the monitor collects its file and records again")]
     public async Task When_the_other_stream_ends_the_monitor_records_again()
     {

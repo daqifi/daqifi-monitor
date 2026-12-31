@@ -499,11 +499,10 @@ public sealed class MonitorEngine : IDisposable
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
-                else if (status.StreamsElsewhere || await HasLostCardAsync(board, ct))
+                else if (await CardLossAsync(board, status, ct) is { } reason)
                 {
-                    var reason = await TryAsync(() => board.GetCardMessageAsync(ct));
                     await RestartAfterCardFailureAsync(
-                        board, "The board switched its SD card off" + (string.IsNullOrEmpty(reason) ? "." : $": {reason}."), ct);
+                        board, "The board switched its SD card off" + (reason.Length == 0 ? "." : $": {reason}."), ct);
                 }
                 else
                 {
@@ -622,7 +621,7 @@ public sealed class MonitorEngine : IDisposable
 
         // A program that sets no largest file leaves our mark there. So a stream that began after the last look must not
         // be able to have this many samples. Lost samples don't count here: the board can count one in two places.
-        if (counters.Samples <= Samples(most) + error + 1)
+        if (counters.Samples <= MostSamples(most, current.RateHz))
         {
             return false;
         }
@@ -659,10 +658,44 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    /// <summary>Without a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.</summary>
-    private async Task<bool> HasLostCardAsync(Board board, CancellationToken ct) =>
-        // After a stream of another program, the card and the counters tell nothing about our recording.
-        _saved.Current is { Mark: not null } && !await board.IsCardOnAsync(ct) && await TryAsync(() => board.GetCountersAsync(ct)) is { Samples: > 0 };
+    /// <summary>
+    /// Null: the card was not lost, as far as the monitor knows. Else what the board noted about it, or nothing. Without
+    /// a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.
+    /// Another program can switch the card off too, so a stream that ended needs its proof or a note of the board.
+    /// </summary>
+    private async Task<string?> CardLossAsync(Board board, BoardStatus status, CancellationToken ct)
+    {
+        if (!status.StreamsElsewhere
+            && (_saved.Current is not { Mark: not null } || await board.IsCardOnAsync(ct)
+                || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 }))
+        {
+            return null;
+        }
+
+        var reason = await TryAsync(() => board.GetCardMessageAsync(ct)) ?? "";
+        return status.StreamsElsewhere || reason.Length > 0 || await OwnCountersAsync(board, _saved.Current!, ct) is not null ? reason : null;
+    }
+
+    /// <summary>
+    /// The counters that the board has after a stream, if they are those of our file. A stream of another program can begin
+    /// and end between two looks and leave our mark there. So there have to be more samples than it could have.
+    /// </summary>
+    private async Task<StreamCounters?> OwnCountersAsync(Board board, StartedFile file, CancellationToken ct)
+    {
+        if (file is not { Mark: { } mark, SeenSamples: { } seen, Seen: { } seenAt })
+        {
+            return null;
+        }
+
+        var facts = await board.GetStreamFactsAsync(null, ct);
+        return facts.Mark == mark && facts.RateHz == file.RateHz && facts.Counters is { } counters && counters.Samples + 1 >= seen
+            && Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)
+            ? counters
+            : null;
+    }
+
+    /// <summary>What a stream can have at most that began after the last look at ours.</summary>
+    private static double MostSamples(TimeSpan time, int rate) => (time.TotalSeconds * rate * (1 + ClockError)) + 1;
 
     /// <summary>
     /// Compares the counters with those of the last look. The board goes on sampling when its card takes nothing, so
@@ -1062,13 +1095,12 @@ public sealed class MonitorEngine : IDisposable
         Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
     }
 
-    /// <summary>The counters stay until the next start, but not without power. Without its mark, the last stream was not this file for sure.</summary>
+    /// <summary>The counters stay until the next start, but not without power. They count only with the proof that they are of this file.</summary>
     private async Task<StartedFile> WithCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
         var expected = (_time.GetUtcNow() - file.StartedAt).TotalSeconds * file.RateHz;
-        if (file.Mark is null || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
-            || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz)
-            || counters.Samples + counters.LostSamples < file.SeenSamples)
+        if (await OwnCountersAsync(board, file, ct) is not { } counters
+            || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz))
         {
             return file;
         }
@@ -1131,8 +1163,16 @@ public sealed class MonitorEngine : IDisposable
             bool isThere;
             try
             {
-                isThere = _library.FindCardName(name) is not null
-                          || await CopyPartAsync(path, name, first, isNext: part > 0 && hasFolder);
+                if (_library.FindCardName(name) is { } here)
+                {
+                    // It can have come from another folder than the last file: of another recording, or before a change of boards.
+                    isThere = true;
+                    Change(s => s with { CardFolder = FolderOf(here.CardPath) });
+                }
+                else
+                {
+                    isThere = await CopyPartAsync(path, name, first, isNext: part > 0 && hasFolder);
+                }
             }
             catch (BoardRefusedException e)
             {
@@ -1216,6 +1256,10 @@ public sealed class MonitorEngine : IDisposable
 
         return false;
     }
+
+    /// <summary>The number of the folder in a path on the card, as P003/log_1.bin.</summary>
+    private static int FolderOf(string path) =>
+        path.Split('/') is [.., ['P', _, _, _] folder, _] && int.TryParse(folder.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0;
 
     /// <summary>After some broken downloads, the tries are 1, 2, 4 and then 8 hours apart.</summary>
     private bool IsDue(StartedFile file) => IsHere(file) &&
