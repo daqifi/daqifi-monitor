@@ -135,6 +135,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether the client is on the USB cable. A stream over USB comes to it between the answers then.</summary>
     public bool IsOnUsb { get; init; }
 
+    /// <summary>Whether a client is connected. The board notices the end of one only some time later.</summary>
+    public bool HasClient => _client is not null;
+
     /// <summary>How many samples of the stream went to the client.</summary>
     public long SentRows
     {
