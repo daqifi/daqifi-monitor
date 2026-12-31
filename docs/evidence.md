@@ -1,6 +1,6 @@
 # What we know, and from where
 
-**Recording and copying have run with real boards on a Mac, on December 29 and 30, 2026. The web version has run only with the simulated board.** Each paragraph below says which version and which kind of board.
+**Recording and copying have run with real boards on a Mac, from December 29 to 31, 2026. The web version has run only with the simulated board.** Each paragraph below says which version and which kind of board.
 
 ## The monitor, with the simulated board only
 
@@ -18,7 +18,7 @@ On 2026-12-29, only on Linux and with the simulated board:
 
 Not checked: a card that fails on a real board, Windows and a real webhook.
 
-Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with stand-ins for `launchctl`, `caffeinate` and `xattr`: install, update and uninstall worked, also with a space and an `&` in the path. It has not run on a Mac.
+Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with stand-ins for `launchctl`, `caffeinate` and `xattr`: install, update and uninstall worked, also with a space and an `&` in the path. That version did not run on a Mac. On 2026-12-30, the installer put 0.2.3.1 and then 0.2.3.2 on a Mac, the second one as an update.
 
 From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
 
