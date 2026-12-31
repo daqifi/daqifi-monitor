@@ -80,6 +80,53 @@ wait_for "the page does not come back" page_is_there
 [ "$("$program" --version | tr -d '\r')" = "$(version_of "$new")" ] || fail "the update did not install"
 is_recording >/dev/null || fail "the update has lost the recording"
 
+if [ "$system" = mac ]; then
+  for fault in "exit 1" 'if [ "$1" != --help ]; then exit 1; fi'; do
+    say "An update whose program says: $fault"
+    rm -rf "$work/broken"
+    cp -R "$work/unpacked" "$work/broken"
+    printf '#!/bin/sh\n%s\n' "$fault" > "$work/broken/DAQiFi Monitor/Daqifi.Monitor"
+    if sh "$work/broken/DAQiFi Monitor/install.command"; then fail "the broken update says that all is well"; fi
+    wait_for "the version from before does not run" page_is_there
+    [ "$("$program" --version)" = "$(version_of "$new")" ] || fail "the version from before is gone"
+  done
+fi
+
+if [ "$system" = linux ]; then
+  say "An update leaves a stopped monitor stopped"
+  sudo systemctl stop daqifi-monitor
+  sudo apt-get install -y --reinstall "$(realpath "$new")" >/dev/null
+  if systemctl is-active daqifi-monitor; then fail "the update has started it"; fi
+  say "An update restarts one that was started by hand"
+  sudo systemctl disable --quiet daqifi-monitor
+  sudo systemctl start daqifi-monitor
+  before=$(systemctl show -P MainPID daqifi-monitor)
+  sudo apt-get install -y --reinstall "$(realpath "$new")" >/dev/null
+  [ "$(systemctl show -P MainPID daqifi-monitor)" != "$before" ] || fail "the old program still runs"
+  if systemctl is-enabled daqifi-monitor; then fail "the update has changed the start with the computer"; fi
+  wait_for "the page does not come back" page_is_there
+fi
+
+if [ "$system" = windows ]; then
+  say "Only administrators and the service can read the settings, also after an update"
+  settings='C:\ProgramData\DAQiFi Monitor'
+  icacls "$settings" /grant '*S-1-5-32-545:(OI)(CI)F' >/dev/null
+  icacls "$settings\\monitor.json" /grant '*S-1-5-32-545:F' >/dev/null
+  install "$new"
+  powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-rights.ps1 || fail "the rights are wrong"
+  wait_for "the page does not come back" page_is_there
+
+  say "An installation whose service can't start says so"
+  net stop DAQiFiMonitor
+  python -m http.server 8787 --bind 127.0.0.1 >/dev/null 2>&1 &
+  other=$!
+  sleep 2
+  if install "$new"; then fail "the installer says that all is well"; fi
+  kill $other
+  install "$new"
+  wait_for "the page does not come back" page_is_there
+fi
+
 say "Stop, and collect the file"
 if [ "$(send stop '{}')" != 200 ]; then
   cat "$work/answer"

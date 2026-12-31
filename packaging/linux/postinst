@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+removed=/var/lib/daqifi-monitor/.removed
 if [ "$1" = configure ]; then
   if ! getent passwd daqifi-monitor >/dev/null; then
     adduser --system --group --home /var/lib/daqifi-monitor --no-create-home --quiet daqifi-monitor
@@ -7,13 +8,13 @@ if [ "$1" = configure ]; then
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     udevadm control --reload || true
-    if [ -z "$2" ]; then
-      systemctl enable --quiet daqifi-monitor
-    fi
-    # After an update, one that the owner has switched off stays off.
-    if systemctl is-enabled --quiet daqifi-monitor; then
-      systemctl restart daqifi-monitor
+    if [ -z "$2" ] || [ -e "$removed" ]; then
+      systemctl enable --quiet --now daqifi-monitor
       echo "DAQiFi Monitor runs, and starts with the computer. Its page: http://localhost:8787"
+    else
+      # An update: one that runs goes on with the new version, and one that the owner stopped stays stopped.
+      systemctl try-restart daqifi-monitor
     fi
   fi
+  rm -f "$removed"
 fi

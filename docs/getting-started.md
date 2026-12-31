@@ -68,7 +68,9 @@ Install [Tailscale](https://tailscale.com) on the computer and on your phone, wi
 tailscale serve --bg 8787
 ```
 
-Open the address that it prints on your phone. Only devices of your account can open it. The page has no password, so do not use `tailscale funnel`.
+Open the address that it prints on your phone.
+
+The page has no password. Whoever can reach it can also stop a recording. If other people are in your Tailscale network, first [limit the access](https://tailscale.com/kb/1018/acls) to your own devices, and check from the account of someone else that the page does not open. Do not use `tailscale funnel`, which makes the page public.
 
 ## 5. Get a message when something is wrong
 
