@@ -188,6 +188,14 @@ internal sealed class TestSetup : IAsyncDisposable
             Open = async (host, port, isOurs, ct) =>
             {
                 Opening();
+
+                // The monitor tries again for some time, but on a busy computer the simulated board can take longer to
+                // notice that the last connection has ended. Another program that stays connected is refused as before.
+                for (var i = 0; i < 100 && Board.HasClient; i++)
+                {
+                    await Task.Delay(10, ct);
+                }
+
                 if (BoardSession.IsUsb(host) && host != UsbPort)
                 {
                     throw new BoardUnreachableException($"No board is at {host}.");

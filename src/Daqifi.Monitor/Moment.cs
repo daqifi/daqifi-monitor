@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32;
 
 namespace Daqifi.Monitor;
 
@@ -10,8 +11,7 @@ namespace Daqifi.Monitor;
 /// <param name="Start">Another text after each start of the computer.</param>
 public sealed record RunTime(string Start, TimeSpan Passed)
 {
-    // Windows has no documented name for a start, so there it holds only until this program ends.
-    private static readonly string _process = Guid.NewGuid().ToString();
+    private static readonly Lazy<string> _windowsStart = new(ReadWindowsStart);
 
     /// <summary>Null when the computer does not tell it.</summary>
     public static RunTime? Read()
@@ -34,12 +34,40 @@ public sealed record RunTime(string Start, TimeSpan Passed)
                     : null;
             }
 
-            return OperatingSystem.IsWindows() ? new(_process, TimeSpan.FromMilliseconds((long)GetTickCount64())) : null;
+            return OperatingSystem.IsWindows() ? new(_windowsStart.Value, TimeSpan.FromMilliseconds((long)GetTickCount64())) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Windows has no documented name for a start. A volatile key of the registry lives in memory only, so the name in it
+    /// ends with the start of the computer, or with the login of the user. Without it, the name ends with this program.
+    /// </summary>
+    private static string ReadWindowsStart()
+    {
+        var name = Guid.NewGuid().ToString();
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(@"Software\DAQiFi Monitor\This start", writable: true, RegistryOptions.Volatile);
+                if (key.GetValue("Name") is string known)
+                {
+                    return known;
+                }
+
+                key.SetValue("Name", name);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // As above.
+            }
+        }
+
+        return name;
     }
 
     private const int LinuxBootTime = 7;

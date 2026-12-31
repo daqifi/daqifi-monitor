@@ -22,6 +22,7 @@ public sealed record MonitorOptions
                              computers can connect. Put a proxy with HTTPS in front.
           --link <address>   On the computer of the monitor: ask for the key, and send to this address from now on
 
+          --no-search        Never look for boards. Other programs use the USB ports here
           --version          Show the version
           --help             Show this text
         """;
@@ -40,6 +41,9 @@ public sealed record MonitorOptions
     public bool ShowHelp { get; init; }
     public bool ShowVersion { get; init; }
 
+    /// <summary>A search opens each USB port, also one that another program needs.</summary>
+    public bool NoSearch { get; init; }
+
     public static MonitorOptions? Parse(IReadOnlyList<string> args, out string? fault)
     {
         var options = new MonitorOptions();
@@ -51,6 +55,9 @@ public sealed record MonitorOptions
             {
                 case "--help" or "-h":
                     options = options with { ShowHelp = true };
+                    break;
+                case "--no-search":
+                    options = options with { NoSearch = true };
                     break;
                 case "--version":
                     options = options with { ShowVersion = true };
