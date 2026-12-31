@@ -273,7 +273,7 @@ public sealed class Fleet : BackgroundService
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 // A fault of the monitor must not end it: nobody is there to start it again.
-                _log.LogError(e, "This look at {Board} failed.", station.Name);
+                _log.LogError(e, "This look at board {Id} failed.", station.Id);
             }
 
             try
