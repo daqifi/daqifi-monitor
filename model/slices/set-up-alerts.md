@@ -16,7 +16,7 @@ The owner enters the address for messages on the page. Before, that needed a com
 - INV-119 — Send a test message to a new address first. If it does not go out, say so and keep the settings as they were. A new address holds from now on, without a restart, and also after one.
 - INV-120 — Show only the name of the server that gets the messages, never the whole address. Whoever has the address can send messages there.
 - INV-121 — Change the address, or turn the alerts off, only from a page on the computer of the monitor itself. On other devices, show where the alerts go and refuse a change: whoever may look at a recording must not be able to silence its alerts.
-- INV-122 — Send to an address from the page only if it is on the internet, at the test and at each alert. An address in a private network needs the command line of this computer. Count a redirect as an error, because the message would not arrive.
+- INV-122 — Send to an address from the page only if it is on the internet, at the test and at each alert. An address in a private network needs the command line of this computer. Use no proxy for an address from the page, because a proxy looks the name up itself. Count a redirect as an error, because the message would not arrive.
 
 ## Scenarios
 
@@ -35,5 +35,7 @@ A trouble that began before the address was set up sends no alert of its own. It
 A request counts as one from another device if it comes under another name than `localhost` or has a header of a proxy. Tailscale adds such a header to each request. A proxy of the owner that adds none makes its visitors look like this computer.
 
 Everyone with an account on the computer of the monitor can change the address. On a computer without a screen, `--alerts` does it.
+
+In a network that reaches the internet only through a proxy, the page can't set up the alerts. `--alerts` uses the proxy of the computer.
 
 The web version has its own address, from its setup.

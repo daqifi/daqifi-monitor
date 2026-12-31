@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Text.Json;
 using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Builder;
@@ -14,7 +15,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-alert-desk-").FullName;
     private readonly List<string> _got = [];
     private readonly HttpClient _client = new();
-    private bool _onlyPublic;
+    private Func<IPAddress, bool> _isAllowed = _ => true;
     private WebApplication _hook = null!;
     private WebApplication _app = null!;
 
@@ -135,7 +136,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
     {
         await SetAsync(Hook("first"));
         await _app.DisposeAsync();
-        _onlyPublic = true;
+        _isAllowed = _ => false;
         await StartAsync();
 
         await Assert.ThrowsAsync<HttpRequestException>(() => AlertAsync("one"));
@@ -147,6 +148,34 @@ public sealed class AlertDeskTests : IAsyncLifetime
         await StartAsync();
         await AlertAsync("two");
         Assert.Equal("own: two", _got[^1]);
+    }
+
+    [Fact(DisplayName = "INV-122: An address from the page never goes through a proxy, at the test and at each alert")]
+    public async Task An_address_from_the_page_never_goes_through_a_proxy()
+    {
+        const string Address = "https://10.1.2.3/hook";
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var usual = HttpClient.DefaultProxy;
+        // Other tests run at the same time, so it is the proxy for this address only.
+        HttpClient.DefaultProxy = new ProxyFor("10.1.2.3", (IPEndPoint)listener.LocalEndpoint);
+        try
+        {
+            await _app.DisposeAsync();
+            PrivateFile.Write(Path.Combine(_folder, "alerts.json"), new AlertSettings(Address, IsFromPage: true));
+            // The proxy itself is one that the monitor may reach.
+            _isAllowed = a => IPAddress.IsLoopback(a) || AlertHttp.IsPublic(a);
+            await StartAsync();
+
+            var refused = await Assert.ThrowsAsync<HttpRequestException>(() => AlertAsync("one"));
+            Assert.Contains("10.1.2.3 is in a private network", refused.Message);
+            Assert.Equal(HttpStatusCode.Conflict, await SetAsync(Address));
+            Assert.False(listener.Pending());
+        }
+        finally
+        {
+            HttpClient.DefaultProxy = usual;
+        }
     }
 
     [Theory(DisplayName = "INV-122: Which addresses are on the internet")]
@@ -173,7 +202,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
 
     private async Task StartAsync()
     {
-        _app = await MonitorApp.CreateAsync(new MonitorOptions { Port = 0, DataFolder = _folder }, new ListFinder(), awake: new KeepAwake(), mayGetAlerts: _ => !_onlyPublic);
+        _app = await MonitorApp.CreateAsync(new MonitorOptions { Port = 0, DataFolder = _folder }, new ListFinder(), awake: new KeepAwake(), mayGetAlerts: _isAllowed);
         await _app.StartAsync();
     }
 
@@ -186,4 +215,13 @@ public sealed class AlertDeskTests : IAsyncLifetime
     private async Task<HttpStatusCode> SetAsync(string? address) => (await _client.PostAsJsonAsync(Url("api/alerts"), new { address })).StatusCode;
 
     private async Task<string?> HostAsync() => (await _client.GetFromJsonAsync<JsonElement>(Url("api/alerts"))).GetProperty("host").GetString();
+
+    private sealed class ProxyFor(string host, IPEndPoint proxy) : IWebProxy
+    {
+        public ICredentials? Credentials { get; set; }
+
+        public Uri GetProxy(Uri destination) => new($"http://{proxy}");
+
+        public bool IsBypassed(Uri destination) => destination.Host != host;
+    }
 }

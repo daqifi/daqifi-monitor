@@ -11,25 +11,20 @@ public static class AlertHttp
 
     /// <summary>
     /// For an address from the page. It checks each address right when it connects, because a name can point to another
-    /// one later.
+    /// one later. It uses no proxy: a proxy would look the name up itself, and could reach a private network.
     /// </summary>
     public static HttpClient CreateForPublic(Func<IPAddress, bool>? isAllowed = null) => new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
+        UseProxy = false,
         ConnectCallback = async (context, ct) =>
         {
             var host = context.DnsEndPoint.Host;
-            var addresses = await Dns.GetHostAddressesAsync(host, ct);
-
-            // With a proxy, the monitor connects to the proxy, which has rules of its own.
-            if (context.InitialRequestMessage.RequestUri?.IdnHost.Trim('[', ']') == host.Trim('[', ']'))
+            var addresses = (await Dns.GetHostAddressesAsync(host, ct)).Where(isAllowed ?? IsPublic).ToArray();
+            if (addresses.Length == 0)
             {
-                addresses = addresses.Where(isAllowed ?? IsPublic).ToArray();
-                if (addresses.Length == 0)
-                {
-                    throw new HttpRequestException(
-                        $"{host} is in a private network. Only the command --alerts, on this computer, accepts such an address.");
-                }
+                throw new HttpRequestException(
+                    $"{host} is in a private network. Only the command --alerts, on this computer, accepts such an address.");
             }
 
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
