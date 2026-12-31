@@ -359,9 +359,10 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 await pouring;
             }
         }
-        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException
+                                  || (e is ArgumentException or InvalidOperationException && !client.Connected))
         {
-            // The client is gone. A recording goes on without one.
+            // The client is gone, maybe before the first word. A recording goes on without one.
         }
         finally
         {
