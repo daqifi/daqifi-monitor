@@ -1,0 +1,26 @@
+[Unit]
+Description=DAQiFi Monitor
+Documentation=https://github.com/daqifi/daqifi-monitor
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=daqifi-monitor
+# The serial ports belong to this group.
+SupplementaryGroups=dialout
+ExecStart=/usr/lib/daqifi-monitor/Daqifi.Monitor --data /var/lib/daqifi-monitor
+StateDirectory=daqifi-monitor
+StateDirectoryMode=0750
+# Nobody is there to start it again.
+Restart=always
+RestartSec=10
+# A recording that comes straight to the computer is closed at a stop.
+TimeoutStopSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

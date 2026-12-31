@@ -14,6 +14,12 @@ if (options.ShowHelp)
     return 0;
 }
 
+if (options.ShowVersion)
+{
+    Console.WriteLine(typeof(MonitorOptions).Assembly.GetName().Version!.ToString(3));
+    return 0;
+}
+
 try
 {
     if (options.WebSetup)

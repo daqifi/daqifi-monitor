@@ -11,12 +11,7 @@ agent="$HOME/Library/LaunchAgents/com.daqifi.monitor.plist"
 log="$HOME/Library/Logs/DAQiFi Monitor.log"
 service="gui/$(id -u)/com.daqifi.monitor"
 
-PATH="$PATH:/usr/local/share/dotnet:/opt/homebrew/bin:$HOME/.dotnet"
-if ! command -v dotnet >/dev/null || ! dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
-  echo "Install the .NET 10 SDK first: https://dotnet.microsoft.com/download/dotnet/10.0"
-  exit 1
-fi
-if [ ! -f "$from/Daqifi.Monitor.dll" ]; then
+if [ ! -f "$from/Daqifi.Monitor" ]; then
   echo "Run this file from the unpacked folder of DAQiFi Monitor."
   exit 1
 fi
@@ -39,17 +34,20 @@ cp -R "$from/." "$home/app.new/"
 xattr -dr com.apple.quarantine "$home/app.new" 2>/dev/null || true
 rm -rf "$home/app"
 mv "$home/app.new" "$home/app"
+if ! "$home/app/Daqifi.Monitor" --help >/dev/null; then
+  echo "This package does not run on this Mac. Take the one for $(uname -m)."
+  exit 1
+fi
 
 cat > "$home/app/run.sh" <<'RUN'
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
-PATH="$PATH:/usr/local/share/dotnet:/opt/homebrew/bin:$HOME/.dotnet"
 # Awake as long as this process lives. The display may turn off.
 caffeinate -ims -w $$ &
 # This text goes to the log. Begin it anew when it has more than 10 MB.
 log="$HOME/Library/Logs/DAQiFi Monitor.log"
 if [ "$(wc -c < "$log")" -gt 10000000 ]; then : > "$log"; fi
-exec dotnet Daqifi.Monitor.dll
+exec ./Daqifi.Monitor
 RUN
 
 text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }

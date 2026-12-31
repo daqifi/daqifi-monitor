@@ -1,0 +1,24 @@
+#!/bin/sh
+# The program itself runs as a service. This command shows its state and changes its settings.
+set -eu
+program=/usr/lib/daqifi-monitor/Daqifi.Monitor
+case "${1:-}" in
+  --alerts | --link)
+    if [ "$(id -u)" != 0 ]; then
+      exec sudo "$0" "$@"
+    fi
+    cd /
+    runuser -u daqifi-monitor -- "$program" "$@" --data /var/lib/daqifi-monitor
+    systemctl restart daqifi-monitor
+    ;;
+  "")
+    systemctl --no-pager --lines 5 status daqifi-monitor || true
+    echo
+    echo "The page: http://localhost:8787"
+    echo "Alerts:   daqifi-monitor --alerts"
+    echo "The log:  journalctl -u daqifi-monitor"
+    ;;
+  *)
+    exec "$program" "$@"
+    ;;
+esac

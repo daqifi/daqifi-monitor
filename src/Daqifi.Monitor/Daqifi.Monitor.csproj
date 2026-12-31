@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Daqifi.Core" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <PackageReference Include="System.IO.Hashing" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>

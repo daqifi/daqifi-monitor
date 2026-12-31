@@ -99,6 +99,8 @@ public static class MonitorApp
             c.SingleLine = true;
             c.TimestampFormat = "yyyy-MM-dd HH:mm:ss ";
         });
+        // Does nothing unless Windows started this program as a service. The log is then in the Event Viewer.
+        builder.Services.AddWindowsService(o => o.ServiceName = "DAQiFi Monitor");
         builder.WebHost.ConfigureKestrel(k => k.Listen(address, port));
         return builder;
     }
@@ -248,10 +250,12 @@ public static class MonitorApp
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             await Task.Yield();
+            using var awake = new KeepAwake();
             while (true)
             {
                 try
                 {
+                    awake.Set(engine.View().Plan is not null);
                     await engine.TickAsync(stoppingToken);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)

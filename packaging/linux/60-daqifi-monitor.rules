@@ -1,0 +1,2 @@
+# ModemManager talks to each new serial port to find out if it is a modem. A DAQiFi board is none.
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="f794", ENV{ID_MM_DEVICE_IGNORE}="1"

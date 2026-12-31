@@ -22,6 +22,7 @@ public sealed record MonitorOptions
                              computers can connect. Put a proxy with HTTPS in front.
           --link <address>   On the computer of the monitor: ask for the key, and send to this address from now on
 
+          --version          Show the version
           --help             Show this text
         """;
 
@@ -37,6 +38,7 @@ public sealed record MonitorOptions
     public string? PublicName { get; init; }
     public string? LinkTo { get; init; }
     public bool ShowHelp { get; init; }
+    public bool ShowVersion { get; init; }
 
     public static MonitorOptions? Parse(IReadOnlyList<string> args, out string? fault)
     {
@@ -49,6 +51,9 @@ public sealed record MonitorOptions
             {
                 case "--help" or "-h":
                     options = options with { ShowHelp = true };
+                    break;
+                case "--version":
+                    options = options with { ShowVersion = true };
                     break;
                 case "--demo":
                     options = options with { Demo = true };

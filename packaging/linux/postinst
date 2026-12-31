@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if ! getent passwd daqifi-monitor >/dev/null; then
+    adduser --system --group --home /var/lib/daqifi-monitor --no-create-home --quiet daqifi-monitor
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    udevadm control --reload || true
+    if [ -z "$2" ]; then
+      systemctl enable --quiet daqifi-monitor
+    fi
+    # After an update, one that the owner has switched off stays off.
+    if systemctl is-enabled --quiet daqifi-monitor; then
+      systemctl restart daqifi-monitor
+      echo "DAQiFi Monitor runs, and starts with the computer. Its page: http://localhost:8787"
+    fi
+  fi
+fi

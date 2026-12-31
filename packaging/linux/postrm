@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi
+# Recordings can't be made again, so also "purge" leaves them.
+if [ "$1" = purge ] && [ -d /var/lib/daqifi-monitor ]; then
+  echo "The recordings and settings are still in /var/lib/daqifi-monitor"
+fi
