@@ -437,7 +437,7 @@ public sealed partial class BoardSession : IAsyncDisposable
         catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
         {
             throw new BoardUnreachableException(
-                string.Create(CultureInfo.InvariantCulture, $"The board sent nothing for {timeout.TotalSeconds:0} seconds."), e);
+                string.Create(CultureInfo.InvariantCulture, $"The board does not answer. It sent nothing for {timeout.TotalSeconds:0} seconds."), e);
         }
         catch (IOException e)
         {

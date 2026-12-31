@@ -85,6 +85,7 @@ public sealed class MonitorEngineTests
 
         Assert.True(setup.Engine.View().Online);
         Assert.True(setup.Board.Streaming);
+        Assert.Equal("The board is back. Its recording went on.", Assert.Single(setup.Engine.View().Events, e => e.Text.StartsWith("The board is back")).Text);
         var recording = Assert.Single(setup.Library.List());
         Assert.Equal(((5 * 3600) + 120) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
     }

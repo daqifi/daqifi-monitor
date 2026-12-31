@@ -15,7 +15,7 @@ A board that had no power, or a card with an error, ends a recording. The owner 
 
 - INV-033 — If the board does not record although it should, collect its file and start the next one.
 - INV-034 — Report that the board had stopped by itself.
-- INV-035 — If the board is only out of reach, leave its recording alone. Collect it when the board is back.
+- INV-035 — If the board is only out of reach, leave its recording alone. Collect it when the board is back, and say whether it went on.
 - INV-092 — After a loss of power, a board on a USB cable is in standby. Switch it on, wait until it says that it is on and 5 seconds more. Only then switch its WiFi module off, copy the file and start the next one. Leave a board in standby alone while no recording needs it.
 - INV-093 — Copy the file that a loss of power ended, and mark it with gaps. The board adds a file to its note when it closes the file, so this one is not in the note. If the file is empty or gone, say so. If the board refuses it, say so and keep it on the list.
 

@@ -564,9 +564,13 @@ public sealed class MonitorEngine : IDisposable
             {
                 await RestartAfterCardFailureAsync(board, problem, ct);
             }
-            else if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
+            else
             {
-                await CollectAndGoOnAsync(board, retryBroken: false, ct);
+                NoteReturn("The board is back. Its recording went on.");
+                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
+                {
+                    await CollectAndGoOnAsync(board, retryBroken: false, ct);
+                }
             }
         }, ct);
     }
@@ -1669,18 +1673,28 @@ public sealed class MonitorEngine : IDisposable
 
     private void Succeeded()
     {
-        bool wasGone;
+        NoteReturn("The board is back.");
         lock (_lock)
         {
-            wasGone = _failures >= FailuresBeforeSearch;
             (_failures, _problem) = (0, null);
             _lastSeenAt = _time.GetUtcNow();
         }
+    }
 
-        if (wasGone)
+    /// <summary>Says once that a board is here again whose loss is in the list of events.</summary>
+    private void NoteReturn(string text)
+    {
+        lock (_lock)
         {
-            Note("The board is back.");
+            if (_failures < FailuresBeforeSearch)
+            {
+                return;
+            }
+
+            _failures = 0;
         }
+
+        Note(text);
     }
 
     private void Failed(string problem)
