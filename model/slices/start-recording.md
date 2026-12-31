@@ -18,6 +18,7 @@ The board records to its own card. A recording needs neither the network nor thi
 - INV-015 — Keep no plan after the board refused the start on its card and straight to this computer. Do not try it again without the owner.
 - INV-016 — Keep the plan on the disk, so that a restart of the computer does not lose the recording.
 - INV-086 — When the card refuses the start, open it anew and try two more times. Then send the samples straight to this computer, and say so.
+- INV-104 — On a Mac and on Windows, keep the computer from going to sleep by itself while a recording should run or a file has still to come. The display may turn off.
 
 ## Scenarios
 
@@ -29,6 +30,10 @@ The board records to its own card. A recording needs neither the network nor thi
 | The card can't be written | The owner starts | Record straight to this computer, see [record without the card](record-without-card.md). |
 | The board refuses that too | The owner starts | Show the first refusal. Record nothing and keep no plan. |
 | A recording runs | The computer starts again | Go on with the same plan. Collect the file when it is due. |
+
+## Sleep
+
+A computer that sleeps collects nothing, and loses the samples that come straight to it. On Windows, the monitor asks for this within a minute after the start, and gives it back when the last file is here. On a Mac, it asks for as long as it runs. On Linux, the owner turns the automatic suspend off. Nothing prevents the sleep of a laptop whose lid is closed.
 
 ## Board settings
 

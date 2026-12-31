@@ -24,31 +24,15 @@ a computer collects the files over USB or the network, and you open its page on 
 
 ## Start it
 
-Try it first with a simulated board. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+**[Get started](docs/getting-started.md)** has the steps for Windows, Mac, Linux and Raspberry Pi, from the download to the page on your phone. You need firmware 3.10.0 or newer and an SD card (FAT32) in the board.
+
+To try it without a board, run it from this repository. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ```sh
 dotnet run --project src/Daqifi.Monitor -- --demo
 ```
 
-Open <http://localhost:8787>.
-
-For your own board, you need firmware 3.10.0 or newer and an SD card (FAT32) in it. Connect it with a USB cable if you
-can, or over WiFi. Then start the monitor, choose "Find boards" and connect:
-
-```sh
-dotnet run --project src/Daqifi.Monitor
-```
-
-Recordings and settings are in the folder `DAQiFi Monitor` in your home folder.
-
-The packaged version needs only the ASP.NET Core 10 runtime. On a Mac, its `start.command` starts the monitor and keeps
-the Mac awake until you close the window. To have it start at each login, install it. In Terminal, in the unpacked folder:
-
-```sh
-sh install.command     # also updates it; uninstall.command takes it away
-```
-
-It needs a login: after a restart of a Mac with FileVault, nothing runs until someone logs in.
+Open <http://localhost:8787>. Without `--demo`, it looks after your own board, for as long as the terminal is open.
 
 ## Use a USB cable if you can
 
@@ -58,7 +42,7 @@ Over WiFi only, the module has to stay on. The monitor notices a card that fails
 
 ## Use it from anywhere
 
-The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices, and to nobody else:
+The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices. If other people are in your Tailscale network, first [limit the access](https://tailscale.com/kb/1018/acls) to your own devices, because whoever reaches the page can also stop a recording. Then run:
 
 ```sh
 tailscale serve --bg 8787
@@ -70,20 +54,17 @@ It prints an address that ends in `.ts.net`. Open it on a phone that is signed i
 
 The web version is the same program on a server. The monitor sends its state and its recordings there, and you open the page with a password. It shows, but does not control the board. It sends an alert when a recording should run and something is wrong for 15 minutes, also when the computer beside the board has no power.
 
-On the server, set it up and start it:
+On the server, a computer with Linux, install the `.deb` package and turn its own service off. Then set up the web version and start it:
 
 ```sh
-dotnet Daqifi.Monitor.dll --web-setup                       # asks for a password, shows the key
-dotnet Daqifi.Monitor.dll --web --name monitor.example.com
+sudo systemctl disable --now daqifi-monitor
+daqifi-monitor --web-setup                       # asks for a password, shows the key
+daqifi-monitor --web --name monitor.example.com
 ```
 
 With `--name`, it listens on port 8788 for other computers. Put a proxy with HTTPS in front of it, and let only that proxy reach the port. Without `--name`, only the server itself can open the page.
 
-On the computer beside the board, run this once and give it the key. Then start the monitor again:
-
-```sh
-dotnet Daqifi.Monitor.dll --link https://monitor.example.com
-```
+On the computer beside the board, run the command for alerts from [Get started](docs/getting-started.md#5-get-a-message-when-something-is-wrong) once, but with `--link https://monitor.example.com` in place of `--alerts`. It asks for the key.
 
 ## When the card fails
 
@@ -91,11 +72,7 @@ The board goes on sampling when its card takes nothing, so it looks healthy. The
 
 Each recording is checked for gaps. "Complete" means that no sample is missing, except at most the last second.
 
-To get a message when something is wrong, run this once, and then start the monitor again:
-
-```sh
-dotnet Daqifi.Monitor.dll --alerts   # asks for a webhook address, for example of Slack
-```
+The monitor can also [send you a message](docs/getting-started.md#5-get-a-message-when-something-is-wrong), for example to Slack.
 
 The computer itself can't tell you that it has no power or no internet. The web version can.
 

@@ -28,7 +28,8 @@ public static class MonitorApp
         TimeProvider? time = null,
         TimeSpan? lookEvery = null,
         TimeSpan? reportEvery = null,
-        IAlertSender? alerts = null)
+        IAlertSender? alerts = null,
+        KeepAwake? awake = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
@@ -37,6 +38,7 @@ public static class MonitorApp
         builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
         builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(data, "recordings")));
         builder.Services.AddSingleton<MonitorEngine>();
+        builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
             new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
@@ -47,7 +49,7 @@ public static class MonitorApp
             s.GetRequiredService<IAlertSender>(),
             s.GetRequiredService<TimeProvider>()));
         builder.Services.AddHostedService(s => new MonitorLoop(
-            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
+            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), s.GetRequiredService<KeepAwake>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -91,7 +93,8 @@ public static class MonitorApp
     internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
     {
         // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
-        var builder = WebApplication.CreateSlimBuilder();
+        // .NET watches the whole content folder. Without a choice that is the folder of the start, and "/" for a service.
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Logging.AddFilter("Daqifi", LogLevel.Information);
         builder.Logging.AddSimpleConsole(c =>
@@ -99,6 +102,8 @@ public static class MonitorApp
             c.SingleLine = true;
             c.TimestampFormat = "yyyy-MM-dd HH:mm:ss ";
         });
+        // Does nothing unless Windows started this program as a service. The log is then in the Event Viewer.
+        builder.Services.AddWindowsService(o => o.ServiceName = "DAQiFi Monitor");
         builder.WebHost.ConfigureKestrel(k => k.Listen(address, port));
         return builder;
     }
@@ -243,7 +248,7 @@ public static class MonitorApp
     }
 
     /// <summary>Looks at the board once a minute, for as long as the program runs.</summary>
-    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
+    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, KeepAwake awake, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -252,6 +257,7 @@ public static class MonitorApp
             {
                 try
                 {
+                    awake.Set(engine.View().HasWork);
                     await engine.TickAsync(stoppingToken);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)

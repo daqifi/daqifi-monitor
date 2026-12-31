@@ -29,4 +29,4 @@ Answer one question: is the board well? The owner can be far away and reads this
 
 ## Decision
 
-The page has no password. Everyone in the owner's Tailscale network can open it, start and stop. The web version has a password ([Log in](log-in.md)).
+The page has no password. Everyone whom the Tailscale network lets through can open it, start and stop. In a shared network, the owner limits the access there. The web version has a password ([Log in](log-in.md)).

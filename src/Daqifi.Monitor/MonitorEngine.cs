@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Ports;
+using System.Text.Json.Serialization;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -32,6 +33,10 @@ public sealed record MonitorView(
 
     /// <summary>The samples of a recording that comes straight to this computer.</summary>
     public long? LiveRows { get; init; }
+
+    /// <summary>A recording should run, or a file of one has still to come.</summary>
+    [JsonIgnore]
+    public bool HasWork { get; init; }
 }
 
 /// <summary>How the card did since the start of the file, as far as the looks at it can tell.</summary>
@@ -168,6 +173,7 @@ public sealed class MonitorEngine : IDisposable
                 IsUsb = IsUsb,
                 CardTrouble = _saved.CardTrouble,
                 LiveRows = _live?.Rows,
+                HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
             };
         }
     }

@@ -1,0 +1,121 @@
+name: Packages
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "src/**"
+      - "packaging/**"
+      - ".github/workflows/packages.yml"
+      - "Directory.Build.props"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux, arch: x64, runner: ubuntu-24.04 }
+          - { system: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { system: windows, arch: x64, runner: windows-2025 }
+          - { system: mac, arch: arm64, runner: macos-15 }
+          - { system: mac, arch: x64, runner: macos-15-intel }
+    name: ${{ matrix.system }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the package, and one of a newer version for the test of an update
+        env:
+          SYSTEM: ${{ matrix.system }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          build() {
+            if [ "$SYSTEM" = windows ]; then
+              pwsh -NoProfile -File packaging/windows/build.ps1
+            else
+              sh "packaging/$SYSTEM/build.sh" "$ARCH"
+            fi
+          }
+          build
+          mkdir -p package newer
+          find out -maxdepth 1 -type f -exec mv {} package/ \;
+          perl -pi -e 's:<Version>.*</Version>:<Version>99.0.0</Version>:' src/Daqifi.Monitor/Daqifi.Monitor.csproj
+          build
+          find out -maxdepth 1 -type f -exec mv {} newer/ \;
+          git checkout src/Daqifi.Monitor/Daqifi.Monitor.csproj
+          ls -l package newer
+      - name: Install, record, update and remove
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: bash packaging/test.sh "$SYSTEM" package/* newer/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.system }}-${{ matrix.arch }}
+          path: package/*
+          if-no-files-found: error
+
+  # Raspberry Pi OS is a Debian with the same packages. These two have no systemd in the container, so only the program runs.
+  debian:
+    needs: build
+    strategy:
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:22.04"]
+    name: arm64 on ${{ matrix.image }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-linux-arm64
+          path: package
+      - env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/package:/package" "$IMAGE" sh -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -yqq /package/*.deb curl >/dev/null
+            runuser -u daqifi-monitor -- daqifi-monitor --demo --data /tmp/demo &
+            for i in $(seq 30); do curl -sf http://localhost:8787/api/state >/tmp/state && break; sleep 1; done
+            grep -q "\"serial\"\|\"host\"" /tmp/state'
+
+  # A tag makes a draft. A person reads it and publishes it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: package
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Daqifi.Monitor/Daqifi.Monitor.csproj)
+          [ "$TAG" = "v$version" ] || { echo "The tag is $TAG, but the version is $version."; exit 1; }
+          cd package
+          sha256sum -- * > SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "DAQiFi Monitor $version" --generate-notes -- *
