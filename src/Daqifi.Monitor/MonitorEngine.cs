@@ -661,19 +661,20 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>
     /// Null: the card was not lost, as far as the monitor knows. Else what the board noted about it, or nothing. Without
     /// a program on the USB cable, the board stops a while after it lost the card. After a loss of power it has no counters.
-    /// Another program can switch the card off too, so a stream that ended needs its proof or a note of the board.
+    /// Another program can switch the card off too, so a stream that ended needs its proof or a write error of its own.
+    /// The board counts those from zero for each stream, but its notes can be about an earlier recording.
     /// </summary>
     private async Task<string?> CardLossAsync(Board board, BoardStatus status, CancellationToken ct)
     {
         if (!status.StreamsElsewhere
-            && (_saved.Current is not { Mark: not null } || await board.IsCardOnAsync(ct)
-                || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 }))
+            && (_saved.Current is not { Mark: not null } current || await board.IsCardOnAsync(ct)
+                || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
+                || (counters.WriteErrors == 0 && await OwnCountersAsync(board, current, ct) is null)))
         {
             return null;
         }
 
-        var reason = await TryAsync(() => board.GetCardMessageAsync(ct)) ?? "";
-        return status.StreamsElsewhere || reason.Length > 0 || await OwnCountersAsync(board, _saved.Current!, ct) is not null ? reason : null;
+        return await TryAsync(() => board.GetCardMessageAsync(ct)) ?? "";
     }
 
     /// <summary>

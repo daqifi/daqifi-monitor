@@ -25,7 +25,7 @@ The owner must not trust a recording with gaps. So the monitor reads each one, a
 | The board had no power | Its file is here | Say that the end is missing. |
 | One of three files can't be read | The other two are here | Say that some files are still on the card, so nobody knows if it is complete. |
 | Another program ended the recording and streamed for a while | Our file is here | Give no number of missing samples. |
-| Our recording ended, and another program streamed for a while, all between two looks | Our file is here | Say that the board stopped by itself. Give no number of missing samples, and don't blame the card. |
+| Our recording ended, and another program streamed for a while, all between two looks | Our file is here | Say that the board stopped by itself. Give no number of missing samples, and don't blame the card, also after a write error in an earlier recording. |
 | The connection broke off during a recording without the card | The file is finished | Say that data is missing after it. |
 
 ## Not known yet

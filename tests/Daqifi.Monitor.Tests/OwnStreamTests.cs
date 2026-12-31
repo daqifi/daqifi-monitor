@@ -401,12 +401,22 @@ public class OwnStreamTests
     }
 
     [Theory(DisplayName = "INV-102: A stream of another program between two looks says nothing about our file")]
-    [InlineData(10, 0)]
-    [InlineData(20, 0)]
-    [InlineData(10, 1)]
-    public async Task A_stream_between_two_looks_says_nothing_about_our_file(int rate, int target)
+    [InlineData(10, 0, false)]
+    [InlineData(20, 0, false)]
+    [InlineData(10, 1, false)]
+    [InlineData(10, 1, true)]
+    public async Task A_stream_between_two_looks_says_nothing_about_our_file(int rate, int target, bool hadCardError)
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        if (hadCardError)
+        {
+            // The board keeps its note about this one until somebody reads it.
+            await setup.PassAsync(_minute);
+            setup.Board.FailWrite(TimeSpan.FromSeconds(8));
+            await setup.StopAsync();
+            await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        }
+
         await setup.PassAsync(_minute);
         setup.Time.Pass(_minute / 6);
         setup.Board.EndRecording();
@@ -425,7 +435,7 @@ public class OwnStreamTests
 
         await setup.PassAsync(TimeSpan.Zero);
 
-        var ours = Assert.Single(setup.Library.List());
+        var ours = setup.Library.List().MaxBy(r => r.Recording, StringComparer.Ordinal)!;
         Assert.Equal(HealthState.Gaps, ours.Health!.State);
         Assert.Contains("stopped by itself", ours.Health.Text);
         Assert.DoesNotContain("samples are missing", ours.Health.Text);
