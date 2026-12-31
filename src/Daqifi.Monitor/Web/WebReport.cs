@@ -8,7 +8,8 @@ namespace Daqifi.Monitor.Web;
 public sealed record OfferedRecording(string Name, long Size, string Crc32, RecordingHealth? Health = null);
 
 /// <summary>What the monitor sends once a minute.</summary>
-public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings);
+/// <param name="Boards">All boards of the monitor. Null: it is a monitor for one board.</param>
+public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, IReadOnlyList<NamedBoard>? Boards = null);
 
 /// <summary>The answer of the server: what it does not have yet, in the order of the offer.</summary>
 public sealed record WebWishes(IReadOnlyList<string> Missing);
@@ -36,10 +37,10 @@ public sealed class WebDesk
     private readonly DateTimeOffset _startedAt;
     private WebState _state;
 
-    public WebDesk(string path, RecordingLibrary library, IAlertSender alerts, TimeProvider time)
+    public WebDesk(string path, RecordingLibrary library, IAlertSender alerts, TimeProvider time, Func<string?> name)
     {
         (_path, _library, _time) = (path, library, time);
-        _alarms = new Alarms(alerts, time, () => null, () => State.Alarms, a => Change(s => s with { Alarms = a }));
+        _alarms = new Alarms(alerts, time, name, () => State.Alarms, a => Change(s => s with { Alarms = a }));
         _startedAt = time.GetUtcNow();
         try
         {

@@ -1,29 +1,38 @@
+![DAQiFi Monitor: record at the bench, read the results from anywhere](.github/images/readme-banner.webp)
+
 # DAQiFi Monitor
 
-Records on a DAQiFi Nyquist board, and brings the recordings to you wherever you are.
+[![Checks](https://img.shields.io/github/actions/workflow/status/daqifi/daqifi-monitor/test.yml?style=flat-square&label=checks&branch=main)](https://github.com/daqifi/daqifi-monitor/actions)
+[![status: beta](https://img.shields.io/badge/status-beta-0083B7?style=flat-square)](#what-to-expect)
+[![.NET: 10](https://img.shields.io/badge/.NET-10-0083B7?style=flat-square)](https://dotnet.microsoft.com/download/dotnet/10.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0083B7?style=flat-square)](LICENSE)
 
-The board writes to its own SD card, so a recording goes on when the network fails. A small program on a computer collects the files, over a USB cable or the network. You open its page on your phone or on another computer.
+**[Start it](#start-it)** · **[Use it from anywhere](#use-it-from-anywhere)** · **[What to expect](#what-to-expect)** · **[Report a problem](https://github.com/daqifi/daqifi-monitor/issues)** · **[daqifi.com](https://daqifi.com/)**
 
-This is an early version. [What we know](docs/evidence.md) says what was tested.
+DAQiFi Monitor records on a [DAQiFi Nyquist](https://daqifi.com/) for hours or days, and brings the recordings to you
+wherever you are. The board writes to its own SD card, so a recording goes on when the network fails. A small program on
+a computer collects the files over USB or the network, and you open its page on your phone or on another computer.
+
+![The page of DAQiFi Monitor: the board is recording, and a finished recording shows a chart of each input](.github/images/recordings.webp)
+
+## What it does
+
+- **Keeps recording.** After a restart of the board or a card that fails, it starts the recording again.
+- **Checks every file.** It looks for gaps. "Complete" means that no sample is missing, except at most the last second.
+- **Tells you when something is wrong.** It sends a message to Slack or another webhook.
+- **Shares a recording.** One file with the charts opens in any browser, and you can send it by email.
 
 ## Start it
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), or its ASP.NET Core runtime for the packaged version, and a board with firmware 3.10.0 or newer and an SD card (FAT32). Connect it with a USB cable if you can, or over WiFi.
+**[Get started](docs/getting-started.md)** has the steps for Windows, Mac, Linux and Raspberry Pi, from the download to the page on your phone. You need firmware 3.10.0 or newer and an SD card (FAT32) in the board.
+
+To try it without a board, run it from this repository. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ```sh
-dotnet run --project src/Daqifi.Monitor -- --demo   # a look at it, with a simulated board
-dotnet run --project src/Daqifi.Monitor             # with your board
+dotnet run --project src/Daqifi.Monitor -- --demo
 ```
 
-Open <http://localhost:8787>, choose "Find boards" and connect. Recordings and settings are in the folder `DAQiFi Monitor` in your home folder.
-
-On a Mac, `start.command` of the packaged version starts it and keeps the Mac awake until you close the window. To have it start at each login, install it. In Terminal, in the unpacked folder:
-
-```sh
-sh install.command     # also updates it; uninstall.command takes it away
-```
-
-It needs a login: after a restart of a Mac with FileVault, nothing runs until someone logs in.
+Open <http://localhost:8787>. Without `--demo`, it looks after your own board, for as long as the terminal is open.
 
 ## Use a USB cable if you can
 
@@ -31,23 +40,9 @@ With firmware 3.10.0, the SD card can have write errors while the WiFi module of
 
 Over WiFi only, the module has to stay on. The monitor notices a card that fails, but it can't prevent it.
 
-## When the card fails
-
-The board goes on sampling when its card takes nothing, so it looks healthy. The monitor compares its counters every minute. When the card fails, it copies what is there, opens the card anew and starts the next file. After three failures, or after the first one without a USB cable, the samples come straight to the computer for an hour, and then the card gets another try.
-
-Each recording is checked for gaps. "Complete" means that no sample is missing, except at most the last second.
-
-To get a message when something is wrong, run this once, and then start the monitor again:
-
-```sh
-dotnet Daqifi.Monitor.dll --alerts   # asks for a webhook address, for example of Slack
-```
-
-The computer itself can't tell you that it has no power or no internet. The web version can.
-
 ## Use it from anywhere
 
-The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices, and to nobody else:
+The page is only on the computer that runs the monitor, and it has no password. [Tailscale](https://tailscale.com) brings it to your other devices. If other people are in your Tailscale network, first [limit the access](https://tailscale.com/kb/1018/acls) to your own devices, because whoever reaches the page can also stop a recording. Then run:
 
 ```sh
 tailscale serve --bg 8787
@@ -59,22 +54,27 @@ It prints an address that ends in `.ts.net`. Open it on a phone that is signed i
 
 The web version is the same program on a server. The monitor sends its state and its recordings there, and you open the page with a password. It shows, but does not control the board. It sends an alert when a recording should run and something is wrong for 15 minutes, also when the computer beside the board has no power.
 
-On the server, set it up and start it:
+On the server, a computer with Linux, install the `.deb` package and turn its own service off. Then set up the web version and start it:
 
 ```sh
-dotnet Daqifi.Monitor.dll --web-setup                       # asks for a password, shows the key
-dotnet Daqifi.Monitor.dll --web --name monitor.example.com
+sudo systemctl disable --now daqifi-monitor
+daqifi-monitor --web-setup                       # asks for a password, shows the key
+daqifi-monitor --web --name monitor.example.com
 ```
 
 With `--name`, it listens on port 8788 for other computers. Put a proxy with HTTPS in front of it, and let only that proxy reach the port. Without `--name`, only the server itself can open the page.
 
-On the computer beside the board, run this once and give it the key. Then start the monitor again:
+On the computer beside the board, run the command for alerts from [Get started](docs/getting-started.md#5-get-a-message-when-something-is-wrong) once, but with `--link https://monitor.example.com` in place of `--alerts`. It asks for the key.
 
-```sh
-dotnet Daqifi.Monitor.dll --link https://monitor.example.com
-```
+## When the card fails
 
-This is a first version. It has not run on a public server yet.
+The board goes on sampling when its card takes nothing, so it looks healthy. The monitor compares its counters every minute. When the card fails, it copies what is there, opens the card anew and starts the next file. After three failures, or after the first one without a USB cable, the samples come straight to the computer for an hour, and then the card gets another try.
+
+Each recording is checked for gaps. "Complete" means that no sample is missing, except at most the last second.
+
+The monitor can also [send you a message](docs/getting-started.md#5-get-a-message-when-something-is-wrong), for example to Slack.
+
+The computer itself can't tell you that it has no power or no internet. The web version can.
 
 ## Share a recording
 
@@ -101,3 +101,20 @@ dotnet test
 ```
 
 No test needs a board. `src/Daqifi.Monitor/Simulation/SimulatedBoard.cs` follows the rules of firmware 3.10.0. `MonitorEngine` decides what happens and when, `Boards/Board.cs` has the commands of the board, and `Recordings/RecordingLibrary.cs` keeps the files. Files are read and exported with [Daqifi.Core](https://github.com/daqifi/daqifi-core).
+
+## The DAQiFi family
+
+| Project | What it is |
+| --- | --- |
+| [DAQiFi App](https://github.com/daqifi/daqifi-app) | See, record and analyze live signals on Windows, macOS, Linux, Android and iOS |
+| [DAQiFi Live](https://github.com/daqifi/daqifi-live) | The same signals in a web page, with nothing to install: [live.daqifi.com](https://live.daqifi.com/) |
+| **DAQiFi Monitor** (this repository) | Long recordings on the device, collected for you and readable from anywhere (beta) |
+| [DAQiFi Core](https://github.com/daqifi/daqifi-core) | The .NET SDK, and an MCP server for AI assistants |
+| [DAQiFi Python](https://github.com/daqifi/daqifi-python-core) | The Python library, with notebooks, Home Assistant and Node-RED |
+| [DAQiFi for LabVIEW](https://github.com/daqifi/daqifi-labview) | VIs for LabVIEW |
+| [Nyquist Firmware](https://github.com/daqifi/daqifi-nyquist-firmware) | The firmware that runs on every Nyquist |
+| [Nyquist Hardware](https://github.com/daqifi/daqifi-nyquist-hardware) | Open schematics |
+
+---
+
+Made by [DAQiFi](https://daqifi.com/) · [Contact](https://daqifi.com/contact) · [MIT license](LICENSE)

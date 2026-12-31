@@ -41,9 +41,9 @@ public sealed class WebAppTests : IAsyncLifetime
     private string _key = null!;
     private WebApplication _app = null!;
 
-    private WebDesk Desk => _app.Services.GetRequiredService<WebDesk>();
+    private WebDesk Desk => _app.Services.GetRequiredService<WebFleet>().First.Desk;
 
-    private RecordingLibrary Library => _app.Services.GetRequiredService<RecordingLibrary>();
+    private RecordingLibrary Library => _app.Services.GetRequiredService<WebFleet>().First.Library;
 
     public async Task InitializeAsync()
     {

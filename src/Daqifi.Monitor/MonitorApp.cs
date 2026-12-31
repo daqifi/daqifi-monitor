@@ -17,6 +17,17 @@ public sealed record NewBoard(string? Host, int? Port, string? Name);
 
 public sealed record BoardName(string? Name);
 
+/// <summary>A board in the list of all boards.</summary>
+/// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
+public sealed record BoardLine(
+    int Id, string Name, string? GivenName, string? Host, string? Problem, DateTimeOffset? LastSeenAt, RecordingPlan? Plan,
+    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent)
+{
+    public static BoardLine Of(int id, string name, string? givenName, MonitorView? view, bool isSilent = false) => new(
+        id, name, givenName, view?.Host, view?.Problem, view?.LastSeenAt, view?.Plan, view?.Activity, view?.CardTrouble,
+        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent);
+}
+
 /// <summary>
 /// The web server. It listens on this computer only, and Tailscale brings the page to the phone. So there is no
 /// password, but a page of another site must not get at the board through the browser of the user.
@@ -58,9 +69,14 @@ public static class MonitorApp
         {
             // A long file takes its time. The reports have a limit of their own.
             var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
-            builder.Services.AddHostedService(s => new WebSender(
-                link, s.GetRequiredService<Fleet>().Stations[0].Engine, s.GetRequiredService<Fleet>().Stations[0].Library, http,
-                reportEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<WebSender>>()));
+            var reports = reportEvery ?? TimeSpan.FromMinutes(1);
+            builder.Services.AddHostedService(s =>
+            {
+                var fleet = s.GetRequiredService<Fleet>();
+                return new FleetSender(fleet, station => new WebSender(
+                    link, station.Engine, station.Library, http, reports, s.GetRequiredService<ILogger<WebSender>>(),
+                    station.Id, () => fleet.Stations.Select(b => new NamedBoard(b.Id, b.Name)).ToList()), reports);
+            });
         }
 
         var app = builder.Build();
@@ -72,7 +88,7 @@ public static class MonitorApp
         foreach (var board in new[] { app.MapGroup(""), app.MapGroup("/at/{board}") })
         {
             MapApi(board, app.Lifetime.ApplicationStopping);
-            MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)!.Library);
+            MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)?.Library);
         }
 
 
@@ -185,26 +201,7 @@ public static class MonitorApp
     private static void MapFleet(WebApplication app)
     {
         var running = app.Lifetime.ApplicationStopping;
-        app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s =>
-        {
-            var view = s.Engine.View();
-            return new
-            {
-                s.Id,
-                s.Name,
-                s.GivenName,
-                view.Host,
-                view.Online,
-                view.Problem,
-                view.LastSeenAt,
-                view.Plan,
-                view.Activity,
-                view.CardTrouble,
-                IsRecording = view.Board?.Recording ?? false,
-                StreamsElsewhere = view.Board?.StreamsElsewhere ?? false,
-                IsInDoubt = view.Current?.IsInDoubt ?? false,
-            };
-        })));
+        app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View()))));
         app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
             (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
         app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
@@ -244,23 +241,23 @@ public static class MonitorApp
             ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
             : host!;
 
-    internal static void MapRecordings(IEndpointRouteBuilder app, Func<HttpContext, RecordingLibrary> libraryOf)
+    internal static void MapRecordings(IEndpointRouteBuilder app, Func<HttpContext, RecordingLibrary?> libraryOf)
     {
         app.MapGet("/api/recordings/{name}", (string name, HttpContext context) =>
-            libraryOf(context) is var library && library.Find(name) is { } info
+            libraryOf(context) is { } library && library.Find(name) is { } info
                 ? Results.File(library.PathOf(info.Name), "application/octet-stream", info.Name, enableRangeProcessing: true)
                 : Results.NotFound());
         app.MapGet("/api/recordings/{name}/preview", async (string name, HttpContext context, CancellationToken ct) =>
-            libraryOf(context) is var library && library.Find(name) is { } info ? Results.Ok(await library.GetPreviewAsync(info, ct)) : Results.NotFound());
+            libraryOf(context) is { } library && library.Find(name) is { } info ? Results.Ok(await library.GetPreviewAsync(info, ct)) : Results.NotFound());
         app.MapGet("/api/recordings/{name}/page", async (string name, HttpContext context, CancellationToken ct) =>
-            libraryOf(context) is var library && library.Find(name) is { } info
+            libraryOf(context) is { } library && library.Find(name) is { } info
                 ? Results.File(
                     Encoding.UTF8.GetBytes(SharedPage.ForFile(await SharedRecording.FromAsync(library, info, ct))),
                     "text/html; charset=utf-8",
                     Path.GetFileNameWithoutExtension(info.Name) + ".html")
                 : Results.NotFound());
         app.MapGet("/api/recordings/{name}/csv", (string name, HttpContext context) =>
-            libraryOf(context) is var library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
+            libraryOf(context) is { } library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
     }
 
     internal static async Task SendCsvAsync(RecordingInfo? info, RecordingLibrary library, HttpContext context)

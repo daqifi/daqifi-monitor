@@ -50,7 +50,7 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\DAQiFi Monitor.url"; IconFilename
 Name: desktop; Description: "Put an icon on the desktop"
 
 [Run]
-Filename: "{app}\DAQiFi Monitor.url"; Description: "Open DAQiFi Monitor"; Flags: postinstall shellexec skipifsilent nowait
+Filename: "{app}\DAQiFi Monitor.url"; Description: "Open DAQiFi Monitor"; Flags: postinstall shellexec skipifsilent nowait; Check: IsRunning
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" remove"; Flags: runhidden; RunOnceId: "service"
@@ -62,6 +62,17 @@ Type: files; Name: "{app}\DAQiFi Monitor.url"
 FinishedLabel=[name] runs now, and starts with the computer. Its page is at http://localhost:8787
 
 [Code]
+const
+  NotRunning = 'DAQiFi Monitor is installed, but does not run. Does another program use port 8787? The reason is in the Event Viewer, under Windows Logs, Application.';
+
+var
+  HasFailed: Boolean;
+
+function IsRunning: Boolean;
+begin
+  Result := not HasFailed;
+end;
+
 function Service(Action, Script: String): Integer;
 begin
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
@@ -83,8 +94,25 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     if Service('install', ExpandConstant('{app}\service.ps1')) <> 0 then
-      SuppressibleMsgBox('DAQiFi Monitor is installed, but did not start. The reason is in the Event Viewer, under Windows Logs, Application.',
-        mbError, MB_OK, IDOK);
+    begin
+      HasFailed := True;
+      SuppressibleMsgBox(NotRunning, mbError, MB_OK, IDOK);
+    end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and HasFailed then
+    WizardForm.FinishedLabel.Caption := NotRunning;
+end;
+
+{ For an installation without windows, which nobody watches. }
+function GetCustomSetupExitCode: Integer;
+begin
+  if HasFailed then
+    Result := 1
+  else
+    Result := 0;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

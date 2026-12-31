@@ -23,11 +23,17 @@ if ($Action -eq 'remove') {
 
 if ($Action -eq 'install') {
     $program = Join-Path $PSScriptRoot 'program\Daqifi.Monitor.exe'
-    New-Item -ItemType Directory -Force $data, (Join-Path $data 'recordings') | Out-Null
+    $recordings = Join-Path $data 'recordings'
+    New-Item -ItemType Directory -Force $recordings | Out-Null
     # The settings can hold the address for alerts and a key. Everybody here may read the recordings, as on the page.
     # S-1-5-18 is the system, 32-544 the administrators, 19 the account of the service and 32-545 the users.
-    Invoke-Tool icacls.exe @($data, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-19:(OI)(CI)M')
-    Invoke-Tool icacls.exe @((Join-Path $data 'recordings'), '/grant:r', '*S-1-5-32-545:(OI)(CI)RX')
+    # Whatever was allowed on the folder or on a file in it before is gone after this.
+    $rights = New-Object System.Security.AccessControl.DirectorySecurity
+    $rights.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)')
+    Set-Acl -LiteralPath $data -AclObject $rights
+    Invoke-Tool icacls.exe @("$data\*", '/setowner', '*S-1-5-32-544', '/T', '/L', '/Q')
+    Invoke-Tool icacls.exe @("$data\*", '/reset', '/T', '/L', '/Q')
+    Invoke-Tool icacls.exe @($recordings, '/grant:r', '*S-1-5-32-545:(OI)(CI)RX')
 
     if (-not $service) {
         $account = New-Object System.Management.Automation.PSCredential('NT AUTHORITY\LocalService', (New-Object System.Security.SecureString))
@@ -47,5 +53,13 @@ if ($Action -eq 'install') {
     New-NetFirewallRule -DisplayName $rule -Direction Inbound -Program $program -Protocol UDP -RemoteAddress LocalSubnet -Action Allow | Out-Null
 
     # After an update, one that the owner has switched off stays off.
-    if ((Get-Service $name).StartType -ne 'Disabled') { Start-Service $name }
+    if ((Get-Service $name).StartType -ne 'Disabled') {
+        Start-Service $name
+        $until = (Get-Date).AddMinutes(1)
+        do {
+            Start-Sleep 1
+            try { $page = (Invoke-WebRequest 'http://localhost:8787/' -UseBasicParsing -TimeoutSec 5).Content } catch { $page = '' }
+        } until ($page -like '*<title>DAQiFi Monitor</title>*' -or (Get-Date) -gt $until)
+        if ($page -notlike '*<title>DAQiFi Monitor</title>*') { throw 'The page does not come.' }
+    }
 }

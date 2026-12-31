@@ -25,6 +25,6 @@ Answer one question on a phone: does each board do what it should?
 | The page shows the second board | The owner stops the recording | Stop only that one. |
 | There is one board | The owner opens the page | Show the page as before, without a list. |
 
-## Limit
+## On the web version
 
-The web version shows only the first board for now.
+The web version has the same list. Its rules are in [Show the overview on the web](show-web-overview.md).

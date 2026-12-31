@@ -75,7 +75,7 @@ async function refresh() {
     }
     if (!answer.ok) throw new Error();
     const news = await answer.json();
-    const boards = news.web ? [] : await fetch('api/fleet').then(r => r.json());
+    const boards = await fetch('api/fleet').then(r => r.json());
     // The owner can have chosen another board since the question.
     if (board !== chosenBoard()) return;
     [state, fleet] = [news, boards];
@@ -118,8 +118,8 @@ function render() {
   for (const button of document.querySelectorAll('#add-section button')) button.disabled = busy > 0 || lost;
 }
 
-const needsHelp = b => !!(b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
-const doing = b => b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
+const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
+const doing = b => b.isSilent ? 'The monitor is silent' : b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
   : b.isInDoubt ? 'In use, perhaps by another program'
     : b.plan && b.cardTrouble ? 'The SD card is in trouble'
       : b.activity ? b.activity.text
@@ -131,7 +131,7 @@ function renderFleet() {
   const several = fleet.length > 1;
   const shown = fleet.find(b => String(b.id) === chosenBoard()) ?? fleet[0];
   $('fleet-section').hidden = $('remove').hidden = $('board-name').hidden = !several;
-  $('add-section').hidden = !state.monitor.host;
+  $('add-section').hidden = !!state.web || !state.monitor.host;
   const troubled = fleet.filter(needsHelp).length;
   $('fleet-headline').textContent = troubled ? `${troubled} of ${fleet.length} boards ${troubled === 1 ? 'needs' : 'need'} attention` : `${fleet.length} boards, all well`;
   $('board-name').textContent = shown?.name ?? '';
@@ -156,6 +156,7 @@ function renderWeb() {
   const lost = !$('lost').hidden;
   const old = isSilent && !!m;
   const link = $('link');
+  renderFleet();
   link.textContent = lost ? 'No connection' : !m ? 'No monitor' : isSilent ? 'Monitor silent' : !m.host ? 'No board' : m.online ? 'Board online' : 'Board offline';
   link.className = 'chip' + (lost || old || m?.problem ? ' problem' : m?.online ? ' good' : '');
   $('no-report').hidden = !!m;
@@ -349,7 +350,7 @@ function renderShares() {
   list('shares', shares, s => [s.id, day(s.until)], s => {
     const item = make('li', null, { class: 'row' });
     const end = make('button', 'End', { type: 'button', 'aria-label': `End the link to ${s.name}` });
-    end.addEventListener('click', () => act('shares-answer', () => ask('api/unshare', { id: s.id })));
+    end.addEventListener('click', () => act('shares-answer', () => ask(at('api/unshare'), { id: s.id })));
     item.append(make('span', `${s.name}, until ${day(s.until)}`), end);
     return item;
   });

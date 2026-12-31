@@ -16,30 +16,22 @@ if [ ! -f "$from/Daqifi.Monitor" ]; then
   exit 1
 fi
 
-launchctl bootout "$service" 2>/dev/null || true
-tries=0
-while curl -s -o /dev/null http://127.0.0.1:8787/; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 60 ]; then
-    echo "Another program uses port 8787. If DAQiFi Monitor runs in a window, close it. Then run this again."
-    exit 1
-  fi
-  sleep 1
-done
+# An installation that broke off has left the old program there.
+if [ -d "$home/app.old" ] && [ ! -d "$home/app" ]; then mv "$home/app.old" "$home/app"; fi
 
+# First make sure that the new program runs here. Until then, the old one goes on.
 # A program that starts by itself can't ask for access to Downloads, so it gets its own folder.
 rm -rf "$home/app.new"
 mkdir -p "$home/app.new" "$(dirname "$agent")" "$(dirname "$log")"
 cp -R "$from/." "$home/app.new/"
 xattr -dr com.apple.quarantine "$home/app.new" 2>/dev/null || true
-rm -rf "$home/app"
-mv "$home/app.new" "$home/app"
-if ! "$home/app/Daqifi.Monitor" --help >/dev/null; then
-  echo "This package does not run on this Mac. Take the one for $(uname -m)."
+if ! "$home/app.new/Daqifi.Monitor" --help >/dev/null; then
+  rm -rf "$home/app.new"
+  echo "This package does not run on this Mac. Take the one for $(uname -m). Nothing has changed."
   exit 1
 fi
 
-cat > "$home/app/run.sh" <<'RUN'
+cat > "$home/app.new/run.sh" <<'RUN'
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
 # Awake as long as this process lives. The display may turn off.
@@ -70,24 +62,55 @@ cat > "$agent" <<PLIST
 </plist>
 PLIST
 
-# Right after a stop, macOS can refuse to start the same program again.
+stop() { launchctl bootout "$service" 2>/dev/null || true; }
+page() { curl -s http://127.0.0.1:8787/; }
+
+start() {
+  # Right after a stop, macOS can refuse to start the same program again.
+  tries=0
+  until launchctl bootstrap "gui/$(id -u)" "$agent"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 10 ]; then return 1; fi
+    sleep 3
+  done
+  tries=0
+  until page | grep -q '<title>DAQiFi Monitor</title>'; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 60 ]; then return 1; fi
+    sleep 1
+  done
+}
+
+stop
 tries=0
-until launchctl bootstrap "gui/$(id -u)" "$agent"; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 10 ]; then
-    echo "macOS did not start DAQiFi Monitor. Log out and in again, or restart the Mac."
-    exit 1
-  fi
-  sleep 3
-done
-tries=0
-until curl -s http://127.0.0.1:8787/ | grep -q '<title>DAQiFi Monitor</title>'; do
+while page >/dev/null; do
   tries=$((tries + 1))
   if [ "$tries" -ge 60 ]; then
-    echo "DAQiFi Monitor did not start. The reason is at the end of: $log"
+    rm -rf "$home/app.new"
+    if [ -d "$home/app" ]; then launchctl bootstrap "gui/$(id -u)" "$agent" || true; fi
+    echo "Another program uses port 8787. If DAQiFi Monitor runs in a window, close it. Then run this again."
     exit 1
   fi
   sleep 1
 done
+
+rm -rf "$home/app.old"
+if [ -d "$home/app" ]; then mv "$home/app" "$home/app.old"; fi
+mv "$home/app.new" "$home/app"
+if ! start; then
+  echo "DAQiFi Monitor did not start. The reason is at the end of: $log"
+  if [ -d "$home/app.old" ]; then
+    stop
+    rm -rf "$home/app"
+    mv "$home/app.old" "$home/app"
+    if start; then
+      echo "The version from before runs again."
+    else
+      echo "The version from before did not start either. Restart the Mac."
+    fi
+  fi
+  exit 1
+fi
+rm -rf "$home/app.old"
 echo "DAQiFi Monitor runs, and starts at each login. Its page: http://localhost:8787"
 echo "If you quit it, it comes back. To stop it for good, run uninstall.command."
