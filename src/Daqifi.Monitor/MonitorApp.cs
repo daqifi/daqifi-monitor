@@ -17,6 +17,9 @@ public sealed record NewBoard(string? Host, int? Port, string? Name);
 
 public sealed record BoardName(string? Name);
 
+/// <param name="Address">Empty: send no alerts.</param>
+public sealed record AlertAddress(string? Address);
+
 /// <summary>A board in the list of all boards.</summary>
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
@@ -54,10 +57,11 @@ public static class MonitorApp
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(options.NoSearch ? new NoFinder() : finder ?? new BoardFinder());
         builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
-        builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
-            PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
+        builder.Services.AddSingleton(s => new AlertDesk(
+            MonitorAlerts.SettingsPath(options),
             new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
             s.GetRequiredService<ILogger<WebhookAlertSender>>()));
+        builder.Services.AddSingleton(s => alerts ?? s.GetRequiredService<AlertDesk>());
         builder.Services.AddSingleton(s => new Fleet(
             data,
             s.GetRequiredService<IBoardFinder>(),
@@ -208,6 +212,8 @@ public static class MonitorApp
         app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View()))));
         app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
             (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
+        app.MapGet("/api/alerts", (AlertDesk alerts) => Results.Ok(new { alerts.Host }));
+        app.MapPost("/api/alerts", (AlertAddress address, AlertDesk alerts) => DoAsync(() => alerts.SetAsync(address.Address, running)));
         app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
         {
             Station? added = null;

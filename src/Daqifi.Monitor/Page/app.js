@@ -7,6 +7,7 @@ let showAll = false;
 let busy = 0;
 let fleet = [];
 
+let alertsTo; // The server that gets the messages, null for none. Undefined: not asked yet.
 let shown = null; // The number of the board on the page.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -87,6 +88,7 @@ async function refresh() {
     // The owner can have chosen another board since the question.
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
+    if (!news.web && alertsTo === undefined) await askForAlerts();
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -122,8 +124,9 @@ function render() {
   for (const button of document.querySelectorAll('.actions button, #start, #address-section button, #card-section button')) {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
+  renderAlerts();
   // A long file of one board is no reason to wait with another one.
-  for (const button of document.querySelectorAll('#add-section button')) button.disabled = busy > 0 || lost;
+  for (const button of document.querySelectorAll('#add-section button, #alerts-section button')) button.disabled = busy > 0 || lost;
 }
 
 const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
@@ -486,6 +489,30 @@ const search = (listId, answerId, verb, use) => act(answerId, async () => {
 });
 $('find').addEventListener('click', () => search('found', 'address-answer', 'Connect', board => ask(at('api/board'), board)));
 $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
+
+async function askForAlerts() {
+  const answer = await fetch('api/alerts');
+  if (answer.ok) alertsTo = (await answer.json()).host;
+}
+function renderAlerts() {
+  $('alerts-section').hidden = alertsTo === undefined;
+  $('alerts-now').textContent = alertsTo ?? 'off';
+  $('alerts-off').hidden = !alertsTo;
+}
+const setAlerts = (address, done) => act('alerts-answer', async () => {
+  say('alerts-done', null);
+  await ask('api/alerts', { address });
+  $('alerts-address').value = '';
+  await askForAlerts();
+  say('alerts-done', done);
+});
+$('alerts-form').addEventListener('submit', e => {
+  e.preventDefault();
+  setAlerts($('alerts-address').value.trim(), 'Saved. A test message is on its way to you.');
+});
+$('alerts-off').addEventListener('click', () => {
+  if (window.confirm('Send no more messages when something is wrong?')) setAlerts(null, 'The monitor sends no more messages.');
+});
 
 // Nothing of the board before may stay on the page.
 function clearPage() {

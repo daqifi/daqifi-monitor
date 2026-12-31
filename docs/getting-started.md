@@ -78,7 +78,9 @@ In a shared network, check from the account of someone else that the page does n
 
 ## 5. Get a message when something is wrong
 
-You need a webhook address, for example [from Slack](https://api.slack.com/messaging/webhooks). Run the command for your computer. It asks for the address.
+You need a webhook address, for example [from Slack](https://api.slack.com/messaging/webhooks). On the page, open "Messages when something is wrong", enter the address and choose "Send a test and save". A test message has to arrive.
+
+You can also do it on the command line. The command asks for the address:
 
 | Computer | Command |
 | --- | --- |

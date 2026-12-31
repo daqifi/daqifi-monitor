@@ -49,22 +49,11 @@ public sealed class MonitorAlerts
             return;
         }
 
-        if (!WebAddress.IsSafe(address))
-        {
-            throw new MonitorException("The address for alerts has to start with https://.");
-        }
-
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        try
-        {
-            await (sender ?? new WebhookAlertSender(address, http, Microsoft.Extensions.Logging.Abstractions.NullLogger<WebhookAlertSender>.Instance))
-                .SendAsync("DAQiFi Monitor: this is a test. Alerts about a recording come here.", CancellationToken.None);
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
-        {
-            throw new MonitorException($"The test message did not go out, so the address is not kept. {e.Message}");
-        }
-
+        await AlertDesk.TryAsync(
+            address,
+            sender ?? new WebhookAlertSender(address, http, Microsoft.Extensions.Logging.Abstractions.NullLogger<WebhookAlertSender>.Instance),
+            CancellationToken.None);
         PrivateFile.Write(SettingsPath(options), new AlertSettings(address));
         output.WriteLine("\nA test message is on its way. From its next start, the monitor sends its alerts there.");
     }
