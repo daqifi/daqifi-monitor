@@ -506,6 +506,7 @@ const setAlerts = (address, done) => act('alerts-answer', async () => {
   await ask('api/alerts', { address });
   $('alerts-address').value = '';
   await askForAlerts();
+  renderAlerts();
   say('alerts-done', done);
 });
 $('alerts-form').addEventListener('submit', e => {

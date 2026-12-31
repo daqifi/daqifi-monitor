@@ -237,6 +237,14 @@ test('INV-119, INV-120, INV-122: messages are set up on the page, and an address
   await page.getByText('is in a private network').waitFor();
   assert.equal(await page.locator('#alerts-now').textContent(), 'off');
 
+  // The new address shows at once, and does not wait for the next answer about the board.
+  let goOn;
+  const held = new Promise(resolve => { goOn = resolve; });
+  await page.route('**/api/state', async route => {
+    await held;
+    await route.continue();
+  });
+
   // No test sends anything to the internet, so the answer of the monitor is made up here.
   let host = null;
   await page.route('**/api/alerts', async route => {
@@ -253,6 +261,7 @@ test('INV-119, INV-120, INV-122: messages are set up on the page, and an address
   await page.getByText('Saved. A test message is on its way').waitFor();
   assert.equal(await page.locator('#alerts-now').textContent(), 'hooks.example.com');
   assert.equal(await page.locator('#alerts-address').inputValue(), '');
+  goOn();
 
   page.on('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Turn messages off' }).click();
