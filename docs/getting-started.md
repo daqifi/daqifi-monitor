@@ -96,6 +96,6 @@ You need a webhook address, for example [from Slack](https://api.slack.com/messa
 
 ## Update or remove it
 
-To update, install the newer file in the same way. A recording to the SD card goes on during the update. On Windows, the page can then ask you if the recording is yours.
+To update, install the newer file in the same way. A recording to the SD card goes on during the update.
 
 To remove it, use "Installed apps" on Windows, `uninstall.command` on a Mac, and `sudo apt remove daqifi-monitor` on Linux. The recordings stay on the computer.

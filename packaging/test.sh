@@ -128,15 +128,9 @@ if [ "$system" = windows ]; then
 fi
 
 say "Stop, and collect the file"
-if [ "$(send stop '{}')" != 200 ]; then
-  cat "$work/answer"
-  # After its own restart on Windows, the monitor can't prove that the recording is its own.
-  [ "$system" = windows ] || fail "the stop was refused"
-  do_it stop-anyway '{}'
-  wait_for "the file does not come" sh -c "curl -s $page/api/state | jq -e '[.recordings[] | select(.label == \"Package test\")] | length == 1'"
-else
-  wait_for "the file is not complete" is_complete
-fi
+# Also after a restart, the monitor has to know that this recording is its own.
+do_it stop '{}'
+wait_for "the file is not complete" is_complete
 state $page | jq '.recordings'
 
 say "Remove"

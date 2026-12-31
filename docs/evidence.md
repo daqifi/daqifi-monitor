@@ -93,7 +93,7 @@ One unreadable file of a recording was tested with the simulated board only.
 
 Each change of the program or its packages runs this with the simulated board: install the package, record with the installed program, install a newer version during the recording, collect the file and remove the program. The recording has to be there at the end. On 2026-12-31 it passed on Windows Server 2025 and on Ubuntu 24.04 for x64 and Arm.
 
-On Windows, the monitor can't prove after its update that the recording is its own, and asks the owner. Windows listed the request to stay awake during the recording.
+Until version 0.4.0, the monitor could not prove on Windows that a recording was its own after an update, and asked the owner. Windows listed the request to stay awake during the recording.
 
 That test found a start that took more than 90 seconds. A service starts in the folder `/`, and .NET put a watch on every folder of the disk. The monitor now starts in less than a second there.
 
