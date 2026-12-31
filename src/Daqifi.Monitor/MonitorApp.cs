@@ -13,6 +13,10 @@ public sealed record BoardAddress(string? Host, int? Port);
 
 public sealed record CardPath(string? Path);
 
+public sealed record NewBoard(string? Host, int? Port, string? Name);
+
+public sealed record BoardName(string? Name);
+
 /// <summary>
 /// The web server. It listens on this computer only, and Tailscale brings the page to the phone. So there is no
 /// password, but a page of another site must not get at the board through the browser of the user.
@@ -35,36 +39,42 @@ public static class MonitorApp
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(finder ?? new BoardFinder());
-        builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
-        builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(data, "recordings")));
-        builder.Services.AddSingleton<MonitorEngine>();
         builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
             new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
             s.GetRequiredService<ILogger<WebhookAlertSender>>()));
-        builder.Services.AddSingleton(s => new MonitorAlerts(
-            Path.Combine(data, "alarms.json"),
-            s.GetRequiredService<MonitorEngine>(),
+        builder.Services.AddSingleton(s => new Fleet(
+            data,
+            s.GetRequiredService<IBoardFinder>(),
+            s.GetRequiredService<TimeProvider>(),
             s.GetRequiredService<IAlertSender>(),
-            s.GetRequiredService<TimeProvider>()));
-        builder.Services.AddHostedService(s => new MonitorLoop(
-            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), s.GetRequiredService<KeepAwake>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
+            s.GetRequiredService<KeepAwake>(),
+            lookEvery ?? TimeSpan.FromMinutes(1),
+            s.GetRequiredService<ILogger<MonitorEngine>>()));
+        builder.Services.AddHostedService(s => s.GetRequiredService<Fleet>());
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
             // A long file takes its time. The reports have a limit of their own.
             var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
             builder.Services.AddHostedService(s => new WebSender(
-                link, s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<RecordingLibrary>(), http,
+                link, s.GetRequiredService<Fleet>().Stations[0].Engine, s.GetRequiredService<Fleet>().Stations[0].Library, http,
                 reportEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<WebSender>>()));
         }
 
         var app = builder.Build();
         app.Use((context, next) => GuardAsync(context, next, null));
         MapPage(app);
-        MapApi(app);
-        MapRecordings(app);
+        app.Use(RefuseUnknownBoardAsync);
+        MapFleet(app);
+        // The addresses without a board are those of a monitor for one board.
+        foreach (var board in new[] { app.MapGroup(""), app.MapGroup("/at/{board}") })
+        {
+            MapApi(board, app.Lifetime.ApplicationStopping);
+            MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)!.Library);
+        }
+
 
         if (options.Demo)
         {
@@ -73,7 +83,7 @@ public static class MonitorApp
             board.AddRecording(now.AddHours(-3), TimeSpan.FromHours(1), [0, 1, 2], 10);
             board.AddRecording(now.AddHours(-2), TimeSpan.FromHours(1), [0, 1, 2], 10);
             app.Lifetime.ApplicationStopped.Register(() => board.DisposeAsync().AsTask().Wait());
-            var engine = app.Services.GetRequiredService<MonitorEngine>();
+            var engine = app.Services.GetRequiredService<Fleet>().Stations[0].Engine;
             if (engine.View().Plan is not null)
             {
                 await DropDemoPlanAsync(engine);
@@ -160,47 +170,97 @@ public static class MonitorApp
         }
     }
 
-    private static void MapApi(WebApplication app)
+    /// <summary>A page can stay open after its board was removed. What it asks for must never happen at another one.</summary>
+    private static Task RefuseUnknownBoardAsync(HttpContext context, RequestDelegate next)
     {
-        // Not the token of the request: a phone that goes to sleep must not break off a stop or a download.
-        var running = app.Lifetime.ApplicationStopping;
-
-        app.MapGet("/api/state", (MonitorEngine engine, RecordingLibrary library) => Results.Ok(new
+        if (context.RequestServices.GetRequiredService<Fleet>().Of(context) is not null)
         {
-            Monitor = engine.View(),
-            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
-        }));
-        app.MapGet("/api/boards", async (MonitorEngine engine) => Results.Ok(await engine.FindBoardsAsync(running)));
-        app.MapPost("/api/board", (BoardAddress address, MonitorEngine engine) => DoAsync(() =>
-            !BoardSession.IsUsb(address.Host ?? "") && (Uri.CheckHostName(address.Host ?? "") is UriHostNameType.Unknown || address.Port is < 1 or > 65535)
-                ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
-                : engine.ConnectAsync(address.Host!, address.Port ?? BoardSession.DefaultPort, running)));
-        app.MapPost("/api/start", (RecordingPlan plan, MonitorEngine engine) => DoAsync(() => engine.StartAsync(plan, running)));
-        app.MapPost("/api/stop", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running)));
-        app.MapPost("/api/stop-anyway", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running, isCertain: true)));
-        app.MapPost("/api/collect", (MonitorEngine engine) => DoAsync(() => engine.CollectNowAsync(running)));
-        app.MapPost("/api/card", (MonitorEngine engine) => DoAsync(() => engine.ListCardAsync(running)));
-        app.MapPost("/api/fetch", (CardPath file, MonitorEngine engine) => DoAsync(() => engine.FetchAsync(file.Path ?? "", running)));
+            return next(context);
+        }
 
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return context.Response.WriteAsJsonAsync(new { Message = "This board is not here any more." });
     }
 
-    internal static void MapRecordings(IEndpointRouteBuilder app)
+    private static void MapFleet(WebApplication app)
     {
-        app.MapGet("/api/recordings/{name}", (string name, RecordingLibrary library) =>
-            library.Find(name) is { } info
+        var running = app.Lifetime.ApplicationStopping;
+        app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s =>
+        {
+            var view = s.Engine.View();
+            return new
+            {
+                s.Id,
+                s.Name,
+                s.GivenName,
+                view.Host,
+                view.Online,
+                view.Problem,
+                view.LastSeenAt,
+                view.Plan,
+                view.Activity,
+                view.CardTrouble,
+                IsRecording = view.Board?.Recording ?? false,
+                StreamsElsewhere = view.Board?.StreamsElsewhere ?? false,
+                IsInDoubt = view.Current?.IsInDoubt ?? false,
+            };
+        })));
+        app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
+            (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
+        app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
+        {
+            Station? added = null;
+            return await DoAsync(async () => added = await fleet.AddAsync(Checked(board.Host, board.Port), board.Port ?? BoardSession.DefaultPort, board.Name, running))
+                is var answer && added is null ? answer : Results.Ok(new { added.Id });
+        });
+    }
+
+    /// <param name="running">Not the token of the request: a phone that goes to sleep must not break off a stop or a download.</param>
+    private static void MapApi(IEndpointRouteBuilder app, CancellationToken running)
+    {
+        app.MapGet("/api/state", (Station station) => Results.Ok(new
+        {
+            Monitor = station.Engine.View(),
+            Recordings = station.Library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
+        }));
+        app.MapPost("/api/board", (BoardAddress address, Station station, Fleet fleet) => DoAsync(() =>
+            fleet.ConnectAsync(station, Checked(address.Host, address.Port), address.Port ?? BoardSession.DefaultPort, running)));
+        app.MapPost("/api/start", (RecordingPlan plan, Station station) => DoAsync(() => station.Engine.StartAsync(plan, running)));
+        app.MapPost("/api/stop", (Station station) => DoAsync(() => station.Engine.StopAsync(running)));
+        app.MapPost("/api/stop-anyway", (Station station) => DoAsync(() => station.Engine.StopAsync(running, isCertain: true)));
+        app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
+        app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
+        app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
+        app.MapPost("/api/name", (BoardName name, Station station, Fleet fleet) => DoAsync(() => fleet.RenameAsync(station, name.Name, running)));
+        app.MapPost("/api/remove", async (Station station, Fleet fleet) =>
+        {
+            var answer = await DoAsync(() => fleet.RemoveAsync(station, running));
+            return fleet.Stations.Contains(station) ? answer : Results.Ok(new { station.Library.Folder });
+        });
+    }
+
+    private static string Checked(string? host, int? port) =>
+        !BoardSession.IsUsb(host ?? "") && (Uri.CheckHostName(host ?? "") is UriHostNameType.Unknown || port is < 1 or > 65535)
+            ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
+            : host!;
+
+    internal static void MapRecordings(IEndpointRouteBuilder app, Func<HttpContext, RecordingLibrary> libraryOf)
+    {
+        app.MapGet("/api/recordings/{name}", (string name, HttpContext context) =>
+            libraryOf(context) is var library && library.Find(name) is { } info
                 ? Results.File(library.PathOf(info.Name), "application/octet-stream", info.Name, enableRangeProcessing: true)
                 : Results.NotFound());
-        app.MapGet("/api/recordings/{name}/preview", async (string name, RecordingLibrary library, CancellationToken ct) =>
-            library.Find(name) is { } info ? Results.Ok(await library.GetPreviewAsync(info, ct)) : Results.NotFound());
-        app.MapGet("/api/recordings/{name}/page", async (string name, RecordingLibrary library, CancellationToken ct) =>
-            library.Find(name) is { } info
+        app.MapGet("/api/recordings/{name}/preview", async (string name, HttpContext context, CancellationToken ct) =>
+            libraryOf(context) is var library && library.Find(name) is { } info ? Results.Ok(await library.GetPreviewAsync(info, ct)) : Results.NotFound());
+        app.MapGet("/api/recordings/{name}/page", async (string name, HttpContext context, CancellationToken ct) =>
+            libraryOf(context) is var library && library.Find(name) is { } info
                 ? Results.File(
                     Encoding.UTF8.GetBytes(SharedPage.ForFile(await SharedRecording.FromAsync(library, info, ct))),
                     "text/html; charset=utf-8",
                     Path.GetFileNameWithoutExtension(info.Name) + ".html")
                 : Results.NotFound());
-        app.MapGet("/api/recordings/{name}/csv", (string name, RecordingLibrary library, HttpContext context) =>
-            SendCsvAsync(library.Find(name), library, context));
+        app.MapGet("/api/recordings/{name}/csv", (string name, HttpContext context) =>
+            libraryOf(context) is var library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
     }
 
     internal static async Task SendCsvAsync(RecordingInfo? info, RecordingLibrary library, HttpContext context)
@@ -244,39 +304,6 @@ public static class MonitorApp
         catch (MonitorException e)
         {
             return Results.Conflict(new { e.Message });
-        }
-    }
-
-    /// <summary>Looks at the board once a minute, for as long as the program runs.</summary>
-    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, KeepAwake awake, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
-    {
-        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-        {
-            await Task.Yield();
-            while (true)
-            {
-                try
-                {
-                    awake.Set(engine.View().HasWork);
-                    await engine.TickAsync(stoppingToken);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    // A fault of the monitor must not end it: nobody is there to start it again.
-                    log.LogError(e, "This look at the board failed.");
-                }
-
-                try
-                {
-                    await alerts.WatchAsync(stoppingToken);
-                }
-                catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-                {
-                    log.LogWarning("The alert could not be sent: {Reason}", e.Message);
-                }
-
-                await engine.WaitForNextLookAsync(every, stoppingToken);
-            }
         }
     }
 }

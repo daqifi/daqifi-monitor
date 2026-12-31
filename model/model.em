@@ -441,7 +441,7 @@ storyline "Look after several boards" after "Record and collect" {
   }
 
   slice "Show Boards" {
-    view Boards from "Board Added", "Board Seen", "Recording Started" note "slices/show-boards.md" {
+    view Boards from "Board Added", "Board Seen" note "slices/show-boards.md" {
       number
       name?
       address

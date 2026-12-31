@@ -41,8 +41,11 @@ public sealed record Trouble(DateTimeOffset Since, string Text)
 }
 
 /// <summary>Sends an alert when a trouble lasts, and another when it is over.</summary>
-public sealed class Alarm(string allWell, IAlertSender alerts, TimeProvider time, Func<AlarmState> read, Action<AlarmState> save)
+public sealed class Alarm(
+    string allWell, IAlertSender alerts, TimeProvider time, Func<string?> name, Func<AlarmState> read, Action<AlarmState> save)
 {
+    private string Sender => name() is { } board ? $"DAQiFi Monitor, {board}: " : "DAQiFi Monitor: ";
+
     public async Task WatchAsync(Trouble? trouble, bool isStopped, CancellationToken ct)
     {
         var state = read();
@@ -50,7 +53,7 @@ public sealed class Alarm(string allWell, IAlertSender alerts, TimeProvider time
         {
             if (state.Alerted is not null)
             {
-                await alerts.SendAsync("DAQiFi Monitor: " + (isStopped ? "the recording was stopped. The trouble from before is over." : allWell), ct);
+                await alerts.SendAsync(Sender + (isStopped ? "the recording was stopped. The trouble from before is over." : allWell), ct);
             }
 
             if (state != new AlarmState())
@@ -70,7 +73,7 @@ public sealed class Alarm(string allWell, IAlertSender alerts, TimeProvider time
 
         if (state.Alerted is null && time.GetUtcNow() - first >= trouble.Wait)
         {
-            await alerts.SendAsync($"DAQiFi Monitor: {trouble.Text}", ct);
+            await alerts.SendAsync(Sender + trouble.Text, ct);
 
             // Only now: a message that did not go out is tried again at the next look.
             save(state with { Alerted = trouble.Text });
@@ -79,13 +82,14 @@ public sealed class Alarm(string allWell, IAlertSender alerts, TimeProvider time
 }
 
 /// <summary>Both alarms: one for a board that does not record, and one for its card.</summary>
-public sealed class Alarms(IAlertSender alerts, TimeProvider time, Func<AlarmStates> read, Action<AlarmStates> save)
+/// <param name="name">Which board it is, or null if there is only one.</param>
+public sealed class Alarms(IAlertSender alerts, TimeProvider time, Func<string?> name, Func<AlarmStates> read, Action<AlarmStates> save)
 {
     private readonly Alarm _recording = new(
-        "all is well again. The board records.", alerts, time, () => read().Recording, s => save(read() with { Recording = s }));
+        "all is well again. The board records.", alerts, time, name, () => read().Recording, s => save(read() with { Recording = s }));
 
     private readonly Alarm _card = new(
-        "the SD card takes all data again.", alerts, time, () => read().Card, s => save(read() with { Card = s }));
+        "the SD card takes all data again.", alerts, time, name, () => read().Card, s => save(read() with { Card = s }));
 
     public async Task WatchAsync(Trouble? recording, Trouble? card, bool isStopped, CancellationToken ct)
     {

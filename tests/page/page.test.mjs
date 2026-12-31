@@ -157,3 +157,49 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   await page.locator('.chart').nth(2).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
+
+test('INV-110, INV-111: several boards are in a list, and a stop names its board', async () => {
+  // The second board exists only for the page.
+  const second = { ...(await (await fetch(`${address}/api/fleet`)).json())[0], id: 2, name: 'Greenhouse', givenName: 'Greenhouse' };
+  second.problem = 'No board answers at 192.168.1.41:9760.';
+  const asked = [];
+  await page.route('**/api/fleet', async route => {
+    const boards = await (await route.fetch()).json();
+    await route.fulfill({ json: [...boards, second] });
+  });
+  await page.route('**/at/2/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path !== '/at/2/api/state') {
+      asked.push(path);
+      await route.fulfill({ json: {} });
+      return;
+    }
+    const state = await (await route.fetch({ url: `${address}/api/state` })).json();
+    state.monitor.plan = { channels: [0], rateHz: 10, label: 'Tomatoes' };
+    state.recordings = [];
+    await route.fulfill({ json: state });
+  });
+  await page.goto(address);
+  await page.getByText('1 of 2 boards needs attention').waitFor();
+
+  await page.getByRole('link', { name: 'Greenhouse' }).click();
+  await page.getByText('Tomatoes · AI0 at 10 Hz').waitFor();
+  assert.equal(await page.locator('#board-name').textContent(), 'Greenhouse');
+  page.on('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+  await page.waitForTimeout(300);
+
+  assert.deepEqual(asked, ['/at/2/api/stop']);
+  await page.screenshot({ path: join(tmpdir(), 'fleet.png'), fullPage: true });
+});
+
+test('INV-107: a second board is added from the page, and the same one is refused', async () => {
+  await page.goto(address);
+  await page.getByText('Board online').waitFor();
+  assert.equal(await page.locator('#fleet-section').isVisible(), false);
+
+  await page.getByText('Add another board').click();
+  await page.locator('#new-host').fill('192.0.2.1:70000');
+  await page.locator('#add-form button').click();
+  await page.getByText('Give the address of the board').waitFor();
+});

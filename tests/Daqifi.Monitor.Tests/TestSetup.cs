@@ -59,10 +59,14 @@ internal sealed class ListFinder : IBoardFinder
 
     public int Searches { get; private set; }
 
-    public Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct)
+    /// <summary>What happens during a search.</summary>
+    public Func<Task> Searching { get; set; } = () => Task.CompletedTask;
+
+    public async Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct)
     {
         Searches++;
-        return Task.FromResult<IReadOnlyList<FoundBoard>>(Boards.ToList());
+        await Searching();
+        return Boards.ToList();
     }
 }
 

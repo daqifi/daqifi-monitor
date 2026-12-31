@@ -39,7 +39,7 @@ public sealed class WebDesk
     public WebDesk(string path, RecordingLibrary library, IAlertSender alerts, TimeProvider time)
     {
         (_path, _library, _time) = (path, library, time);
-        _alarms = new Alarms(alerts, time, () => State.Alarms, a => Change(s => s with { Alarms = a }));
+        _alarms = new Alarms(alerts, time, () => null, () => State.Alarms, a => Change(s => s with { Alarms = a }));
         _startedAt = time.GetUtcNow();
         try
         {

@@ -5,6 +5,12 @@ const opened = new Map(); // The recordings with an open picture, by name.
 let state = null;
 let showAll = false;
 let busy = 0;
+let fleet = [];
+
+// The number of the board that this page shows, from its address. Null: the first one.
+const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
+// Each request names the board, so that nothing happens at another one.
+const at = path => (chosenBoard() ? `at/${chosenBoard()}/` : '') + path;
 
 const bytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(0)} KB` : `${n} bytes`;
 const time = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -28,7 +34,9 @@ async function ask(path, body) {
     headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).message ?? 'The monitor could not do that.');
+  const result = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(result.message ?? 'The monitor could not do that.');
+  return result;
 }
 
 // Runs one request of the user. The buttons wait, and a refusal is shown where the user asked.
@@ -48,7 +56,13 @@ async function act(answerId, action) {
 
 async function refresh() {
   try {
-    const answer = await fetch('api/state');
+    const board = chosenBoard();
+    const answer = await fetch(at('api/state'));
+    if (answer.status === 404 && board) {
+      // Another page has removed this board.
+      location.hash = '';
+      return;
+    }
     if (answer.status === 401) {
       state = null;
       opened.clear();
@@ -60,7 +74,11 @@ async function refresh() {
       return;
     }
     if (!answer.ok) throw new Error();
-    state = await answer.json();
+    const news = await answer.json();
+    const boards = news.web ? [] : await fetch('api/fleet').then(r => r.json());
+    // The owner can have chosen another board since the question.
+    if (board !== chosenBoard()) return;
+    [state, fleet] = [news, boards];
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -84,6 +102,7 @@ function render() {
 
   $('board-section').hidden = !m.host;
   if (!m.host) $('address-section').open = true;
+  renderFleet();
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
   if (m.board?.analogChannels) renderInputs(m.board.analogChannels);
@@ -92,9 +111,42 @@ function render() {
   renderCard(m);
   renderEvents(m.events);
   $('address-now').textContent = m.host ?? '';
-  for (const button of document.querySelectorAll('.actions button, #start, #find, #address-form button, #card-section button')) {
+  for (const button of document.querySelectorAll('.actions button, #start, #address-section button, #card-section button')) {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
+  // A long file of one board is no reason to wait with another one.
+  for (const button of document.querySelectorAll('#add-section button')) button.disabled = busy > 0 || lost;
+}
+
+const needsHelp = b => !!(b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
+const doing = b => b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
+  : b.isInDoubt ? 'In use, perhaps by another program'
+    : b.plan && b.cardTrouble ? 'The SD card is in trouble'
+      : b.activity ? b.activity.text
+        : b.plan ? ['Recording', b.plan.label].filter(Boolean).join(' · ')
+          : b.isRecording ? 'Recording, started by another program' : b.streamsElsewhere ? 'In use by another program'
+            : b.host ? 'Ready' : 'No board chosen';
+
+function renderFleet() {
+  const several = fleet.length > 1;
+  const shown = fleet.find(b => String(b.id) === chosenBoard()) ?? fleet[0];
+  $('fleet-section').hidden = $('remove').hidden = $('board-name').hidden = !several;
+  $('add-section').hidden = !state.monitor.host;
+  const troubled = fleet.filter(needsHelp).length;
+  $('fleet-headline').textContent = troubled ? `${troubled} of ${fleet.length} boards ${troubled === 1 ? 'needs' : 'need'} attention` : `${fleet.length} boards, all well`;
+  $('board-name').textContent = shown?.name ?? '';
+  if (document.activeElement !== $('name') && $('name').dataset.of !== `${shown?.id} ${shown?.givenName}`) {
+    $('name').value = shown?.givenName ?? '';
+    $('name').placeholder = shown?.name ?? '';
+    $('name').dataset.of = `${shown?.id} ${shown?.givenName}`;
+  }
+  list('fleet', several ? fleet : [], b => [b.id, b.name, doing(b), needsHelp(b), b === shown], b => {
+    const item = make('li');
+    const link = make('a', null, { href: `#board=${b.id}`, ...(b === shown ? { 'aria-current': 'true' } : {}) });
+    link.append(make('strong', b.name), make('span', (needsHelp(b) ? 'Problem: ' : '') + doing(b), { class: needsHelp(b) ? 'is-problem' : 'quiet' }));
+    item.append(link);
+    return item;
+  });
 }
 
 // On a server: the same page, but it only shows. The monitor beside the board sends the state once a minute.
@@ -221,14 +273,14 @@ function renderRecordings() {
   const all = state.recordings;
   $('no-recordings').hidden = all.length > 0;
   $('more').hidden = showAll || all.length <= 8;
-  list('recordings', showAll ? all : all.slice(0, 8), r => [r.name, r.size, day(r.startedAt ?? r.downloadedAt), r.toCheck, r.health], r => {
+  list('recordings', showAll ? all : all.slice(0, 8), r => [at(r.name), r.size, day(r.startedAt ?? r.downloadedAt), r.toCheck, r.health], r => {
     const item = make('li');
     const text = make('p');
     text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
     const [mark, words] = health(r);
     const checked = make('span', mark, { class: `health ${r.health?.state.toLowerCase() ?? ''}` });
     text.append(make('br'), checked, words ? ` ${words}` : '');
-    const path = `api/recordings/${encodeURIComponent(r.name)}`;
+    const path = at(`api/recordings/${encodeURIComponent(r.name)}`);
     const view = make('button', opened.has(r.name) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(r.name) });
     const picture = opened.get(r.name) ?? make('div', null, { class: 'picture' });
     view.addEventListener('click', async () => {
@@ -320,7 +372,7 @@ function renderCard(m) {
     item.append(make('span', `${f.name}, ${bytes(f.size)}`));
     if (canCopy) {
       const copy = make('button', 'Copy', { type: 'button', 'aria-label': `Copy ${f.name}` });
-      copy.addEventListener('click', () => act('card-answer', () => ask('api/fetch', { path: f.path })));
+      copy.addEventListener('click', () => act('card-answer', () => ask(at('api/fetch'), { path: f.path })));
       item.append(copy);
     }
     return item;
@@ -348,22 +400,22 @@ async function showPicture(target, path) {
   }
 }
 
-$('collect').addEventListener('click', () => act('answer', () => ask('api/collect')));
+$('collect').addEventListener('click', () => act('answer', () => ask(at('api/collect'))));
 $('stop').addEventListener('click', () => {
-  if (window.confirm('Stop the recording? The files are copied after it.')) act('answer', () => ask('api/stop'));
+  if (window.confirm('Stop the recording? The files are copied after it.')) act('answer', () => ask(at('api/stop')));
 });
 $('stop-anyway').addEventListener('click', () => {
-  if (window.confirm('Stop whatever the board does now? If another program records, its recording ends.')) act('answer', () => ask('api/stop-anyway'));
+  if (window.confirm('Stop whatever the board does now? If another program records, its recording ends.')) act('answer', () => ask(at('api/stop-anyway')));
 });
 $('read-card').addEventListener('click', () => {
   if (window.confirm('Read the list now? With many files on the card, the WiFi of a board can stop until someone turns the board off and on. Do this only if someone is near it.')) {
-    act('card-answer', () => ask('api/card'));
+    act('card-answer', () => ask(at('api/card')));
   }
 });
 $('start-form').addEventListener('input', renderEstimate);
 $('start-form').addEventListener('submit', e => {
   e.preventDefault();
-  act('start-answer', () => ask('api/start', {
+  act('start-answer', () => ask(at('api/start'), {
     channels: chosen(),
     digital: $('digital').checked,
     withoutCard: $('target').value === 'computer',
@@ -378,20 +430,65 @@ $('more').addEventListener('click', () => {
 });
 $('address-form').addEventListener('submit', e => {
   e.preventDefault();
-  act('address-answer', () => ask('api/board', { host: $('host').value.trim() }));
+  act('address-answer', () => ask(at('api/board'), { host: $('host').value.trim() }));
 });
-$('find').addEventListener('click', () => act('address-answer', async () => {
-  $('found').replaceChildren(make('li', 'Looking…', { class: 'quiet' }));
+$('name-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act('address-answer', () => ask(at('api/name'), { name: $('name').value }));
+});
+$('remove').addEventListener('click', () => {
+  if (window.confirm('Remove this board from the monitor? Its recordings stay on this computer and on its card.')) {
+    act('address-answer', async () => {
+      const { folder } = await ask(at('api/remove'));
+      location.hash = '';
+      say('removed', `The board is removed. Its recordings are in ${folder}`);
+    });
+  }
+});
+$('add-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act('add-answer', () => add({ host: $('new-host').value.trim() }));
+});
+async function add(board) {
+  const { id } = await ask('api/fleet', board);
+  $('new-host').value = '';
+  $('found-new').replaceChildren();
+  $('add-section').open = false;
+  say('removed', null);
+  location.hash = `board=${id}`;
+}
+const search = (listId, answerId, verb, use) => act(answerId, async () => {
+  $(listId).replaceChildren(make('li', 'Looking…', { class: 'quiet' }));
   const boards = await fetch('api/boards').then(r => r.ok ? r.json() : [], () => []);
-  $('found').replaceChildren(...boards.map(b => {
+  $(listId).replaceChildren(...boards.map(b => {
     const item = make('li', null, { class: 'row' });
-    const use = make('button', 'Connect', { type: 'button', 'aria-label': `Connect to ${b.name} at ${b.host}` });
-    use.addEventListener('click', () => act('address-answer', () => ask('api/board', { host: b.host, port: b.port })));
-    item.append(make('span', `${b.name}, ${b.host}`), use);
+    item.append(make('span', `${b.name}, ${b.host}`));
+    if (b.hereAs && fleet.length > 1 || b.hereAs && verb === 'Add') {
+      item.append(make('span', `Here as ${b.hereAs}`, { class: 'quiet' }));
+    } else {
+      const button = make('button', verb, { type: 'button', 'aria-label': `${verb} ${b.name} at ${b.host}` });
+      button.addEventListener('click', () => act(answerId, () => use({ host: b.host, port: b.port })));
+      item.append(button);
+    }
     return item;
   }));
   if (!boards.length) throw new Error('No board answered. Check that it is on and in this network, or type its address.');
-}));
+});
+$('find').addEventListener('click', () => search('found', 'address-answer', 'Connect', board => ask(at('api/board'), board)));
+$('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
+
+window.addEventListener('hashchange', () => {
+  // Nothing of the board before may stay on the page.
+  state = null;
+  showAll = false;
+  opened.clear();
+  document.querySelector('main').hidden = true;
+  $('start-form').reset();
+  $('found').replaceChildren();
+  $('card-section').open = false;
+  for (const id of ['answer', 'start-answer', 'card-answer', 'address-answer']) say(id, null);
+  refresh();
+});
 
 $('login').addEventListener('submit', e => {
   e.preventDefault();

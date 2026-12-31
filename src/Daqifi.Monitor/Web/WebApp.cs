@@ -84,7 +84,7 @@ public static class WebApp
 
         var inside = app.MapGroup("").AddEndpointFilter(async (context, next) =>
             IsIn(context.HttpContext) ? await next(context) : Results.Unauthorized());
-        MonitorApp.MapRecordings(inside);
+        MonitorApp.MapRecordings(inside, c => c.RequestServices.GetRequiredService<RecordingLibrary>());
         inside.MapGet("/api/state", (WebDesk desk, RecordingLibrary library, ShareDesk shares) => Results.Ok(new
         {
             desk.State.Monitor,
