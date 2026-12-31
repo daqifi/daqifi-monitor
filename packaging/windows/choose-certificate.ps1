@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
     $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Package test' -CertStoreLocation Cert:\CurrentUser\My
-    "SIGN_WITH=/fd SHA256 /sha1 $($certificate.Thumbprint)", 'SIGNER=Package test' >> $env:GITHUB_ENV
+    "SIGN_WITH=-fd SHA256 -sha1 $($certificate.Thumbprint)", 'SIGNER=Package test' >> $env:GITHUB_ENV
     exit
 }
 
@@ -31,5 +31,5 @@ Expand-Archive "$library.zip" $library
         'VisualStudioCredential', 'VisualStudioCodeCredential', 'AzurePowerShellCredential', 'AzureDeveloperCliCredential',
         'InteractiveBrowserCredential')
 } | ConvertTo-Json | Set-Content "$library.json"
-"SIGN_WITH=/fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $library\bin\x64\Azure.CodeSigning.Dlib.dll /dmdf $library.json" >> $env:GITHUB_ENV
+"SIGN_WITH=-fd SHA256 -tr http://timestamp.acs.microsoft.com -td SHA256 -dlib $library\bin\x64\Azure.CodeSigning.Dlib.dll -dmdf $library.json" >> $env:GITHUB_ENV
 "SIGNER=$($env:PROFILE -eq 'daqifi-public-trust' ? 'DAQiFi, LLC' : 'DAQiFi, LLC(TEST ONLY)')" >> $env:GITHUB_ENV

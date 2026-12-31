@@ -63,6 +63,8 @@ jobs:
         env:
           SYSTEM: ${{ matrix.system }}
           ARCH: ${{ matrix.arch }}
+          # Git Bash changes values that look like paths.
+          MSYS2_ENV_CONV_EXCL: SIGN_WITH
         run: |
           build() {
             if [ "$SYSTEM" = windows ]; then
