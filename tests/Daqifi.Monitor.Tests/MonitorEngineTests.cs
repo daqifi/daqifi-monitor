@@ -6,6 +6,9 @@ namespace Daqifi.Monitor.Tests;
 
 public sealed class MonitorEngineTests
 {
+    private const string StillStreams = "The board is back and still streams this recording. " +
+        "When its file is here, the check shows if the card took everything.";
+
     private static readonly TimeSpan _minute = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan _hour = TimeSpan.FromHours(1);
 
@@ -85,9 +88,32 @@ public sealed class MonitorEngineTests
 
         Assert.True(setup.Engine.View().Online);
         Assert.True(setup.Board.Streaming);
-        Assert.Equal("The board is back. Its recording went on.", Assert.Single(setup.Engine.View().Events, e => e.Text.StartsWith("The board is back")).Text);
+        Assert.Equal(StillStreams, Assert.Single(setup.Engine.View().Events, e => e.Text.StartsWith("The board is back")).Text);
         var recording = Assert.Single(setup.Library.List());
         Assert.Equal(((5 * 3600) + 120) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
+    }
+
+    [Fact(DisplayName = "INV-035: A stream that went on while the card took nothing is not called a recording without a break")]
+    public async Task A_stream_that_went_on_is_no_proof_for_the_card()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassAsync(_minute);
+        setup.Board.CountsLoss = false;
+        setup.Board.StallCard();
+        await setup.Board.GoOfflineAsync();
+        for (var i = 0; i < 5; i++)
+        {
+            await setup.PassAsync(_hour);
+        }
+
+        setup.Board.ComeBack();
+        await setup.PassAsync(_minute);
+
+        Assert.Equal(StillStreams, Assert.Single(setup.Engine.View().Events, e => e.Text.StartsWith("The board is back")).Text);
+        await setup.StopAsync();
+        Assert.Equal(HealthState.Gaps, Assert.Single(setup.Library.List()).Health!.State);
     }
 
     [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]

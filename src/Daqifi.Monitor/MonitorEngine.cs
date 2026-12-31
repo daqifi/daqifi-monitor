@@ -566,7 +566,8 @@ public sealed class MonitorEngine : IDisposable
             }
             else
             {
-                NoteReturn("The board is back. Its recording went on.");
+                // The counters of the board rise also for writes that failed, so only the file proves what the card has.
+                NoteReturn("The board is back and still streams this recording. When its file is here, the check shows if the card took everything.");
                 if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
