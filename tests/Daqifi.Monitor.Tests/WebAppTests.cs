@@ -460,6 +460,7 @@ public sealed class WebAppTests : IAsyncLifetime
     /// <summary>Takes the whole body of the first file, and then says nothing.</summary>
     private sealed class FirstPutHangs() : DelegatingHandler(new SocketsHttpHandler())
     {
+        private readonly TaskCompletionSource _reportsWentOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private volatile bool _hangs;
 
         public List<string> Puts { get; } = [];
@@ -470,7 +471,11 @@ public sealed class WebAppTests : IAsyncLifetime
         {
             if (request.Method != HttpMethod.Put)
             {
-                ReportsDuringTheFirstPut += _hangs ? 1 : 0;
+                if (_hangs && ++ReportsDuringTheFirstPut == 2)
+                {
+                    _reportsWentOn.TrySetResult();
+                }
+
                 return await base.SendAsync(request, cancellationToken);
             }
 
@@ -485,6 +490,8 @@ public sealed class WebAppTests : IAsyncLifetime
                 }
                 finally
                 {
+                    // A slow computer may send no second report before the sender gives up, so the end of the put waits for it.
+                    await _reportsWentOn.Task;
                     _hangs = false;
                 }
             }
