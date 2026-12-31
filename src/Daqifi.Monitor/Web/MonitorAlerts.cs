@@ -1,6 +1,7 @@
 namespace Daqifi.Monitor.Web;
 
-public sealed record AlertSettings(string Address);
+/// <param name="IsFromPage">It was set on the page, so it has to stay outside of private networks.</param>
+public sealed record AlertSettings(string Address, bool IsFromPage = false);
 
 /// <summary>
 /// The alerts of the monitor itself, for an owner without a web version. It can't tell that its own computer has no
@@ -49,7 +50,7 @@ public sealed class MonitorAlerts
             return;
         }
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        using var http = AlertHttp.Create();
         await AlertDesk.TryAsync(
             address,
             sender ?? new WebhookAlertSender(address, http, Microsoft.Extensions.Logging.Abstractions.NullLogger<WebhookAlertSender>.Instance),

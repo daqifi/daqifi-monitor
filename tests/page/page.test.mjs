@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
@@ -229,40 +228,44 @@ test('INV-107: a second board is added from the page, and the same one is refuse
   await page.getByText('Give the address of the board').waitFor();
 });
 
-test('INV-119, INV-120: messages are set up on the page, and an address that fails says why', async () => {
-  const got = [];
-  const hook = createServer((request, response) => {
-    let body = '';
-    request.on('data', part => { body += part; });
-    request.on('end', () => {
-      if (request.url === '/works') got.push(JSON.parse(body).text);
-      response.writeHead(request.url === '/works' ? 200 : 404).end();
-    });
+test('INV-119, INV-120, INV-122: messages are set up on the page, and an address that fails says why', async () => {
+  await page.goto(address);
+  await page.getByText('Messages when something is wrong').click();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'off');
+  await page.locator('#alerts-address').fill(`${address}/hook`);
+  await page.getByRole('button', { name: 'Send a test and save' }).click();
+  await page.getByText('is in a private network').waitFor();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'off');
+
+  // No test sends anything to the internet, so the answer of the monitor is made up here.
+  let host = null;
+  await page.route('**/api/alerts', async route => {
+    if (route.request().method() === 'POST') {
+      const to = route.request().postDataJSON().address;
+      host = to && new URL(to).host;
+      await route.fulfill({ json: {} });
+    } else {
+      await route.fulfill({ json: { host, canChange: true } });
+    }
   });
-  await new Promise(resolve => hook.listen(0, '127.0.0.1', resolve));
-  const server = `http://127.0.0.1:${hook.address().port}`;
-  try {
-    await page.goto(address);
-    await page.getByText('Messages when something is wrong').click();
-    assert.equal(await page.locator('#alerts-now').textContent(), 'off');
+  await page.locator('#alerts-address').fill('https://hooks.example.com/secret');
+  await page.getByRole('button', { name: 'Send a test and save' }).click();
+  await page.getByText('Saved. A test message is on its way').waitFor();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'hooks.example.com');
+  assert.equal(await page.locator('#alerts-address').inputValue(), '');
 
-    await page.locator('#alerts-address').fill(`${server}/fails`);
-    await page.getByRole('button', { name: 'Send a test and save' }).click();
-    await page.getByText('The test message did not go out').waitFor();
-    assert.equal(await page.locator('#alerts-now').textContent(), 'off');
+  page.on('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Turn messages off' }).click();
+  await page.getByText('The monitor sends no more messages.').waitFor();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'off');
+});
 
-    await page.locator('#alerts-address').fill(`${server}/works`);
-    await page.getByRole('button', { name: 'Send a test and save' }).click();
-    await page.getByText('Saved. A test message is on its way').waitFor();
-    assert.equal(await page.locator('#alerts-now').textContent(), '127.0.0.1');
-    assert.equal(got.length, 1);
-    await page.locator('#alerts-section').screenshot({ path: join(tmpdir(), 'alerts.png') });
-
-    page.on('dialog', dialog => dialog.accept());
-    await page.getByRole('button', { name: 'Turn messages off' }).click();
-    await page.getByText('The monitor sends no more messages.').waitFor();
-    assert.equal(await page.locator('#alerts-now').textContent(), 'off');
-  } finally {
-    hook.close();
-  }
+test('INV-121: on another device the page only shows where messages go', async () => {
+  await page.route('**/api/alerts', route => route.fulfill({ json: { host: 'hooks.example.com', canChange: false } }));
+  await page.goto(address);
+  await page.getByText('Messages when something is wrong').click();
+  await page.getByText('You can change this only on the computer of the monitor').waitFor();
+  assert.equal(await page.locator('#alerts-now').textContent(), 'hooks.example.com');
+  assert.equal(await page.locator('#alerts-form').isVisible(), false);
+  assert.equal(await page.locator('#alerts-off').isVisible(), false);
 });

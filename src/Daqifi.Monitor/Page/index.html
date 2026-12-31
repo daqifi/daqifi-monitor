@@ -153,6 +153,7 @@
     <details id="alerts-section" class="card" hidden>
       <summary>Messages when something is wrong <span id="alerts-now" class="quiet"></span></summary>
       <p class="quiet">The monitor sends a message when an SD card fails, or when a board that should record does not or is out of reach for 15 minutes. If this computer has no power or no internet, no message can come from it.</p>
+      <p id="alerts-elsewhere" class="quiet" hidden>You can change this only on the computer of the monitor, at <code>http://localhost:8787</code>.</p>
       <form id="alerts-form" class="pair">
         <label>Webhook address, for example from Slack
           <input id="alerts-address" type="url" placeholder="https://hooks.slack.com/services/…" autocomplete="off" required>

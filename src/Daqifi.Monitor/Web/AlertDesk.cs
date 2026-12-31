@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace Daqifi.Monitor.Web;
@@ -6,17 +7,18 @@ namespace Daqifi.Monitor.Web;
 public sealed class AlertDesk : IAlertSender
 {
     private readonly string _path;
-    private readonly HttpClient _http;
+    private readonly HttpClient _http = AlertHttp.Create();
+    private readonly HttpClient _publicHttp;
     private readonly ILogger<WebhookAlertSender> _log;
     private readonly SemaphoreSlim _change = new(1, 1);
-    private volatile string? _address;
+    private volatile AlertSettings? _settings;
 
-    public AlertDesk(string path, HttpClient http, ILogger<WebhookAlertSender> log)
+    public AlertDesk(string path, ILogger<WebhookAlertSender> log, Func<IPAddress, bool>? isAllowed = null)
     {
-        (_path, _http, _log) = (path, http, log);
+        (_path, _publicHttp, _log) = (path, AlertHttp.CreateForPublic(isAllowed), log);
         try
         {
-            _address = PrivateFile.Read<AlertSettings>(path)?.Address;
+            _settings = PrivateFile.Read<AlertSettings>(path);
         }
         catch (JsonException)
         {
@@ -28,9 +30,12 @@ public sealed class AlertDesk : IAlertSender
     /// <summary>
     /// The server that gets the alerts, or null for none. Never the whole address: whoever has it can send messages there.
     /// </summary>
-    public string? Host => _address is { } address && Uri.TryCreate(address, UriKind.Absolute, out var uri) ? uri.Host : null;
+    public string? Host => _settings is { } settings && Uri.TryCreate(settings.Address, UriKind.Absolute, out var uri) ? uri.Host : null;
 
-    public Task SendAsync(string text, CancellationToken ct) => new WebhookAlertSender(_address, _http, _log).SendAsync(text, ct);
+    public Task SendAsync(string text, CancellationToken ct) => SenderTo(_settings).SendAsync(text, ct);
+
+    private WebhookAlertSender SenderTo(AlertSettings? settings) =>
+        new(settings?.Address, settings is { IsFromPage: true } ? _publicHttp : _http, _log);
 
     /// <summary>Tries the address with a message, and only then keeps it. An empty one turns the alerts off.</summary>
     public async Task SetAsync(string? address, CancellationToken ct)
@@ -42,13 +47,14 @@ public sealed class AlertDesk : IAlertSender
             if (string.IsNullOrEmpty(address))
             {
                 File.Delete(_path);
-                _address = null;
+                _settings = null;
                 return;
             }
 
-            await TryAsync(address, new WebhookAlertSender(address, _http, _log), ct);
-            PrivateFile.Write(_path, new AlertSettings(address));
-            _address = address;
+            var settings = new AlertSettings(address, IsFromPage: true);
+            await TryAsync(address, SenderTo(settings), ct);
+            PrivateFile.Write(_path, settings);
+            _settings = settings;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

@@ -14,6 +14,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-alert-desk-").FullName;
     private readonly List<string> _got = [];
     private readonly HttpClient _client = new();
+    private bool _onlyPublic;
     private WebApplication _hook = null!;
     private WebApplication _app = null!;
 
@@ -28,9 +29,15 @@ public sealed class AlertDeskTests : IAsyncLifetime
                 return Results.NotFound();
             }
 
+            if (name == "moved")
+            {
+                return Results.Redirect("/landing");
+            }
+
             _got.Add($"{name}: {message.GetProperty("text").GetString()}");
             return Results.Ok();
         });
+        _hook.MapGet("/landing", () => "Welcome");
         await _hook.StartAsync();
         _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
         await StartAsync();
@@ -53,7 +60,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
         Assert.Contains("this is a test", Assert.Single(_got));
         await AlertAsync("one");
         Assert.Equal("first: one", _got[1]);
-        Assert.Equal("""{"host":"127.0.0.1"}""", await _client.GetStringAsync(Url("api/alerts")));
+        Assert.Equal("""{"host":"127.0.0.1","canChange":true}""", await _client.GetStringAsync(Url("api/alerts")));
 
         await _app.DisposeAsync();
         await StartAsync();
@@ -67,6 +74,7 @@ public sealed class AlertDeskTests : IAsyncLifetime
         await SetAsync(Hook("first"));
 
         Assert.Equal(HttpStatusCode.Conflict, await SetAsync(Hook("refuses")));
+        Assert.Equal(HttpStatusCode.Conflict, await SetAsync(Hook("moved")));
         Assert.Equal(HttpStatusCode.Conflict, await SetAsync("http://example.com/hook"));
         Assert.Equal(HttpStatusCode.Conflict, await SetAsync("no address"));
 
@@ -101,9 +109,71 @@ public sealed class AlertDeskTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, await SetAsync(Hook("first")));
     }
 
+    [Theory(DisplayName = "INV-121: Another device can't change where the alerts go, and sees where they go")]
+    [InlineData("Host", "monitor.tail1234.ts.net")]
+    [InlineData("X-Forwarded-For", "100.101.102.103")]
+    public async Task Another_device_can_not_change_the_address(string header, string value)
+    {
+        await SetAsync(Hook("first"));
+        foreach (var address in new[] { Hook("second"), null })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, Url("api/alerts")) { Content = JsonContent.Create(new { address }) };
+            request.Headers.Add(header, value);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(request)).StatusCode);
+        }
+
+        using var question = new HttpRequestMessage(HttpMethod.Get, Url("api/alerts"));
+        question.Headers.Add(header, value);
+        Assert.Equal("""{"host":"127.0.0.1","canChange":false}""", await (await _client.SendAsync(question)).Content.ReadAsStringAsync());
+        await AlertAsync("one");
+        Assert.Equal(2, _got.Count);
+        Assert.Equal("first: one", _got[1]);
+    }
+
+    [Fact(DisplayName = "INV-122: An address in a private network is refused from the page, at the test and at each alert, and taken from the command line")]
+    public async Task An_address_in_a_private_network_needs_the_command_line()
+    {
+        await SetAsync(Hook("first"));
+        await _app.DisposeAsync();
+        _onlyPublic = true;
+        await StartAsync();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => AlertAsync("one"));
+        Assert.Equal(HttpStatusCode.Conflict, await SetAsync(Hook("second")));
+        Assert.Single(_got);
+
+        await _app.DisposeAsync();
+        await MonitorAlerts.SetUpAsync(new MonitorOptions { DataFolder = _folder }, new StringReader(Hook("own") + "\n"), TextWriter.Null);
+        await StartAsync();
+        await AlertAsync("two");
+        Assert.Equal("own: two", _got[^1]);
+    }
+
+    [Theory(DisplayName = "INV-122: Which addresses are on the internet")]
+    [InlineData("3.120.0.1", true)]
+    [InlineData("172.32.0.1", true)]
+    [InlineData("2606:4700::1111", true)]
+    [InlineData("64:ff9b::3.120.0.1", true)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("10.0.0.1", false)]
+    [InlineData("100.100.100.100", false)]
+    [InlineData("169.254.169.254", false)]
+    [InlineData("172.16.0.1", false)]
+    [InlineData("192.168.1.1", false)]
+    [InlineData("198.18.0.1", false)]
+    [InlineData("224.0.0.1", false)]
+    [InlineData("::1", false)]
+    [InlineData("::ffff:192.168.1.1", false)]
+    [InlineData("64:ff9b::10.0.0.1", false)]
+    [InlineData("fd00::1", false)]
+    [InlineData("fe80::1", false)]
+    [InlineData("2002:a00:1::1", false)]
+    public void Which_addresses_are_on_the_internet(string address, bool isPublic) => Assert.Equal(isPublic, AlertHttp.IsPublic(IPAddress.Parse(address)));
+
     private async Task StartAsync()
     {
-        _app = await MonitorApp.CreateAsync(new MonitorOptions { Port = 0, DataFolder = _folder }, new ListFinder(), awake: new KeepAwake());
+        _app = await MonitorApp.CreateAsync(new MonitorOptions { Port = 0, DataFolder = _folder }, new ListFinder(), awake: new KeepAwake(), mayGetAlerts: _ => !_onlyPublic);
         await _app.StartAsync();
     }
 

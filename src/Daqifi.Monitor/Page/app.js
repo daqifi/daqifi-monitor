@@ -7,7 +7,7 @@ let showAll = false;
 let busy = 0;
 let fleet = [];
 
-let alertsTo; // The server that gets the messages, null for none. Undefined: not asked yet.
+let alerts = null; // The server that gets the messages, and whether this device can change it.
 let shown = null; // The number of the board on the page.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -88,7 +88,7 @@ async function refresh() {
     // The owner can have chosen another board since the question.
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
-    if (!news.web && alertsTo === undefined) await askForAlerts();
+    if (!news.web && !alerts) await askForAlerts();
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -492,12 +492,14 @@ $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 
 
 async function askForAlerts() {
   const answer = await fetch('api/alerts');
-  if (answer.ok) alertsTo = (await answer.json()).host;
+  if (answer.ok) alerts = await answer.json();
 }
 function renderAlerts() {
-  $('alerts-section').hidden = alertsTo === undefined;
-  $('alerts-now').textContent = alertsTo ?? 'off';
-  $('alerts-off').hidden = !alertsTo;
+  $('alerts-section').hidden = !alerts;
+  $('alerts-now').textContent = alerts?.host ?? 'off';
+  $('alerts-elsewhere').hidden = !!alerts?.canChange;
+  $('alerts-form').hidden = !alerts?.canChange;
+  $('alerts-off').hidden = !alerts?.canChange || !alerts.host;
 }
 const setAlerts = (address, done) => act('alerts-answer', async () => {
   say('alerts-done', null);
