@@ -214,6 +214,22 @@ public sealed class MonitorEngineTests
         Assert.Equal(3, setup.Library.List().Count);
     }
 
+    [Fact(DisplayName = "INV-003, INV-099: Without a saved serial number, the board that answers at the address becomes ours")]
+    public async Task Without_a_saved_serial_number_the_board_at_the_address_becomes_ours()
+    {
+        await using var setup = new TestSetup();
+        File.WriteAllText(setup.StatePath, $$"""{ "host": "127.0.0.1", "port": {{setup.Board.Port}} }""");
+        setup.Restart();
+
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassMinutesAsync(3);
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        await setup.StopAsync();
+
+        Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
+        Assert.Contains("\"1234\"", File.ReadAllText(setup.StatePath));
+    }
+
     [Fact(DisplayName = "INV-005: A stream of another program is left alone")]
     public async Task A_stream_of_another_program_is_left_alone()
     {
