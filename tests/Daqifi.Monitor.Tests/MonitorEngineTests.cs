@@ -230,6 +230,58 @@ public sealed class MonitorEngineTests
         Assert.Contains("\"1234\"", File.ReadAllText(setup.StatePath));
     }
 
+    [Theory(DisplayName = "INV-103: A disk that fails for a moment costs neither the connection nor the serial number")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_disk_that_fails_for_a_moment_costs_neither_the_connection_nor_the_serial_number(bool isUsb)
+    {
+        await using var setup = new TestSetup(isUsb: isUsb);
+        File.WriteAllText(setup.StatePath, $$"""{ "host": "{{(isUsb ? setup.UsbPort : "127.0.0.1")}}", "port": {{setup.Board.Port}} }""");
+        setup.Restart();
+
+        // A folder in the place of the new file: nothing can be written there, whoever runs the test.
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        await setup.PassAsync(_minute);
+        await (await setup.SessionAsync()).DisposeAsync();
+        Assert.DoesNotContain("\"1234\"", File.ReadAllText(setup.StatePath));
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassAsync(_minute);
+        Assert.Contains("\"1234\"", File.ReadAllText(setup.StatePath));
+    }
+
+    [Theory(DisplayName = "INV-103: A disk that fails at the start of a recording without the card leaves the connection free")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_disk_that_fails_at_a_start_without_the_card_leaves_the_connection_free(bool isUsb)
+    {
+        await using var setup = new TestSetup(isUsb: isUsb);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(1);
+        setup.Board.CutConnection();
+        await TestSetup.Eventually(() => setup.Engine.View().LiveRows is not null);
+        var opened = 0;
+        setup.Opening = () =>
+        {
+            // The look comes first, and the recording opens the second connection.
+            if (++opened == 2)
+            {
+                Directory.CreateDirectory(setup.StatePath + ".new");
+            }
+        };
+        await TestSetup.Eventually(() =>
+        {
+            setup.Engine.TickAsync(default).ContinueWith(_ => { }).Wait();
+            return opened >= 2;
+        });
+
+        await (await setup.SessionAsync()).DisposeAsync();
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassMinutesAsync(1);
+        Assert.NotNull(setup.Engine.View().LiveRows);
+    }
+
     [Fact(DisplayName = "INV-005: A stream of another program is left alone")]
     public async Task A_stream_of_another_program_is_left_alone()
     {

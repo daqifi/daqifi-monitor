@@ -16,6 +16,7 @@ The owner chooses the board that the monitor looks after. The board is on a USB 
 - INV-002 — Skip what an earlier program left unread on the connection. Never take it for an answer.
 - INV-003 — Keep the serial number of the board on this computer, so that the board can be found again. If the address is saved without it, take the number of the board that answers there. Leave it out of exported files.
 - INV-004 — Refuse another board while a recording runs.
+- INV-103 — If the settings can't be written, close the connection to the board all the same. Write them again at the next look.
 
 ## Scenarios
 

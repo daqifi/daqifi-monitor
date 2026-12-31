@@ -115,6 +115,9 @@ public sealed class MonitorEngine : IDisposable
     private int _endsWithCardOff;
     private LiveRecording? _live;
     private bool _isCopying;
+
+    /// <summary>Whether the last change is not on the disk.</summary>
+    private bool _isUnsaved;
     private bool _isStopCertain;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
@@ -178,6 +181,7 @@ public sealed class MonitorEngine : IDisposable
         await _board.WaitAsync(ct);
         try
         {
+            TrySaveAgain();
             if (_saved.Host is null)
             {
                 return;
@@ -881,8 +885,19 @@ public sealed class MonitorEngine : IDisposable
             {
                 RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? UsbInterface : WifiInterface,
             };
-            Change(s => s with { Current = file });
-            var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+            string path;
+            try
+            {
+                Change(s => s with { Current = file });
+                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+            }
+            catch
+            {
+                // The board takes one connection only, so one that is left open keeps everybody out.
+                await session.DisposeAsync();
+                throw;
+            }
+
             var live = await LiveRecording.StartAsync(
                 session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ct);
             lock (_lock)
@@ -1556,7 +1571,13 @@ public sealed class MonitorEngine : IDisposable
         if (!isAnyBoard && string.IsNullOrEmpty(_saved.Serial))
         {
             // The page saves both. In a file written by hand it can be missing, and without it no stream is ever ours.
-            Change(s => s with { Serial = session.Serial });
+            // The board is good without the disk too, so a full one must not cost the connection.
+            lock (_lock)
+            {
+                (_saved, _isUnsaved) = (_saved with { Serial = session.Serial }, true);
+            }
+
+            TrySaveAgain();
         }
 
         if (isAnyBoard || string.IsNullOrEmpty(_saved.Serial) || session.Serial == _saved.Serial)
@@ -1660,8 +1681,30 @@ public sealed class MonitorEngine : IDisposable
     {
         lock (_lock)
         {
-            _saved = change(_saved);
+            (_saved, _isUnsaved) = (change(_saved), true);
             _store.Save(_saved);
+            _isUnsaved = false;
+        }
+    }
+
+    /// <summary>A disk that was full or locked for a moment must not leave an old state behind until the next change.</summary>
+    private void TrySaveAgain()
+    {
+        lock (_lock)
+        {
+            if (!_isUnsaved)
+            {
+                return;
+            }
+
+            try
+            {
+                Change(s => s);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _log.LogWarning("The settings can't be saved now: {Message}", OneLine(e.Message));
+            }
         }
     }
 
