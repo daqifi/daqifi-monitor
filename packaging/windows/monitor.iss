@@ -28,6 +28,10 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
+#ifdef Sign
+; For the installer and the uninstaller. build.ps1 says what "sign" is.
+SignTool=sign
+#endif
 
 [InstallDelete]
 ; Files that a newer version no longer has.
