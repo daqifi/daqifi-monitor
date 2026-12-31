@@ -6,13 +6,31 @@ public sealed record FoundBoard(string Name, string Serial, string Host, int Por
 
 public interface IBoardFinder
 {
-    /// <summary>Asks the network which boards are there. It takes some seconds.</summary>
+    /// <summary>Looks for boards in the network and at the USB ports. It takes some seconds.</summary>
     Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct);
 }
 
-public sealed class NetworkBoardFinder : IBoardFinder
+public sealed class BoardFinder : IBoardFinder
 {
     public async Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct)
+    {
+        var usb = FindUsbAsync(ct);
+        var network = await FindNetworkAsync(ct);
+
+        // The cable first: it is the better way to the same board.
+        return [.. await usb, .. network];
+    }
+
+    private static async Task<IEnumerable<FoundBoard>> FindUsbAsync(CancellationToken ct)
+    {
+        using var finder = new SerialDeviceFinder();
+        var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(8), ct);
+        return devices
+            .Where(d => d.PortName is not null && BoardSession.IsUsb(d.PortName))
+            .Select(d => new FoundBoard("USB cable", d.SerialNumber, d.PortName!, 0));
+    }
+
+    private static async Task<IEnumerable<FoundBoard>> FindNetworkAsync(CancellationToken ct)
     {
         using var finder = new WifiDeviceFinder();
         var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(4), ct);
@@ -22,7 +40,6 @@ public sealed class NetworkBoardFinder : IBoardFinder
                 string.IsNullOrWhiteSpace(d.FriendlyName) ? d.Name : d.FriendlyName,
                 d.SerialNumber,
                 d.IpAddress!.ToString(),
-                d.Port ?? BoardSession.DefaultPort))
-            .ToList();
+                d.Port ?? BoardSession.DefaultPort));
     }
 }

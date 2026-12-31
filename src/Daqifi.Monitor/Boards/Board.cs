@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Hashing;
+using System.Text;
 using System.Text.Json.Serialization;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
@@ -16,7 +17,21 @@ public sealed record BoardStatus(
     int TemperatureC,
     bool Recording,
     bool StreamsElsewhere,
-    [property: JsonIgnore] SdCardDeviceConfiguration Configuration);
+    [property: JsonIgnore] SdCardDeviceConfiguration Configuration)
+{
+    /// <summary>Where a stream goes: 0 is USB, 1 is WiFi, 2 is the SD card. Null without a stream.</summary>
+    [JsonIgnore]
+    public int? Interface { get; init; }
+
+    /// <summary>The board refused to tell more than its stream, so the rest is from an earlier look, or not known.</summary>
+    public bool IsOld { get; init; }
+}
+
+/// <summary>
+/// What the board counted since the start of its stream. Bytes that the card refused can also be in
+/// <paramref name="WrittenBytes"/>, so that number alone does not prove that the card has them.
+/// </summary>
+public sealed record StreamCounters(long Samples, long LostSamples, long Bytes, long WrittenBytes, long LostBytes, long WriteErrors);
 
 public sealed record CardFile(string Path, long Size)
 {
@@ -26,10 +41,23 @@ public sealed record CardFile(string Path, long Size)
 public sealed record CardSpace(long Free, long Total);
 
 /// <summary>What the board has to record: which inputs, how often, and into which file.</summary>
-public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital, int RateHz, string FileName);
+public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital, int RateHz, string FileName)
+{
+    /// <summary>The largest file size for this recording. Each one has another, and that marks its stream as the monitor's own.</summary>
+    public long Mark { get; init; } = Board.MaxFileSize;
+}
+
+/// <summary>
+/// What a board tells about a stream while it runs. It does not tell the name of the file then. The mark is the largest
+/// file size that was set last. Null: the board did not tell it.
+/// </summary>
+public sealed record StreamFacts(string Serial, int? Interface, long? Mark, long? RateHz, StreamCounters? Counters);
 
 /// <summary>A file that came from the card. The checksum is of what arrived.</summary>
 public sealed record Downloaded(long Size, uint Crc32);
+
+/// <summary>One file of a recording, as the board noted it at the end.</summary>
+public sealed record NotedPart(string Path, long Size, uint Crc32, bool IsPartial);
 
 /// <summary>
 /// The commands that the monitor needs, by the rules of firmware 3.10.0. While the board records, it answers
@@ -37,6 +65,8 @@ public sealed record Downloaded(long Size, uint Crc32);
 /// </summary>
 public sealed class Board(BoardSession session)
 {
+    private const int UsbInterface = 0;
+    private const int WifiInterface = 1;
     private const int SdInterface = 2;
 
     /// <summary>
@@ -46,6 +76,9 @@ public sealed class Board(BoardSession session)
 
     /// <summary>The board has at most 64 files in a folder, and puts the next ones into P001 to P064.</summary>
     public const int MaxFolder = 64;
+
+    /// <summary>The marks of the recordings are this much below the largest file at most, so that they change little.</summary>
+    private const int Marks = 10_000_000;
 
     private const string EndOfList = "__END_OF_LIST__";
     private const string EndOfFile = "__END_OF_FILE__";
@@ -58,11 +91,40 @@ public sealed class Board(BoardSession session)
     /// <summary>The time between two tries of a command that the board refuses while its card is busy.</summary>
     public TimeSpan BusyRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>The card needs a moment after the WiFi module went off. Without it, 1 of 3 recordings did not start.</summary>
+    public TimeSpan WifiOffDelay => 2 * BusyRetryDelay;
+
+    public static long NewMark() => MaxFileSize - Random.Shared.Next(1, Marks);
+
+    /// <summary>All that can tell whose stream runs. A board answers these questions during a stream.</summary>
+    public async Task<StreamFacts> GetStreamFactsAsync(int? streamInterface, CancellationToken ct)
+    {
+        long? mark = null;
+        long? rate = null;
+        StreamCounters? counters = null;
+        try
+        {
+            mark = await AskNumberAsync("SYST:STOR:SD:MAXS?", ct);
+            rate = await AskNumberAsync("SYST:STR:START?", ct);
+            counters = await GetCountersAsync(ct);
+        }
+        catch (BoardRefusedException)
+        {
+            // Then nothing proves whose stream it is.
+        }
+
+        return new StreamFacts(session.Serial, streamInterface, mark, rate, counters);
+    }
+
+    private async Task<long?> AskNumberAsync(string question, CancellationToken ct) =>
+        long.TryParse(await session.AskAsync(question, ct), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
+
     public async Task<BoardStatus> GetStatusAsync(CancellationToken ct)
     {
         var info = await GetInfoAsync(ct);
         var streams = await session.AskAsync("SYST:StreamData?", ct) == "1";
-        var toCard = streams && await session.AskAsync("SYST:STR:INT?", ct) == "2";
+        var target = streams ? await session.AskAsync("SYST:STR:INT?", ct) : null;
+        var toCard = target == "2";
         var analog = (int)info.AnalogInPortNum;
         var calibration = info.AnalogInCalM.Zip(info.AnalogInCalB, (m, b) => ((double)m, (double)b)).ToArray();
         return new BoardStatus(
@@ -87,21 +149,198 @@ public sealed class Board(BoardSession session)
                 FullScaleCount = info.AnalogInRes,
                 PortRange = info.AnalogInPortRange.Count > 0 ? info.AnalogInPortRange.Select(v => (double)v).ToArray() : null,
                 InternalScaleM = info.AnalogInIntScaleM.Count > 0 ? info.AnalogInIntScaleM.Select(v => (double)v).ToArray() : null,
+            })
+        {
+            Interface = int.TryParse(target, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null,
+        };
+    }
+
+    /// <summary>
+    /// The state of a board that can be recording. Early builds of firmware 3.10.0 refuse to tell it then, but still say
+    /// whether they stream. That has to be enough for a look and for a stop.
+    /// </summary>
+    /// <param name="last">What the board told before, or null.</param>
+    /// <param name="hasRecording">
+    /// The monitor has a recording there. Then a board that also refuses to tell if it streams counts as one that does.
+    /// </param>
+    /// <returns>When the board refuses to tell where its stream goes, <see cref="BoardStatus.Interface"/> is null.</returns>
+    public async Task<BoardStatus> GetStatusAsync(BoardStatus? last, bool hasRecording, CancellationToken ct)
+    {
+        try
+        {
+            return await GetStatusAsync(ct);
+        }
+        catch (BoardRefusedException)
+        {
+            if (!await IsStreamingAsync(hasRecording, ct))
+            {
+                throw;
+            }
+        }
+
+        int? target = null;
+        try
+        {
+            target = int.Parse(await session.AskAsync("SYST:STR:INT?", ct), NumberStyles.None, CultureInfo.InvariantCulture);
+        }
+        catch (Exception e) when (e is BoardRefusedException or FormatException)
+        {
+            // Then nobody can tell whose stream it is.
+        }
+
+        last ??= new BoardStatus(
+            session.Identification.Split(',').ElementAtOrDefault(1) ?? "",
+            "",
+            session.Serial,
+            0, 0, 0, false, false,
+            new SdCardDeviceConfiguration
+            {
+                AnalogPortCount = 0,
+                DigitalPortCount = 0,
+                TimestampFrequencyHz = 0,
+                DeviceSerialNumber = null,
+                DevicePartNumber = null,
+                FirmwareVersion = null,
+                CalibrationValues = null,
             });
+        return last with
+        {
+            Recording = target == SdInterface,
+            StreamsElsewhere = target != SdInterface,
+            Interface = target,
+            IsOld = true,
+        };
+    }
+
+    /// <summary>Whether the card is in use. The board switches it off by itself when it does not come back after a write error.</summary>
+    public async Task<bool> IsCardOnAsync(CancellationToken ct) => await session.AskAsync("SYST:STOR:SD:ENA?", ct) == "1";
+
+    /// <summary>The counters of the stream. The board also gives them during a recording, and after it until the next start.</summary>
+    public async Task<StreamCounters> GetCountersAsync(CancellationToken ct) =>
+        ReadCounters(await session.AskLinesAsync("SYST:STR:STATS?", ct));
+
+    internal static StreamCounters ReadCounters(IEnumerable<string> lines)
+    {
+        var values = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            var parts = line.Split('=');
+            if (parts.Length == 2 && long.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+            {
+                values[parts[0]] = value;
+            }
+        }
+
+        // A name that is missing must not look like a recording without a loss.
+        long Of(string name) => values.TryGetValue(name, out var value)
+            ? value
+            : throw new BoardRefusedException("its counters", $"{name} is missing");
+        return new StreamCounters(
+            Of("TotalSamplesStreamed"),
+            Of("QueueDroppedSamples") + Of("EncoderDroppedSamples") + Of("DioDroppedSamples"),
+            Of("TotalBytesStreamed"),
+            Of("SdBytesWritten"),
+            Of("SdDroppedBytes"),
+            Of("SdWriteErrors"));
+    }
+
+    /// <summary>The last thing that the board noted about its card, or nothing. Reading its log empties it.</summary>
+    public async Task<string> GetCardMessageAsync(CancellationToken ct) =>
+        (await session.AskLinesAsync("SYST:LOG?", ct))
+            .Where(l => l.Contains("[SD]", StringComparison.Ordinal) || l.Contains("SD Card", StringComparison.OrdinalIgnoreCase))
+            .Where(l => !l.Contains("SD disabled", StringComparison.Ordinal))
+            .Select(l => l[(l.IndexOf(']') + 1)..].Trim())
+            .LastOrDefault() ?? "";
+
+    /// <summary>Switches the card off and on, so that the board opens it anew.</summary>
+    public async Task RestartCardAsync(CancellationToken ct)
+    {
+        await WhenCardIsFreeAsync(() => session.DoAsync("SYST:STOR:SD:ENA 0", ct), ct);
+        await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
+    }
+
+    /// <summary>
+    /// After a loss of power, the board comes back in standby: it answers questions, and refuses its card and its WiFi
+    /// module. This switches it on, and waits until the module can be switched off.
+    /// </summary>
+    public async Task SwitchOnAsync(CancellationToken ct)
+    {
+        const string Standby = "0";
+        if (await session.AskAsync("SYST:POW:STAT?", ct) != Standby)
+        {
+            return;
+        }
+
+        await WhenCardIsFreeAsync(() => session.DoAsync("SYST:POW:STAT 1", ct), ct);
+        for (var i = 0; await session.AskAsync("SYST:POW:STAT?", ct) == Standby; i++)
+        {
+            if (i == 10)
+            {
+                throw new BoardRefusedException("to switch itself on", "it is still in standby");
+            }
+
+            await Task.Delay(BusyRetryDelay, ct);
+        }
+
+        await Task.Delay(5 * BusyRetryDelay, ct);
+    }
+
+    /// <summary>
+    /// Switches the WiFi module on or off. It shares a bus with the card, and on two boards the card had write errors
+    /// only while the module had power. Without it, only the USB cable reaches the board.
+    /// </summary>
+    public async Task SetWifiPowerAsync(bool isOn, CancellationToken ct)
+    {
+        if (!isOn)
+        {
+            await SwitchOnAsync(ct);
+        }
+
+        var wanted = isOn ? "1" : "0";
+        if (await session.AskAsync("SYST:COMM:LAN:POW?", ct) == wanted)
+        {
+            return;
+        }
+
+        // A board that has just started can refuse this for a moment.
+        await WhenCardIsFreeAsync(() => session.DoAsync($"SYST:COMM:LAN:POW {wanted}", ct), ct);
+        for (var i = 0; await session.AskAsync("SYST:COMM:LAN:POW?", ct) != wanted; i++)
+        {
+            if (i == 10)
+            {
+                throw new BoardRefusedException($"to switch its WiFi module {(isOn ? "on" : "off")}", "it did not change");
+            }
+
+            await Task.Delay(BusyRetryDelay, ct);
+        }
+
+        if (!isOn)
+        {
+            await Task.Delay(WifiOffDelay, ct);
+        }
+    }
+
+    /// <summary>
+    /// Starts a stream over this connection. From then on it carries samples, and no other answer. The board does
+    /// not stream over WiFi while its card is on, because both share one bus.
+    /// </summary>
+    public async Task StartStreamAsync(RecordingRequest request, bool isUsb, CancellationToken ct)
+    {
+        await SwitchOnAsync(ct);
+        await WhenCardIsFreeAsync(() => session.DoAsync("SYST:STOR:SD:ENA 0", ct), ct);
+        await session.DoAsync($"SYST:STR:INT {(isUsb ? UsbInterface : WifiInterface)}", ct);
+        await ChooseInputsAsync(request, ct);
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {request.Mark}"), ct);
+        await session.SendAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STR:START {request.RateHz}"), ct);
     }
 
     public async Task StartRecordingAsync(RecordingRequest request, CancellationToken ct)
     {
-        var mask = request.Channels.Aggregate(0u, (sum, channel) => sum | (1u << channel));
-
-        await session.DoAsync("SYST:POW:STAT 1", ct);
+        await SwitchOnAsync(ct);
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
         await session.DoAsync($"SYST:STR:INT {SdInterface}", ct);
-        await session.DoAsync("SYST:STR:FOR 0", ct);
-        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"ENA:VOLT:DC {mask}"), ct);
-        await session.DoAsync($"DIO:PORT:ENA {(request.Digital ? 1 : 0)}", ct);
-
-        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {MaxFileSize}"), ct);
+        await ChooseInputsAsync(request, ct);
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"SYST:STOR:SD:MAXS {request.Mark}"), ct);
 
         // Right after SD:ENA the card can still be busy. A name that is refused and not noticed would
         // send the recording into the file of an earlier one, so the board has to repeat the name.
@@ -122,9 +361,22 @@ public sealed class Board(BoardSession session)
     public async Task StopRecordingAsync(CancellationToken ct)
     {
         await session.DoAsync("SYST:STR:STOP", ct);
-        if (await session.AskAsync("SYST:StreamData?", ct) != "0")
+        if (await IsStreamingAsync(false, ct))
         {
             throw new BoardRefusedException("the stop of the recording", "it still records");
+        }
+    }
+
+    /// <param name="ifRefused">What to go by when the board refuses the question.</param>
+    private async Task<bool> IsStreamingAsync(bool ifRefused, CancellationToken ct)
+    {
+        try
+        {
+            return await session.AskAsync("SYST:StreamData?", ct) != "0";
+        }
+        catch (BoardRefusedException)
+        {
+            return ifRefused;
         }
     }
 
@@ -158,6 +410,49 @@ public sealed class Board(BoardSession session)
     {
         await session.DoAsync("SYST:STOR:SD:ENA 1", ct);
         return await WhenCardIsFreeAsync(() => DownloadOnceAsync(path, target, progress, ct), ct);
+    }
+
+    /// <summary>
+    /// The files of a recording, from the list that the board writes beside the first one. Null: there is none, as
+    /// after a loss of power.
+    /// </summary>
+    public async Task<IReadOnlyList<NotedPart>?> GetPartsAsync(string fileName, CancellationToken ct)
+    {
+        using var target = new MemoryStream();
+        try
+        {
+            await DownloadAsync(fileName + ".mfst", target, null, ct);
+        }
+        catch (BoardRefusedException)
+        {
+            return null;
+        }
+
+        var parts = new List<NotedPart>();
+        foreach (var line in Encoding.ASCII.GetString(target.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var fields = line.Split(',');
+            if (fields.Length < 3
+                || !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+                || !fields[2].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                || !uint.TryParse(fields[2][2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var crc))
+            {
+                return null;
+            }
+
+            var path = fields[0].StartsWith("DAQiFi/", StringComparison.OrdinalIgnoreCase) ? fields[0]["DAQiFi/".Length..] : fields[0];
+            parts.Add(new NotedPart(path, size, crc, fields.Length > 3));
+        }
+
+        return parts;
+    }
+
+    private async Task ChooseInputsAsync(RecordingRequest request, CancellationToken ct)
+    {
+        var mask = request.Channels.Aggregate(0u, (sum, channel) => sum | (1u << channel));
+        await session.DoAsync("SYST:STR:FOR 0", ct);
+        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"ENA:VOLT:DC {mask}"), ct);
+        await session.DoAsync($"DIO:PORT:ENA {(request.Digital ? 1 : 0)}", ct);
     }
 
     private async Task<Downloaded> DownloadOnceAsync(string path, Stream target, IProgress<(long, long)>? progress, CancellationToken ct)
@@ -265,6 +560,14 @@ public sealed class Board(BoardSession session)
                 // The end of an earlier line. A state is never that short.
                 shift -= 7;
                 continue;
+            }
+
+            if (shift == 0 && b == (byte)'*')
+            {
+                // An error in place of the state. As the length of a state, this would be only 42 bytes.
+                var line = await session.ReadLineAsync(TimeSpan.FromSeconds(12), ct);
+                var error = await session.EmptyErrorQueueAsync(ct);
+                throw new BoardRefusedException("to tell its state", error ?? "*" + line);
             }
 
             length |= (long)(b & 0x7F) << shift;

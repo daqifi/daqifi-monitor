@@ -172,10 +172,30 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.True(server.ReportsDuringTheFirstPut > 1);
     }
 
+    [Fact(DisplayName = "INV-089, INV-096: A mark that changes later changes on the server too, without the file")]
+    public async Task A_mark_that_changes_later_changes_on_the_server_too()
+    {
+        await RecordAsync();
+        var recording = _setup.Library.List()[0].Recording!;
+        await _setup.Library.CheckAsync(recording, isWhole: false, default);
+        var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        Assert.Equal(HealthState.Unknown, Library.Find(name)!.Health!.State);
+        var sentAt = File.GetLastWriteTimeUtc(Library.PathOf(name));
+
+        await _setup.Library.CheckAsync(recording, isWhole: true, default);
+
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.Equal(new RecordingHealth(HealthState.Complete), _setup.Library.Find(name)!.Health);
+        Assert.Equal(new RecordingHealth(HealthState.Complete), Library.Find(name)!.Health);
+        Assert.Equal(sentAt, File.GetLastWriteTimeUtc(Library.PathOf(name)));
+    }
+
     [Fact(DisplayName = "INV-095: A slow file that still moves is not given up")]
     public async Task A_slow_file_that_still_moves_is_not_given_up()
     {
-        var bytes = new byte[1_000_000];
+        var bytes = new byte[2_000_000];
         var info = new RecordingInfo
         {
             Name = "slow.bin", CardPath = "slow.bin", Size = bytes.Length,
@@ -187,7 +207,7 @@ public sealed class WebAppTests : IAsyncLifetime
             new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan },
             TimeSpan.FromHours(1), NullLogger<WebSender>.Instance)
         {
-            GiveUpAfter = TimeSpan.FromMilliseconds(600),
+            GiveUpAfter = TimeSpan.FromSeconds(2),
         };
 
         await sender.SendAsync(info.Name, default);
@@ -335,7 +355,7 @@ public sealed class WebAppTests : IAsyncLifetime
         private sealed class SlowStream : MemoryStream
         {
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
-                await Task.Delay(150, cancellationToken);
+                await Task.Delay(400, cancellationToken);
         }
     }
 
@@ -393,6 +413,8 @@ public sealed class WebAppTests : IAsyncLifetime
         await _setup.Engine.StartAsync(TestSetup.Plan(), default);
         _setup.Time.Pass(TimeSpan.FromMinutes(1));
         await _setup.Engine.StopAsync(default);
+        // The check for gaps comes with the next look.
+        await _setup.Engine.TickAsync(default);
     }
 
     private async Task LookAfterAsync(int minutes)

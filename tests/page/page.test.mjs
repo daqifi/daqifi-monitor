@@ -38,10 +38,11 @@ beforeEach(async () => {
 afterEach(() => page.close());
 
 // Shows the page a state that the simulated board does not reach by itself.
-const change = edit => page.route('**/api/state', async route => {
+const change = (edit, editAll = () => {}) => page.route('**/api/state', async route => {
   const answer = await route.fetch();
   const state = await answer.json();
   edit(state.monitor);
+  editAll(state);
   await route.fulfill({ json: state });
 });
 
@@ -75,6 +76,54 @@ test('INV-018: the form says how much a day needs and how long a collection paus
   assert.match(await estimate.textContent(), /3\.6 GB per day.*pauses for about 9 minutes/);
   await page.locator('#every').selectOption('');
   assert.doesNotMatch(await estimate.textContent(), /pauses/);
+});
+
+test('INV-080: the page says that the card failed and where the samples go', async () => {
+  await change(m => {
+    m.plan = { channels: [0], rateHz: 10, collectEveryMinutes: 60 };
+    m.current = { name: 'live_1.bin', startedAt: new Date().toISOString(), isLive: true };
+    m.isUsb = true;
+    m.liveRows = 1234;
+    m.cardTrouble = { since: new Date().toISOString(), text: 'No data reaches the SD card.', failures: 3, detourUntil: new Date(Date.now() + 3600e3).toISOString() };
+  });
+  await page.goto(address);
+  await page.getByText('Recording straight to the computer, over USB').waitFor();
+  assert.match(await page.locator('#card-problem').textContent(), /No data reaches the SD card\. The samples come straight to the computer\. .*Data is missing\.$/);
+});
+
+test('INV-100: a stream in doubt can be stopped only after a question', async () => {
+  await change(() => {}, state => {
+    const at = new Date().toISOString();
+    state.monitor.current = { name: 'log.bin', startedAt: at, isInDoubt: true };
+    state.monitor.board = { ...state.monitor.board, recording: false, streamsElsewhere: true };
+  });
+  await page.goto(address);
+  await page.getByText('nothing proves that it is the recording of the monitor').waitFor();
+  let question;
+  page.once('dialog', dialog => {
+    question = dialog.message();
+    dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Stop it anyway' }).click();
+  assert.match(question, /If another program records, its recording ends/);
+});
+
+test('INV-080: only a recording that was checked is called complete', async () => {
+  const at = new Date().toISOString();
+  const recording = (name, more) => ({ name, size: 1000, startedAt: at, downloadedAt: at, cardPath: name, ...more });
+  await change(() => {}, state => {
+    state.recordings = [
+      recording('a.bin', { health: { state: 'Complete' } }),
+      recording('b.bin', { health: { state: 'Gaps', text: '80 of 36000 samples are missing.' } }),
+      recording('c.bin', { toCheck: true }),
+      recording('d.bin'),
+    ];
+  });
+  await page.goto(address);
+  await page.getByText('Being checked for gaps').waitFor();
+  assert.equal(await page.getByText('Complete', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Has gaps: 80 of 36000 samples are missing.').count(), 1);
+  assert.equal(await page.getByText('Not checked for gaps').count(), 1);
 });
 
 test('INV-040, INV-041: the list of the card comes after a warning, without the files that are here', async () => {

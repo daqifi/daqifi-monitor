@@ -1,0 +1,101 @@
+namespace Daqifi.Monitor.Web;
+
+/// <summary>What an alarm knows, also after a restart.</summary>
+public sealed record AlarmState
+{
+    public DateTimeOffset? Since { get; init; }
+
+    /// <summary>The trouble that the owner knows of.</summary>
+    public string? Alerted { get; init; }
+}
+
+public sealed record Trouble(DateTimeOffset Since, string Text)
+{
+    /// <summary>A trouble that can pass by itself: a restart of the router, a long collection.</summary>
+    public static readonly TimeSpan UsualWait = TimeSpan.FromMinutes(15);
+
+    public TimeSpan Wait { get; init; } = UsualWait;
+
+    /// <summary>
+    /// What keeps the board from recording, or null. <paramref name="known"/> is since when something is wrong
+    /// already, and <paramref name="at"/> is the time of the view.
+    /// </summary>
+    public static Trouble? WithRecording(MonitorView monitor, DateTimeOffset? known, DateTimeOffset at) => monitor switch
+    {
+        { Plan: null } => null,
+        { Problem: { } problem } => new Trouble(monitor.LastSeenAt ?? at, $"no contact with the board. {problem}"),
+        { Current.IsInDoubt: true } => new Trouble(known ?? at, "the board streams, but nothing proves that it is the recording. The monitor needs you to decide."),
+        { Board.Recording: false, Activity: null } => new Trouble(known ?? at, "the board does not record, although it should."),
+        _ => null,
+    };
+
+    /// <summary>A card that failed. The monitor waited before it said so, and data is lost already.</summary>
+    public static Trouble? WithCard(MonitorView monitor) => monitor is { Plan: not null, CardTrouble: { } card }
+        ? new Trouble(card.Since, card.Text + (card.DetourUntil is null
+            ? " The monitor started a new recording on the card. Data is missing."
+            : $" The samples come straight to the computer now, over {(monitor.IsUsb ? "USB" : "WiFi")}. Data is missing."))
+        {
+            Wait = TimeSpan.Zero,
+        }
+        : null;
+}
+
+/// <summary>Sends an alert when a trouble lasts, and another when it is over.</summary>
+public sealed class Alarm(string allWell, IAlertSender alerts, TimeProvider time, Func<AlarmState> read, Action<AlarmState> save)
+{
+    public async Task WatchAsync(Trouble? trouble, bool isStopped, CancellationToken ct)
+    {
+        var state = read();
+        if (trouble is null)
+        {
+            if (state.Alerted is not null)
+            {
+                await alerts.SendAsync("DAQiFi Monitor: " + (isStopped ? "the recording was stopped. The trouble from before is over." : allWell), ct);
+            }
+
+            if (state != new AlarmState())
+            {
+                save(new AlarmState());
+            }
+
+            return;
+        }
+
+        // The first of several troubles counts, because one often follows from the other.
+        var first = state.Since is { } known && known < trouble.Since ? known : trouble.Since;
+        if (state.Since != first)
+        {
+            save(state = state with { Since = first });
+        }
+
+        if (state.Alerted is null && time.GetUtcNow() - first >= trouble.Wait)
+        {
+            await alerts.SendAsync($"DAQiFi Monitor: {trouble.Text}", ct);
+
+            // Only now: a message that did not go out is tried again at the next look.
+            save(state with { Alerted = trouble.Text });
+        }
+    }
+}
+
+/// <summary>Both alarms: one for a board that does not record, and one for its card.</summary>
+public sealed class Alarms(IAlertSender alerts, TimeProvider time, Func<AlarmStates> read, Action<AlarmStates> save)
+{
+    private readonly Alarm _recording = new(
+        "all is well again. The board records.", alerts, time, () => read().Recording, s => save(read() with { Recording = s }));
+
+    private readonly Alarm _card = new(
+        "the SD card takes all data again.", alerts, time, () => read().Card, s => save(read() with { Card = s }));
+
+    public async Task WatchAsync(Trouble? recording, Trouble? card, bool isStopped, CancellationToken ct)
+    {
+        await _recording.WatchAsync(recording, isStopped, ct);
+        await _card.WatchAsync(card, isStopped, ct);
+    }
+}
+
+public sealed record AlarmStates
+{
+    public AlarmState Recording { get; init; } = new();
+    public AlarmState Card { get; init; } = new();
+}

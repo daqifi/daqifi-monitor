@@ -24,17 +24,31 @@ public static class MonitorApp
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
     public static async Task<WebApplication> CreateAsync(
-        MonitorOptions options, IBoardFinder? finder = null, TimeProvider? time = null, TimeSpan? lookEvery = null, TimeSpan? reportEvery = null)
+        MonitorOptions options,
+        IBoardFinder? finder = null,
+        TimeProvider? time = null,
+        TimeSpan? lookEvery = null,
+        TimeSpan? reportEvery = null,
+        IAlertSender? alerts = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
-        builder.Services.AddSingleton(finder ?? new NetworkBoardFinder());
+        builder.Services.AddSingleton(finder ?? new BoardFinder());
         builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
         builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(data, "recordings")));
         builder.Services.AddSingleton<MonitorEngine>();
+        builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
+            PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
+            new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
+            s.GetRequiredService<ILogger<WebhookAlertSender>>()));
+        builder.Services.AddSingleton(s => new MonitorAlerts(
+            Path.Combine(data, "alarms.json"),
+            s.GetRequiredService<MonitorEngine>(),
+            s.GetRequiredService<IAlertSender>(),
+            s.GetRequiredService<TimeProvider>()));
         builder.Services.AddHostedService(s => new MonitorLoop(
-            s.GetRequiredService<MonitorEngine>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
+            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -152,15 +166,16 @@ public static class MonitorApp
         app.MapGet("/api/state", (MonitorEngine engine, RecordingLibrary library) => Results.Ok(new
         {
             Monitor = engine.View(),
-            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath }),
+            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
         }));
         app.MapGet("/api/boards", async (MonitorEngine engine) => Results.Ok(await engine.FindBoardsAsync(running)));
         app.MapPost("/api/board", (BoardAddress address, MonitorEngine engine) => DoAsync(() =>
-            Uri.CheckHostName(address.Host ?? "") is UriHostNameType.Unknown || address.Port is < 1 or > 65535
+            !BoardSession.IsUsb(address.Host ?? "") && (Uri.CheckHostName(address.Host ?? "") is UriHostNameType.Unknown || address.Port is < 1 or > 65535)
                 ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
                 : engine.ConnectAsync(address.Host!, address.Port ?? BoardSession.DefaultPort, running)));
         app.MapPost("/api/start", (RecordingPlan plan, MonitorEngine engine) => DoAsync(() => engine.StartAsync(plan, running)));
         app.MapPost("/api/stop", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running)));
+        app.MapPost("/api/stop-anyway", (MonitorEngine engine) => DoAsync(() => engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (MonitorEngine engine) => DoAsync(() => engine.CollectNowAsync(running)));
         app.MapPost("/api/card", (MonitorEngine engine) => DoAsync(() => engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, MonitorEngine engine) => DoAsync(() => engine.FetchAsync(file.Path ?? "", running)));
@@ -212,13 +227,12 @@ public static class MonitorApp
     }
 
     /// <summary>Looks at the board once a minute, for as long as the program runs.</summary>
-    private sealed class MonitorLoop(MonitorEngine engine, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
+    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             await Task.Yield();
-            using var timer = new PeriodicTimer(every);
-            do
+            while (true)
             {
                 try
                 {
@@ -229,8 +243,18 @@ public static class MonitorApp
                     // A fault of the monitor must not end it: nobody is there to start it again.
                     log.LogError(e, "This look at the board failed.");
                 }
+
+                try
+                {
+                    await alerts.WatchAsync(stoppingToken);
+                }
+                catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+                {
+                    log.LogWarning("The alert could not be sent: {Reason}", e.Message);
+                }
+
+                await engine.WaitForNextLookAsync(every, stoppingToken);
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
     }
 }

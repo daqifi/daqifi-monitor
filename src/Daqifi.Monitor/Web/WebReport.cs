@@ -4,7 +4,8 @@ using Daqifi.Monitor.Recordings;
 namespace Daqifi.Monitor.Web;
 
 /// <summary>A recording that the monitor has, as it names it to the server.</summary>
-public sealed record OfferedRecording(string Name, long Size, string Crc32);
+/// <param name="Health">Null: not known, for example from an older monitor.</param>
+public sealed record OfferedRecording(string Name, long Size, string Crc32, RecordingHealth? Health = null);
 
 /// <summary>What the monitor sends once a minute.</summary>
 public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings);
@@ -18,11 +19,7 @@ public sealed record WebState
     public MonitorView? Monitor { get; init; }
     public DateTimeOffset? ReportedAt { get; init; }
 
-    /// <summary>Since when something is wrong with a recording that should run.</summary>
-    public DateTimeOffset? TroubleSince { get; init; }
-
-    /// <summary>The trouble that the owner knows of.</summary>
-    public string? Alerted { get; init; }
+    public AlarmStates Alarms { get; init; } = new();
 }
 
 /// <summary>The last report, and what the server concludes from it.</summary>
@@ -31,12 +28,9 @@ public sealed class WebDesk
     /// <summary>After this time without a report, the page says that the monitor is silent.</summary>
     public static readonly TimeSpan SilentAfter = TimeSpan.FromMinutes(5);
 
-    /// <summary>A trouble can pass by itself: a restart of the router, a long collection.</summary>
-    public static readonly TimeSpan AlertAfter = TimeSpan.FromMinutes(15);
-
     private readonly string _path;
     private readonly RecordingLibrary _library;
-    private readonly IAlertSender _alerts;
+    private readonly Alarms _alarms;
     private readonly TimeProvider _time;
     private readonly Lock _lock = new();
     private readonly DateTimeOffset _startedAt;
@@ -44,7 +38,8 @@ public sealed class WebDesk
 
     public WebDesk(string path, RecordingLibrary library, IAlertSender alerts, TimeProvider time)
     {
-        (_path, _library, _alerts, _time) = (path, library, alerts, time);
+        (_path, _library, _time) = (path, library, time);
+        _alarms = new Alarms(alerts, time, () => State.Alarms, a => Change(s => s with { Alarms = a }));
         _startedAt = time.GetUtcNow();
         try
         {
@@ -73,8 +68,22 @@ public sealed class WebDesk
     public WebWishes Take(WebReport report)
     {
         Change(s => s with { Monitor = report.Monitor, ReportedAt = _time.GetUtcNow() });
-        var here = _library.List().Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32)).ToHashSet();
-        return new WebWishes(report.Recordings.Where(r => !here.Contains(r)).Select(r => r.Name).ToList());
+        var here = _library.List().ToDictionary(r => (r.Name, r.Size, r.Crc32));
+        var missing = new List<string>();
+        foreach (var offered in report.Recordings)
+        {
+            if (!here.TryGetValue((offered.Name, offered.Size, offered.Crc32), out var info))
+            {
+                missing.Add(offered.Name);
+            }
+            else if (offered.Health is { } health && health != info.Health)
+            {
+                // The mark can change when more files of the recording arrive. The file is the same.
+                _library.TakeHealth(offered.Name, offered.Size, offered.Crc32, health);
+            }
+        }
+
+        return new WebWishes(missing);
     }
 
     /// <summary>One look at the last report. It sends an alert when a trouble lasts, and another when it is over.</summary>
@@ -83,63 +92,20 @@ public sealed class WebDesk
         var state = State;
 
         // The server itself was off. The monitor needs a moment to report again.
-        if ((state.ReportedAt is not { } last || last < _startedAt) && _time.GetUtcNow() - _startedAt < AlertAfter)
+        if ((state.ReportedAt is not { } last || last < _startedAt) && _time.GetUtcNow() - _startedAt < Trouble.UsualWait)
         {
             return;
         }
 
-        if (FindTrouble(state) is not var (since, text))
+        if (state is not { Monitor: { } monitor, ReportedAt: { } reportedAt })
         {
-            if (state.Alerted is not null)
-            {
-                await _alerts.SendAsync(state.Monitor?.Plan is null
-                    ? "DAQiFi Monitor: the recording was stopped. The trouble from before is over."
-                    : "DAQiFi Monitor: all is well again. The board records.", ct);
-            }
-
-            if (state.Alerted is not null || state.TroubleSince is not null)
-            {
-                Change(s => s with { Alerted = null, TroubleSince = null });
-            }
-
             return;
         }
 
-        // The first of several troubles counts, because one often follows from the other.
-        var first = state.TroubleSince is { } known && known < since ? known : since;
-        if (state.TroubleSince != first)
-        {
-            Change(s => s with { TroubleSince = first });
-        }
-
-        if (state.Alerted is null && _time.GetUtcNow() - first >= AlertAfter)
-        {
-            await _alerts.SendAsync($"DAQiFi Monitor: {text}", ct);
-            // Only now: a message that did not go out is tried again at the next look.
-            Change(s => s with { Alerted = text });
-        }
-    }
-
-    private (DateTimeOffset Since, string Text)? FindTrouble(WebState state)
-    {
-        if (state is not { Monitor: { Plan: not null } monitor, ReportedAt: { } reportedAt })
-        {
-            return null;
-        }
-
-        if (IsSilent)
-        {
-            return (reportedAt, "the monitor is silent. Has its computer power and internet? The board may still record to its card.");
-        }
-
-        if (monitor.Problem is { } problem)
-        {
-            return (monitor.LastSeenAt ?? reportedAt, $"no contact with the board. {problem}");
-        }
-
-        return monitor is { Board.Recording: false, Activity: null }
-            ? (state.TroubleSince ?? reportedAt, "the board does not record, although it should.")
-            : null;
+        var trouble = IsSilent && monitor.Plan is not null
+            ? new Trouble(reportedAt, "the monitor is silent. Has its computer power and internet? A recording on the card of the board can still run.")
+            : Trouble.WithRecording(monitor, state.Alarms.Recording.Since, reportedAt);
+        await _alarms.WatchAsync(trouble, Trouble.WithCard(monitor), isStopped: monitor.Plan is null, ct);
     }
 
     private void Change(Func<WebState, WebState> change)

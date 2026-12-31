@@ -1,0 +1,85 @@
+using Daqifi.Monitor.Web;
+
+namespace Daqifi.Monitor.Tests;
+
+public sealed class MonitorAlertsTests
+{
+    private sealed class Messages : IAlertSender
+    {
+        public List<string> Sent { get; } = [];
+        public bool Fails { get; set; }
+
+        public Task SendAsync(string text, CancellationToken ct)
+        {
+            if (Fails)
+            {
+                throw new HttpRequestException("No internet.");
+            }
+
+            Sent.Add(text);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact(DisplayName = "INV-079: A failed card is reported at the look that finds it, once, and once when it is good")]
+    public async Task A_failed_card_is_reported_at_once()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
+        var messages = new Messages();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        var alerts = Alerts();
+        async Task PassAsync(int minutes)
+        {
+            for (var i = 0; i < minutes; i++)
+            {
+                await setup.PassMinutesAsync(1);
+                await alerts.WatchAsync(default);
+            }
+        }
+
+        MonitorAlerts Alerts() => new(Path.Combine(folder.FullName, "alarms.json"), setup.Engine, messages, setup.Time);
+
+        await PassAsync(10);
+        Assert.Empty(messages.Sent);
+        setup.Board.LoseCard();
+        await PassAsync(1);
+        Assert.Contains("switched its SD card off", Assert.Single(messages.Sent));
+
+        // A restart of the monitor sends no second one.
+        alerts = Alerts();
+        await PassAsync(5);
+        Assert.Single(messages.Sent);
+
+        // A trouble with the board is another one, also while the card is not proven yet.
+        await setup.Board.GoOfflineAsync();
+        await PassAsync(16);
+        Assert.Contains("no contact", messages.Sent[1]);
+        setup.Board.ComeBack();
+        await PassAsync(40);
+        Assert.Equal(4, messages.Sent.Count);
+        Assert.Contains("all is well", messages.Sent[2]);
+        Assert.Contains("card takes all data again", messages.Sent[3]);
+        folder.Delete(recursive: true);
+    }
+
+    [Fact(DisplayName = "INV-079: An address is kept only if a test message reached it")]
+    public async Task An_address_is_kept_only_if_a_test_message_reached_it()
+    {
+        var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
+        var options = new MonitorOptions { DataFolder = folder.FullName };
+        var messages = new Messages { Fails = true };
+        Task SetUpAsync(string address) => MonitorAlerts.SetUpAsync(options, new StringReader(address + "\n"), TextWriter.Null, messages);
+
+        await Assert.ThrowsAsync<MonitorException>(() => SetUpAsync("http://example.com/hook"));
+        await Assert.ThrowsAsync<MonitorException>(() => SetUpAsync("https://example.com/hook"));
+        Assert.False(File.Exists(MonitorAlerts.SettingsPath(options)));
+
+        messages.Fails = false;
+        await SetUpAsync("https://example.com/hook");
+        Assert.True(File.Exists(MonitorAlerts.SettingsPath(options)));
+        Assert.Single(messages.Sent);
+        folder.Delete(recursive: true);
+    }
+}

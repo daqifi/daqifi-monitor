@@ -80,3 +80,6 @@ details[open] summary { margin-bottom: 8px; }
 .chart .middle { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .chart .cursor { stroke: var(--quiet); stroke-width: 1; }
 .chart text { fill: var(--quiet); font-size: 11px; }
+.health { font-weight: 600; }
+.health.gaps, .health.unknown { color: var(--problem); }
+.health.complete { color: var(--good); }

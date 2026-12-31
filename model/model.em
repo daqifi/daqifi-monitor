@@ -138,6 +138,93 @@ storyline "Go on when the board stops by itself" after "Record and collect" {
   }
 }
 
+storyline "Go on when the card fails" after "Record and collect" {
+  slice "Watch Card" {
+    translation Board Counters
+    command Store Card State note "slices/watch-card.md" {
+      "bytes on the card"
+      "lost data"
+      "write errors"
+    }
+    event Card Seen @Board {
+      "bytes on the card"
+      "lost data"
+      "write errors"
+      time assigned
+    }
+  }
+
+  slice "Find Failed Card" {
+    view Failed Card from "Card Seen" note "slices/watch-card.md" {
+      "lost data"
+      time
+    }
+  }
+
+  slice "Restart Card" {
+    processor Card Guard from "Failed Card"
+    command Restart Card note "slices/restart-card.md"
+    event Card Restarted @Recording {
+      file assigned
+      time assigned
+    }
+  }
+
+  slice "Failed Card after a restart" {
+    view Failed Card again from "Card Restarted"
+  }
+
+  slice "Record without Card" {
+    processor Card Substitute from "Failed Card"
+    command Record without Card note "slices/record-without-card.md"
+    event Recording without Card Started @Recording {
+      file assigned
+      time assigned
+    }
+  }
+
+  slice "Show Card Trouble" {
+    view Card Trouble from "Card Seen", "Card Restarted", "Recording without Card Started" note "slices/show-card-trouble.md" {
+      "lost data"
+      file
+      time
+    }
+    ui Monitor Page @Owner
+  }
+
+  slice "Alert from Monitor" {
+    processor Card Alarm from "Card Trouble"
+    command Alert from Monitor note "slices/alert-from-monitor.md" {
+      reason
+    }
+    event Owner Alerted @Recording {
+      reason
+      time assigned
+    }
+  }
+
+  slice "Card Trouble after an alert" {
+    view Card Trouble again from "Owner Alerted"
+    ui Monitor Page @Owner
+  }
+
+  slice "Check Recording" {
+    processor Recording Checker from "Recordings"
+    command Check Recording note "slices/check-recording.md" {
+      files
+    }
+    event Recording Checked @Library {
+      files
+      "missing samples" assigned
+    }
+  }
+
+  slice "Recordings after the check" {
+    view Recordings again from "Recording Checked"
+    ui Recording List @Owner
+  }
+}
+
 storyline "Find the board at a new address" after "Record and collect" {
   slice "Watch Connection" {
     view Lost Board from "Board Connected", "Board Seen" note "slices/find-board-again.md" {

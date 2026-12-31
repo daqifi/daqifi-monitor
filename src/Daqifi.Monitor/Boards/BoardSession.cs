@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Ports;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -7,6 +8,9 @@ namespace Daqifi.Monitor.Boards;
 
 /// <summary>The board can't be reached, or the connection ended or went silent.</summary>
 public sealed class BoardUnreachableException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>The board has a stream that is not known as the monitor's own, so nothing can be done with it.</summary>
+public sealed class BoardInUseException(string message) : Exception(message);
 
 /// <summary>The board answered, and refused the command.</summary>
 public sealed class BoardRefusedException(string command, string error)
@@ -22,8 +26,8 @@ public sealed class BoardRefusedException(string command, string error)
 }
 
 /// <summary>
-/// One TCP connection to a board. The board serves one client at a time, so a session is short: open it,
-/// ask, and dispose of it. Not safe for use by two callers at once.
+/// One connection to a board, over the network or over its USB cable. The board serves one client at a time, so
+/// a session is short: open it, ask, and dispose of it. Not safe for use by two callers at once.
 /// </summary>
 public sealed partial class BoardSession : IAsyncDisposable
 {
@@ -32,39 +36,54 @@ public sealed partial class BoardSession : IAsyncDisposable
     /// <summary>The longest wait for an answer. A start can take 5 s on the board, until the card has the file.</summary>
     private static readonly TimeSpan _answerTimeout = TimeSpan.FromSeconds(12);
 
-    private readonly TcpClient _client;
-    private readonly NetworkStream _stream;
+    /// <summary>The wait for an answer on a cable with a stream, before the question goes again.</summary>
+    private static readonly TimeSpan _greetingTimeout = TimeSpan.FromSeconds(2);
+
+    private const string NotAnAnswer = "The board sends data that is not an answer.";
+
+    /// <summary>The board puts this in front of the error when it finds no card.</summary>
+    private const string NoCard = "Error !! No SD Card";
+
+    private readonly IDisposable _connection;
+    private readonly Stream _stream;
     private readonly byte[] _buffer = new byte[16 * 1024];
     private int _start;
     private int _end;
 
-    private BoardSession(TcpClient client)
-    {
-        _client = client;
-        _stream = client.GetStream();
-    }
+    private BoardSession(IDisposable connection, Stream stream) => (_connection, _stream) = (connection, stream);
+
+    /// <summary>Whether an address is the name of a serial port, as the board has it on a USB cable.</summary>
+    public static bool IsUsb(string address) => UsbAddress().IsMatch(address);
 
     /// <summary>What the board calls itself: maker, model, serial number and revision.</summary>
     public string Identification { get; private set; } = "";
 
-    public static async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct)
-    {
-        var client = new TcpClient { NoDelay = true };
-        try
-        {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limit.CancelAfter(TimeSpan.FromSeconds(8));
-            await client.ConnectAsync(host, port, limit.Token);
-        }
-        catch (Exception e) when (e is SocketException || (e is OperationCanceledException && !ct.IsCancellationRequested))
-        {
-            client.Dispose();
-            throw new BoardUnreachableException($"No board answers at {host}:{port}.", e);
-        }
+    /// <summary>The serial number in it, as the state of the board has it.</summary>
+    public string Serial => SerialOf(Identification);
 
-        var session = new BoardSession(client);
+    /// <summary>Connects to a board. What it sends before the first answer is the rest of an earlier client.</summary>
+    /// <param name="isOurs">
+    /// Over USB, a stream of the board comes in between its answers. This decides whether to stop it. Without it, and when
+    /// it says no, the stream goes on and the opening fails.
+    /// </param>
+    public static async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct, Func<StreamFacts, bool>? isOurs = null)
+    {
+        var isUsb = IsUsb(host);
+        var (connection, stream) = isUsb ? OpenPort(host) : await ConnectAsync(host, port, ct);
+        return await GreetAsync(connection, stream, isUsb, isOurs, ct);
+    }
+
+    /// <summary>Talks to a board over a connection that is open already.</summary>
+    public static async Task<BoardSession> GreetAsync(IDisposable connection, Stream stream, bool isUsb, Func<StreamFacts, bool>? isOurs, CancellationToken ct)
+    {
+        var session = new BoardSession(connection, stream);
         try
         {
+            if (isUsb)
+            {
+                await session.EndStreamAsync(isOurs, ct);
+            }
+
             await session.GreetAsync(ct);
             return session;
         }
@@ -80,6 +99,13 @@ public sealed partial class BoardSession : IAsyncDisposable
     {
         await SendAsync(query, ct);
         var line = await ReadLineAsync(_answerTimeout, ct);
+        if (line.StartsWith(NoCard, StringComparison.Ordinal))
+        {
+            // The error itself comes after this text.
+            await EmptyErrorQueueAsync(ct);
+            throw new BoardRefusedException(query, "-200, the board finds no SD card");
+        }
+
         if (ErrorLine().Match(line) is { Success: true } refused)
         {
             await EmptyErrorQueueAsync(ct);
@@ -107,26 +133,59 @@ public sealed partial class BoardSession : IAsyncDisposable
         {
             await SendAsync("SYST:ERR?", ct);
             string line;
+            Match entry;
+            var skipped = 0;
             do
             {
-                line = await ReadLineAsync(_answerTimeout, ct);
-            }
-            while (ErrorLine().IsMatch(line));
+                if (skipped++ > 100)
+                {
+                    throw new BoardUnreachableException(NotAnAnswer);
+                }
 
-            if (line.StartsWith("0,", StringComparison.Ordinal))
+                // The refusal itself, or the rest of a stream that just ended. That can also stand in front of the entry.
+                line = await ReadLineAsync(_answerTimeout, ct);
+                entry = QueueEntry().Match(line);
+            }
+            while (ErrorLine().IsMatch(line) || !entry.Success);
+
+            if (entry.Value.EndsWith("\"No error\"", StringComparison.Ordinal))
             {
                 return first;
             }
 
-            if (!QueueEntry().IsMatch(line))
-            {
-                throw new BoardUnreachableException($"The board sent \"{Shorten(line)}\" in place of its error state.");
-            }
-
-            first ??= line;
+            first ??= entry.Value;
         }
 
         throw new BoardUnreachableException("The board reports one error after the other.");
+    }
+
+    /// <summary>
+    /// Sends a query with an answer of many lines. The board does not mark its end, so a second question
+    /// follows, and the answer to that one is the end.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> AskLinesAsync(string query, CancellationToken ct)
+    {
+        await SendAsync(query, ct);
+        await SendAsync("*IDN?", ct);
+        var lines = new List<string>();
+        while (lines.Count < 1000)
+        {
+            var line = await ReadLineAsync(_answerTimeout, ct);
+            if (line.StartsWith("DAQiFi,", StringComparison.OrdinalIgnoreCase))
+            {
+                if (lines.Select(l => ErrorLine().Match(l)).FirstOrDefault(m => m.Success) is not { } refused)
+                {
+                    return lines;
+                }
+
+                await EmptyErrorQueueAsync(ct);
+                throw new BoardRefusedException(query, refused.Groups[1].Value);
+            }
+
+            lines.Add(line);
+        }
+
+        throw new BoardUnreachableException(NotAnAnswer);
     }
 
     public async Task SendAsync(string command, CancellationToken ct)
@@ -158,7 +217,7 @@ public sealed partial class BoardSession : IAsyncDisposable
                 line.Append((char)b);
                 if (line.Length > 4096)
                 {
-                    throw new BoardUnreachableException("The board sends data that is not an answer.");
+                    throw new BoardUnreachableException(NotAnAnswer);
                 }
             }
             else if (line.Length > 0)
@@ -194,9 +253,155 @@ public sealed partial class BoardSession : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        _client.Dispose();
+        try
+        {
+            _connection.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // A cable that was pulled out: the port is gone already.
+        }
+
         return ValueTask.CompletedTask;
     }
+
+    private static async Task<(IDisposable, Stream)> ConnectAsync(string host, int port, CancellationToken ct)
+    {
+        var client = new TcpClient { NoDelay = true };
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(8));
+            await client.ConnectAsync(host, port, limit.Token);
+            return (client, client.GetStream());
+        }
+        catch (Exception e) when (e is SocketException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            client.Dispose();
+            throw new BoardUnreachableException($"No board answers at {host}:{port}.", e);
+        }
+    }
+
+    private static (IDisposable, Stream) OpenPort(string name)
+    {
+        // The board sends only while the computer says that it listens. A simulated port (/dev/pts) has no line for that.
+        var port = new SerialPort(name, 115_200) { DtrEnable = !name.StartsWith("/dev/pts/", StringComparison.Ordinal) };
+        try
+        {
+            port.Open();
+            return (port, port.BaseStream);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            port.Dispose();
+            throw new BoardUnreachableException(
+                File.Exists(name) || OperatingSystem.IsWindows()
+                    ? $"The board at {name} can't be opened. Another program can be connected to it."
+                    : $"No board is at {name}. Is the USB cable in?",
+                e);
+        }
+    }
+
+    /// <summary>Finds out if a stream comes over this cable, and ends it if it is ours.</summary>
+    private async Task EndStreamAsync(Func<StreamFacts, bool>? isOurs, CancellationToken ct)
+    {
+        await SendAsync("SYST:ECHO -1", ct);
+        var state = await FindAsync("*IDN?;:SYST:StreamData?;:SYST:STR:INT?", t => StreamState().Match(t) is { Success: true } m ? m : null, ct)
+            ?? throw new BoardUnreachableException("What answers there is not a DAQiFi board.");
+        if (state.Groups[2].Value == "0" || state.Groups[3].Value is not ("0" or "3"))
+        {
+            return;
+        }
+
+        // Only one program can have the port, but another one can have started the stream and left.
+        var target = int.Parse(state.Groups[3].Value, CultureInfo.InvariantCulture);
+        var facts = new StreamFacts(SerialOf(state.Groups[1].Value), target, null, null, null);
+        if (isOurs is not null && await FindAsync("*IDN?;:SYST:STOR:SD:MAXS?;:SYST:STR:START?", t => StreamMark().Match(t) is { Success: true } m ? m : null, ct) is { } mark)
+        {
+            facts = facts with
+            {
+                Mark = long.Parse(mark.Groups[1].Value, CultureInfo.InvariantCulture),
+                RateHz = long.Parse(mark.Groups[2].Value, CultureInfo.InvariantCulture),
+                Counters = await FindAsync("SYST:STR:STATS?", ReadCounters, ct),
+            };
+        }
+
+        if (isOurs?.Invoke(facts) != true)
+        {
+            throw new BoardInUseException("The board streams over USB. Another program started that. Stop it there first.");
+        }
+
+        await SendAsync("SYST:STR:STOP", ct);
+        var until = DateTime.UtcNow + _answerTimeout;
+        try
+        {
+            while (DateTime.UtcNow < until)
+            {
+                await ReadSomeAsync(_buffer.Length, TimeSpan.FromMilliseconds(500), ct);
+            }
+        }
+        catch (BoardUnreachableException)
+        {
+            // Silence is what this waits for.
+        }
+    }
+
+    /// <summary>
+    /// Asks while a stream can come over the same cable. Its bytes can be before, between and after the answers. When one
+    /// is in the middle of an answer, the question has to go again.
+    /// </summary>
+    private async Task<T?> FindAsync<T>(string question, Func<string, T?> find, CancellationToken ct)
+        where T : class
+    {
+        for (var asked = 0; asked < 3; asked++)
+        {
+            await SendAsync(question, ct);
+            var text = new StringBuilder();
+            var until = DateTime.UtcNow + _greetingTimeout;
+            while (DateTime.UtcNow < until)
+            {
+                try
+                {
+                    text.Append(Encoding.Latin1.GetString((await ReadSomeAsync(_buffer.Length, _greetingTimeout, ct)).Span));
+                }
+                catch (BoardUnreachableException) when (asked < 2 && DateTime.UtcNow >= until)
+                {
+                    break;
+                }
+
+                if (find(text.ToString()) is { } found)
+                {
+                    return found;
+                }
+
+                if (text.Length > 100_000)
+                {
+                    text.Remove(0, 90_000);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static StreamCounters? ReadCounters(string text)
+    {
+        try
+        {
+            return Board.ReadCounters(CounterLine().Matches(text).Select(m => m.Value.TrimEnd()));
+        }
+        catch (BoardRefusedException)
+        {
+            // Not all of them are here yet.
+            return null;
+        }
+    }
+
+    /// <summary>DAQiFi,Nq1,[serial number in hex],[revision]</summary>
+    private static string SerialOf(string identification) =>
+        ulong.TryParse(identification.Split(',').ElementAtOrDefault(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var serial)
+            ? serial.ToString(CultureInfo.InvariantCulture)
+            : "";
 
     private async Task GreetAsync(CancellationToken ct)
     {
@@ -209,7 +414,7 @@ public sealed partial class BoardSession : IAsyncDisposable
         {
             var line = await ReadLineAsync(_answerTimeout, ct);
             var at = line.IndexOf("DAQiFi,", StringComparison.OrdinalIgnoreCase);
-            if (at >= 0)
+            if (at >= 0 && !line.Contains(';', StringComparison.Ordinal))
             {
                 Identification = line[at..];
                 await EmptyErrorQueueAsync(ct);
@@ -247,11 +452,21 @@ public sealed partial class BoardSession : IAsyncDisposable
         (_start, _end) = (0, read);
     }
 
-    private static string Shorten(string line) => line.Length > 60 ? line[..60] + "…" : line;
-
     [GeneratedRegex(@"\*\*ERROR: (-?\d+.*)$")]
     private static partial Regex ErrorLine();
 
-    [GeneratedRegex(@"^-?\d+,")]
+    [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r?\n", RegexOptions.IgnoreCase)]
+    private static partial Regex StreamState();
+
+    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r?\n", RegexOptions.IgnoreCase)]
+    private static partial Regex StreamMark();
+
+    [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r?\n")]
+    private static partial Regex CounterLine();
+
+    [GeneratedRegex(@"^(/dev/(cu|tty|pts/)[\w./-]*|COM\d{1,3})$", RegexOptions.IgnoreCase)]
+    private static partial Regex UsbAddress();
+
+    [GeneratedRegex("""(?<![\d-])-?\d+,"[^"]*"(?=\s*$)""")]
     private static partial Regex QueueEntry();
 }

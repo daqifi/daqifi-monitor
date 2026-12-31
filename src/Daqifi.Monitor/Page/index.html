@@ -31,6 +31,8 @@
         <p id="subline"></p>
       </div>
       <p id="problem" class="notice problem" hidden></p>
+      <p id="doubt" class="notice problem" hidden></p>
+      <p id="card-problem" class="notice problem" hidden></p>
       <div id="activity" hidden>
         <p id="activity-text"></p>
         <progress id="activity-bar" max="1"></progress>
@@ -39,6 +41,7 @@
       <div class="actions">
         <button id="collect" class="primary" type="button">Collect now</button>
         <button id="stop" type="button">Stop recording</button>
+        <button id="stop-anyway" type="button" hidden>Stop it anyway</button>
       </div>
       <p id="answer" class="notice problem" role="alert" hidden></p>
     </section>
@@ -66,6 +69,12 @@
           </select>
         </label>
       </div>
+      <label>Record to
+        <select id="target">
+          <option value="card" selected>the SD card of the board</option>
+          <option value="computer">this computer, without the card</option>
+        </select>
+      </label>
       <label>Name (optional)
         <input id="label" maxlength="80" placeholder="Greenhouse, week 1" autocomplete="off">
       </label>
@@ -96,12 +105,12 @@
 
     <details id="address-section" class="card">
       <summary>Board address <span id="address-now" class="quiet"></span></summary>
-      <p class="quiet">The board has to be in the same network as this computer.</p>
+      <p class="quiet">The board has to be on a USB cable of this computer or in the same network. Use the cable if you can: with firmware 3.10.0, the WiFi module can disturb the SD card, and the monitor turns it off when a cable is there.</p>
       <button id="find" type="button">Find boards</button>
       <ul id="found"></ul>
       <form id="address-form" class="pair">
         <label>Address
-          <input id="host" inputmode="url" placeholder="192.168.1.40" autocomplete="off" required>
+          <input id="host" inputmode="url" placeholder="192.168.1.40 or /dev/cu.usbmodem1101" autocomplete="off" required>
         </label>
         <button type="submit">Connect</button>
       </form>

@@ -1,4 +1,5 @@
 using Daqifi.Monitor.Boards;
+using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 
 namespace Daqifi.Monitor.Tests;
@@ -35,10 +36,11 @@ public sealed class MonitorEngineTests
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassAsync(_minute);
         await setup.PassAsync(TimeSpan.FromHours(3));
         Assert.Empty(setup.Library.List());
 
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
 
         Assert.Single(setup.Library.List());
         Assert.False(setup.Board.Streaming);
@@ -69,6 +71,7 @@ public sealed class MonitorEngineTests
         await using var setup = new TestSetup();
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_minute);
         await setup.Board.GoOfflineAsync();
         for (var i = 0; i < 5; i++)
         {
@@ -83,7 +86,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Engine.View().Online);
         Assert.True(setup.Board.Streaming);
         var recording = Assert.Single(setup.Library.List());
-        Assert.Equal(((5 * 3600) + 60) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
+        Assert.Equal(((5 * 3600) + 120) * 10, (await setup.Library.GetPreviewAsync(recording, default)).Rows);
     }
 
     [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]
@@ -187,6 +190,7 @@ public sealed class MonitorEngineTests
 
         Assert.Null(setup.Engine.View().Plan);
         Assert.Null(setup.Engine.View().Current);
+        Assert.Null(setup.Engine.View().CardTrouble);
     }
 
     [Fact(DisplayName = "INV-032: A stop holds also when the board can not be reached")]
@@ -199,11 +203,204 @@ public sealed class MonitorEngineTests
         setup.Time.Pass(_hour);
 
         await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith("The stop did not reach the board"));
         setup.Board.ComeBack();
         await setup.PassAsync(_minute);
 
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Library.List());
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Theory(DisplayName = "INV-094, INV-098: A board that refuses to tell its state is recorded, collected and stopped like any other")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_board_that_refuses_to_tell_its_state_is_stopped_like_any_other(bool computerRestarts)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Board.RefusesState = true;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Online);
+        Assert.True(setup.Engine.View().Board!.Recording);
+        await setup.PassAsync(_hour);
+        Assert.Single(setup.Library.List());
+        Assert.True(setup.Board.Streaming);
+
+        if (computerRestarts)
+        {
+            setup.Restart();
+        }
+
+        setup.Time.Pass(_minute);
+        await setup.Engine.StopAsync(default);
+        Assert.False(setup.Board.Streaming);
+        Assert.Contains(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.False(setup.Engine.View().Board!.IsOld);
+
+        await setup.Engine.TickAsync(default);
+        Assert.Equal(2, setup.Library.List().Count);
+        Assert.All(setup.Library.List(), r => Assert.Equal(HealthState.Complete, r.Health!.State));
+        Assert.All(setup.Library.List(), r => Assert.Equal(16, r.Scaling!.AnalogPorts));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
+    }
+
+    [Fact(DisplayName = "INV-032, INV-094, INV-098: A stop reaches a board that refuses to tell if it streams, but says that it is to the card")]
+    public async Task A_stop_reaches_a_board_that_refuses_to_tell_if_it_streams()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        (setup.Board.RefusesState, setup.Board.RefusesAllState) = (true, true);
+
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Board.Streaming);
+        await setup.Engine.StopAsync(default);
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        (setup.Board.RefusesState, setup.Board.RefusesAllState) = (false, false);
+        await setup.PassAsync(_minute);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-094: The rest of a stream in front of an answer is no error, and nobody has to read it")]
+    [InlineData(new byte[] { 0xBB, 0xD9, 0xDC, 0xD4, (byte)'*' })]
+    [InlineData(new byte[] { 0xBB, (byte)'\n', 0xD9, (byte)'7', (byte)'\n', (byte)'5' })]
+    public async Task The_rest_of_a_stream_in_front_of_an_answer_is_no_error(byte[] rest)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.RefusesState = true;
+
+        setup.Board.StreamRest = rest;
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Online);
+        Assert.Null(setup.Engine.View().Problem);
+        setup.Board.StreamRest = rest;
+        await setup.Engine.StopAsync(default);
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Empty(setup.Board.StreamRest);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.IsProblem);
+    }
+
+    [Theory(DisplayName = "INV-005: A stream over USB that never went to the card is not the monitor's recording without its card")]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(40, true)]
+    public async Task A_stream_over_USB_that_never_went_to_the_card_is_not_the_recording(int secondsLater, bool collects)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Time.Pass(TimeSpan.FromSeconds(secondsLater));
+        setup.Board.EndRecording();
+        setup.Board.StreamTo(0, withCard: false);
+
+        if (collects)
+        {
+            await setup.PassAsync(_hour);
+            await setup.PassAsync(_minute);
+        }
+        else
+        {
+            var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+            Assert.StartsWith("The board streams, and nothing proves", problem.Message);
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(0, setup.Board.Interface);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Theory(DisplayName = "INV-005, INV-098: A recording that the monitor has saved is no proof that the stream is its own")]
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(2, true, true)]
+    [InlineData(40, false, true)]
+    [InlineData(1200, false, false)]
+    [InlineData(1200, false, true)]
+    public async Task A_saved_recording_is_no_proof_that_the_stream_is_its_own(int secondsLater, bool refusesToSayIfItStreams, bool collects)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Time.Pass(TimeSpan.FromSeconds(secondsLater));
+        setup.Board.EndRecording();
+        setup.Board.StreamTo(0);
+        (setup.Board.RefusesState, setup.Board.RefusesInterface, setup.Board.RefusesAllState) = (true, true, refusesToSayIfItStreams);
+
+        if (collects)
+        {
+            await setup.PassAsync(_hour);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+            Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith("The stop did not reach the board"));
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Equal(0, setup.Board.Interface);
+        Assert.Equal("The board refused to tell where its stream goes: it can be the stream of another program", setup.Engine.View().Problem);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Fact(DisplayName = "INV-032, INV-098: While the board does not tell where its stream goes, a stop stays open")]
+    public async Task While_the_board_does_not_tell_where_its_stream_goes_a_stop_stays_open()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, true);
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        Assert.True(setup.Board.Streaming);
+
+        setup.Board.RefusesInterface = false;
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+    }
+
+    [Theory(DisplayName = "INV-005, INV-098: The stream of another program goes on when the board refuses to tell its state")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_stream_of_another_program_goes_on_when_the_board_refuses_to_tell_its_state(bool refusesInterface)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        (setup.Board.RefusesState, setup.Board.RefusesInterface) = (true, refusesInterface);
+        setup.Board.StreamTo(0);
+
+        await setup.PassAsync(_minute);
+        var problem = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.StartsWith("Another program streams", problem.Message);
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-091: While the USB port is there, a silent board starts no search of the other ports before the third look")]
+    public async Task A_silent_board_on_its_USB_port_starts_no_search_at_once()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.Board.GoOfflineAsync();
+
+        await setup.PassAsync(_minute);
+        await setup.PassAsync(_minute);
+        Assert.Equal(0, setup.Finder.Searches);
+        await setup.PassAsync(_minute);
+        Assert.Equal(1, setup.Finder.Searches);
     }
 
     [Fact(DisplayName = "INV-003, INV-036, INV-037: A board with a new address is found by its serial number")]
@@ -226,6 +423,32 @@ public sealed class MonitorEngineTests
         Assert.Equal("localhost", setup.Engine.View().Host);
         Assert.True(moved.Streaming);
         Assert.False(other.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-036, INV-037, INV-091: A board in another USB socket is found at the next look")]
+    public async Task A_board_in_another_USB_socket_is_found_at_the_next_look()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_minute);
+        setup.Board.LosePower();
+        setup.UsbPort = "/dev/ttyMOVED";
+        setup.Finder.Boards.Add(new FoundBoard("USB cable", "99", "/dev/ttyOTHER", 0));
+
+        // Not found yet, as with a board that is still starting.
+        await setup.PassAsync(_minute);
+        Assert.Equal(1, setup.Finder.Searches);
+        Assert.Equal("/dev/ttyTEST", setup.Engine.View().Host);
+        setup.Finder.Boards.Add(new FoundBoard("USB cable", "1234", setup.UsbPort, 0));
+        for (var i = 0; i < 5; i++)
+        {
+            await setup.PassAsync(_minute);
+        }
+
+        Assert.Equal("/dev/ttyMOVED", setup.Engine.View().Host);
+        Assert.True(setup.Board.Streaming);
+        Assert.Contains(setup.Engine.View().Events, e => e.Text.Contains("/dev/ttyMOVED"));
     }
 
     [Fact(DisplayName = "INV-024: A full folder on the card does not hide a recording")]
@@ -254,7 +477,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_hour);
         await setup.PassAsync(_minute);
         await setup.Engine.CollectNowAsync(default);
-        await setup.Engine.StopAsync(default);
+        await setup.StopAsync();
         await setup.PassAsync(_hour);
 
         Assert.DoesNotContain("SYST:STOR:SD:LIS?", setup.Board.Commands);
@@ -328,7 +551,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Engine.View().Online);
     }
 
-    [Fact(DisplayName = "INV-006: A look during a recording asks only what the board answers then")]
+    [Fact(DisplayName = "INV-006, INV-068: A look during a recording asks only what the board answers then")]
     public async Task A_look_during_a_recording_asks_only_what_the_board_answers_then()
     {
         await using var setup = new TestSetup();
@@ -339,7 +562,7 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_minute);
 
         Assert.Equal(
-            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STR:INT?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
+            ["*IDN?", "SYST:ECHO -1", "SYST:ERR?", "SYST:STOR:SD:MAXS?", "SYST:STR:INT?", "SYST:STR:START?", "SYST:STR:STATS?", "SYST:SYSInfoPB?", "SYST:StreamData?"],
             setup.Board.Commands.Skip(before).Distinct().Order(StringComparer.Ordinal));
     }
 

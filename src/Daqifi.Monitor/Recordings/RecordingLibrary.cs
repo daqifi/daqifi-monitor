@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Hashing;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
@@ -19,9 +20,40 @@ public sealed record RecordingInfo
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset DownloadedAt { get; init; }
 
+    /// <summary>The recording that this file is a part of, by the name of its first file. Null for a file that another program made.</summary>
+    public string? Recording { get; init; }
+
+    /// <summary>Whether the board sent it here while it measured, without its card.</summary>
+    public bool IsLive { get; init; }
+
+    public int? RateHz { get; init; }
+
+    /// <summary>How many samples the board counted for the whole recording. Null: its counters are lost.</summary>
+    public long? Counted { get; init; }
+
+    /// <summary>What went wrong while the board recorded it.</summary>
+    public IReadOnlyList<string> Faults { get; init; } = [];
+
+    /// <summary>What the check of the recording found. Null: not checked yet.</summary>
+    public RecordingHealth? Health { get; init; }
+
     /// <summary>The scaling of the board, one entry for each analog input.</summary>
     public BoardScaling? Scaling { get; init; }
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<HealthState>))]
+public enum HealthState
+{
+    /// <summary>Nobody can say if samples are missing.</summary>
+    Unknown,
+    Complete,
+    Gaps,
+}
+
+public sealed record RecordingHealth(HealthState State, string? Text = null);
+
+/// <summary>What the monitor knows of a recording before its files come: who asked for it, and how it went.</summary>
+public sealed record RecordingOrigin(string Recording, int RateHz, string? Label, DateTimeOffset? StartedAt, long? Counted, IReadOnlyList<string> Faults);
 
 /// <summary>The part of the board state that turns the raw numbers of a file into volts.</summary>
 public sealed record BoardScaling(
@@ -68,6 +100,7 @@ public sealed record Preview(DateTimeOffset? StartedAt, double Seconds, long Row
 public sealed partial class RecordingLibrary
 {
     private const int PreviewSlots = 300;
+    private const string LiveEnd = ".live";
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -80,6 +113,12 @@ public sealed partial class RecordingLibrary
         foreach (var part in Directory.EnumerateFiles(folder, "*.part"))
         {
             File.Delete(part);
+        }
+
+        // Recordings that ran while the computer stopped. All that arrived is in them.
+        foreach (var live in Directory.EnumerateFiles(folder, "*" + LiveEnd))
+        {
+            FinishLive(Path.GetFileName(live)[..^LiveEnd.Length], "The monitor stopped during this recording, so its end is missing.");
         }
     }
 
@@ -100,6 +139,11 @@ public sealed partial class RecordingLibrary
     public RecordingInfo? FindCardName(string fileName) =>
         List().FirstOrDefault(i => i.CardPath == fileName || i.CardPath.EndsWith("/" + fileName, StringComparison.Ordinal));
 
+    /// <summary>Whether a recording, or one of its parts, has this name, also one that still runs.</summary>
+    public bool Has(string recording) =>
+        File.Exists(PathOf(recording)) || File.Exists(PathOf(recording) + LiveEnd) || File.Exists(InfoPathOf(recording))
+        || FindCardName(recording) is not null || List().Any(i => i.Recording == recording);
+
     public string PathOf(string name) =>
         IsSafeName(name) ? Path.Combine(Folder, name) : throw new ArgumentException("Not the name of a recording.", nameof(name));
 
@@ -112,13 +156,15 @@ public sealed partial class RecordingLibrary
         return name.Length > 0 ? name : "_";
     }
 
-    /// <summary>Copies a file from the board. The library has it only if it arrived in full.</summary>
-    public async Task<RecordingInfo> AddAsync(
+    /// <summary>
+    /// Copies a file from the board. The library has it only if it arrived in full. Null: the file is empty, as the
+    /// first one is when the card fails at once.
+    /// </summary>
+    public async Task<RecordingInfo?> AddAsync(
         Board board,
         string cardPath,
         long? expectedSize,
-        string? label,
-        DateTimeOffset? startedAt,
+        RecordingOrigin? origin,
         SdCardDeviceConfiguration configuration,
         DateTimeOffset now,
         IProgress<(long, long)>? progress,
@@ -140,15 +186,25 @@ public sealed partial class RecordingLibrary
                     string.Create(CultureInfo.InvariantCulture, $"{name} has {size} bytes on the card, but {result.Size} arrived."));
             }
 
+            if (result.Size == 0)
+            {
+                return null;
+            }
+
             var info = new RecordingInfo
             {
                 Name = name,
                 CardPath = cardPath,
                 Size = result.Size,
                 Crc32 = result.Crc32.ToString("X8", CultureInfo.InvariantCulture),
-                Label = label,
-                StartedAt = startedAt ?? DateFromName(name),
+                Label = origin?.Label,
+                StartedAt = origin?.StartedAt ?? DateFromName(name),
                 DownloadedAt = now,
+                // A file that version 0.1.1 started has no rate, and without it there is no check.
+                Recording = origin is { RateHz: > 0 } ? origin.Recording : null,
+                RateHz = origin?.RateHz,
+                Counted = origin?.Counted,
+                Faults = origin?.Faults ?? [],
                 Scaling = BoardScaling.From(configuration),
             };
             File.Delete(PreviewPathOf(name));
@@ -159,6 +215,134 @@ public sealed partial class RecordingLibrary
         finally
         {
             File.Delete(part);
+        }
+    }
+
+    /// <summary>Where a recording that comes live is written. It counts as a recording after <see cref="FinishLive"/>.</summary>
+    public string BeginLive(RecordingOrigin origin, SdCardDeviceConfiguration configuration, DateTimeOffset now)
+    {
+        if (Has(origin.Recording))
+        {
+            throw new InvalidOperationException($"There is a recording {origin.Recording} already.");
+        }
+
+        var info = new RecordingInfo
+        {
+            Name = origin.Recording,
+            CardPath = "",
+            Size = 0,
+            Crc32 = "",
+            Label = origin.Label,
+            StartedAt = origin.StartedAt,
+            DownloadedAt = now,
+            Recording = origin.Recording,
+            RateHz = origin.RateHz,
+            IsLive = true,
+            Scaling = BoardScaling.From(configuration),
+        };
+        SaveInfo(info);
+        return PathOf(info.Name) + LiveEnd;
+    }
+
+    public RecordingInfo? FinishLive(string name, string? fault)
+    {
+        var live = PathOf(name) + LiveEnd;
+        if (!File.Exists(live) || ReadInfo(InfoPathOf(name)) is not { } info)
+        {
+            File.Delete(InfoPathOf(name));
+            return null;
+        }
+
+        var crc = new Crc32();
+        using (var file = File.OpenRead(live))
+        {
+            crc.Append(file);
+        }
+
+        info = info with
+        {
+            Size = new FileInfo(live).Length,
+            Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
+            Faults = fault is null ? info.Faults : [.. info.Faults, fault],
+        };
+        File.Move(live, PathOf(name), overwrite: false);
+        SaveInfo(info);
+        return info;
+    }
+
+    /// <summary>
+    /// Reads the files of a recording, and says if samples are missing. The clock of the board shows a gap inside of a
+    /// file. Its counter shows what is missing at the end, or between two files.
+    /// </summary>
+    public async Task<RecordingHealth> CheckAsync(string recording, bool isWhole, CancellationToken ct)
+    {
+        var parts = List().Where(i => i.Recording == recording).ToList();
+        long rows = 0, missing = 0;
+        string? unreadable = null;
+        foreach (var part in parts)
+        {
+            try
+            {
+                var step = TimeSpan.FromSeconds(1.0 / part.RateHz!.Value);
+                DateTime? last = null;
+                await foreach (var entry in (await ParseAsync(part, ct)).Samples.WithCancellation(ct))
+                {
+                    if (last is { } before && (entry.Timestamp - before) / step is > 1.5 and var steps)
+                    {
+                        missing += (long)Math.Round(steps) - 1;
+                    }
+
+                    last = entry.Timestamp;
+                    rows++;
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                unreadable = $"{part.Name} can't be read.";
+            }
+        }
+
+        var first = parts[0];
+        if (isWhole && first.Counted is { } counted)
+        {
+            // The board counts a sample a moment before it writes it. A second at the end is not a gap.
+            var atEnd = counted - rows - missing;
+            missing += atEnd > Math.Max(2, first.RateHz!.Value) ? atEnd : 0;
+        }
+
+        var faults = parts.SelectMany(p => p.Faults).Append(unreadable).OfType<string>().Distinct().ToList();
+        if (missing > 0)
+        {
+            faults.Insert(0, string.Create(CultureInfo.InvariantCulture, $"{missing} of {rows + missing} samples are missing."));
+        }
+
+        var health = faults.Count > 0 ? new RecordingHealth(HealthState.Gaps, string.Join(' ', faults))
+            : !isWhole ? new RecordingHealth(HealthState.Unknown, "Some of its files are still on the SD card.")
+            : rows > 0 && (first.IsLive || first.Counted is not null) ? new RecordingHealth(HealthState.Complete)
+            : new RecordingHealth(HealthState.Unknown, "The board lost its counters, so the monitor can't tell if the end is missing.");
+        foreach (var part in parts)
+        {
+            SaveInfo(part with { Health = health });
+        }
+
+        return health;
+    }
+
+    /// <summary>The next check looks at this recording again, because more of it is known now.</summary>
+    public void ForgetHealth(string recording)
+    {
+        foreach (var part in List().Where(i => i.Recording == recording && i.Health is not null))
+        {
+            SaveInfo(part with { Health = null });
+        }
+    }
+
+    /// <summary>Takes over what another monitor found out about a recording that is here already.</summary>
+    public void TakeHealth(string name, long size, string crc32, RecordingHealth health)
+    {
+        if (Find(name) is { } info && info.Size == size && info.Crc32 == crc32 && info.Health != health)
+        {
+            SaveInfo(info with { Health = health });
         }
     }
 
@@ -327,6 +511,13 @@ public sealed partial class RecordingLibrary
 
     private static bool IsSafeName(string name) =>
         name.Length is > 0 and < 200 && name[0] != '.' && !UnsafeCharacter().IsMatch(name);
+
+    private void SaveInfo(RecordingInfo info)
+    {
+        var path = InfoPathOf(info.Name);
+        File.WriteAllText(path + ".new", JsonSerializer.Serialize(info, _json));
+        File.Move(path + ".new", path, overwrite: true);
+    }
 
     private string InfoPathOf(string name) => PathOf(name) + ".info.json";
 

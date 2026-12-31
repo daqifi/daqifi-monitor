@@ -8,7 +8,7 @@ version: 1
 
 # Connect a board
 
-The owner chooses the board that the monitor looks after. The monitor and the board are in the same network.
+The owner chooses the board that the monitor looks after. The board is on a USB cable of the computer, or in the same network.
 
 ## Invariants
 
@@ -28,4 +28,6 @@ The owner chooses the board that the monitor looks after. The monitor and the bo
 ## One client at a time
 
 The board serves one connection at a time and closes the next one. So the monitor connects for a short time, asks and leaves.
-The page can also search the network for boards. The search shows an address and connects to nothing.
+The page can also search the network and the USB ports for boards. The search shows an address and changes nothing.
+
+The address of a board on a cable is the name of its port, for example `/dev/cu.usbmodem1101` or `COM3`. The board sends a stream over USB in between its answers. If one comes when the owner connects, another program started it, and the monitor refuses the board.

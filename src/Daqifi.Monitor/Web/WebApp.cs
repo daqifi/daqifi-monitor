@@ -83,7 +83,7 @@ public static class WebApp
         {
             desk.State.Monitor,
             Web = new { desk.State.ReportedAt, desk.IsSilent },
-            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath }),
+            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
         }));
 
         app.Lifetime.ApplicationStarted.Register(() =>

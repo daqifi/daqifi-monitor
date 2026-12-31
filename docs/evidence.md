@@ -1,12 +1,40 @@
 # What we know, and from where
 
-**No part of the monitor has run with a real board yet.**
+**Recording and copying have run with real boards on a Mac, on December 29 and 30, 2026. The web version has run only with the simulated board.** Each paragraph below says which version and which kind of board.
 
 ## The monitor, with the simulated board only
 
 - On 2026-12-28, all tests passed on Linux. They run whole visits against a simulated board on a TCP port.
 - The page was opened in Chromium, at the size of a phone and of a computer.
 - Three files that two real boards recorded were read, charted and exported. The simulated board served them. They are not in this repository, because they contain a serial number.
+
+## Card failures, USB and recordings without the card
+
+On 2026-12-29, only on Linux and with the simulated board:
+
+- The simulated board lost its card, failed single writes, took no data without a word, had no card and lost its power. The monitor found each case and marked the recordings.
+- The monitor recorded over a serial port (a Linux pseudo terminal), to the card and straight to the computer at 1,000 Hz.
+- The clock check was run on seven files that two real boards recorded at 100 and 1,000 Hz. No step between two samples differed from the rate, so good data raises no false alarm there.
+
+Not checked: a card that fails on a real board, Windows and a real webhook.
+
+Version 0.2.1 adds an installer for the Mac. On 2026-12-29 it ran on Linux with stand-ins for `launchctl`, `caffeinate` and `xattr`: install, update and uninstall worked, also with a space and an `&` in the path. It has not run on a Mac.
+
+From a test on two real boards, without the monitor (2026-12-29, firmware 3.10.0, 3 inputs, 100 Hz, 75 s): with the WiFi module off, 4 of 4 recordings were clean. With it on, 4 of 4 had 12 to 15 errors. The numbers are small. It matches firmware issue 1657.
+
+More runs that night: with the module off, 8 of 8 clean. With it on and the board set to join a network, 29 of 29 had errors or did not start. It also fails when the board finds no network. With it on and the board as its own access point, 4 of 4 were clean. The module is on again 2.5 seconds after a restart (3 of 3).
+
+Version 0.2.0 ran on a real board over USB the same night. Six of six files from the card and two of two that came straight to the Mac are complete. Version 0.2.2 waits after it switches the module off, and keeps it off for copies. On the same board, three starts in a row worked, and the module was on again after each stop. Two recordings at 1,000 Hz straight to the Mac are complete. So is one whose monitor was killed and started again 45 seconds later.
+
+Over WiFi only, the board refused the first start on its card, and 0.2.2 recorded nothing. Version 0.2.3 tries again and then records straight to the computer. The next paragraphs have the results on a real board.
+
+Version 0.2.3 ran on that board over USB on 2026-12-29. The board was restarted five times during a recording. Each time the monitor went on by itself within about a minute and marked the gap. After three restarts without a recording, all files were complete. The WiFi module was off in all nine recordings. The long run after it took 14 hours and 32 minutes, with a new file each hour: 15 of 15 files are complete, with 521,434 samples. About 13 seconds are missing at each change of file.
+
+Over WiFi only, 0.2.3 started five of five recordings on the card, and all five lost data. It warned in four of them and stayed on the card. One recording straight to the computer, 2 minutes at 10 Hz, was complete. Some small files had no mark until the rest of their recording arrived. Then all five were marked with gaps, 9 to 56% of their samples. Two files that the board refused over WiFi came over USB later. Two of six stops got no answer within 100 seconds. Version 0.2.4 moves to the computer after the first loss, marks each file and answers a stop before the copy. That ran only with the simulated board.
+
+After a restart of the board, 0.2.2 copied the file that was cut, marked its missing end and recorded again after 9 seconds. The recording had been stopped before the restart, so this was no loss of power. Right after a restart, the board can refuse to switch its WiFi module off (-200). Version 0.2.3 then tries again, and does not record to the card while the module is on.
+
+On 2026-12-30, a real loss of power for one minute did not end well with 0.2.3. The board came back in standby and refused its WiFi module, its card and three starts. The monitor recorded straight to the computer after that, and a little over 4 minutes are missing. Version 0.2.3.1 switches the board on first. On the same board it recorded on the card again 13 and 17 seconds after two such cuts. But the two cut files stayed on the card without a message, because the note of the board beside them was empty. Version 0.2.3.2 asks for these files by name. It passed two more such cuts on that board: new recordings began 37 and 16 seconds after the power came back, and both cut files came by themselves, marked with gaps. The note of the board had 0 bytes for each recording that a loss of power ended. An update of the monitor during a recording passed too.
 
 ## The web version, on one computer only
 
@@ -20,6 +48,20 @@
 - A download with a tag tells its length first and `OK` with the same number at its end. Files of 1,000,000,000 bytes or more can't be sent this way.
 - A folder holds up to 64 files. The next ones go to `P001`, and so on to `P064`. The board refuses a start when all are full.
 - The board serves one TCP client. It closes a second one and keeps the first.
+
+On 2026-12-30, 0.2.4 ran on a board with an early build of firmware 3.10.0, which refuses to tell its state during a recording. So this was no test of the recording. It showed three faults: the page said that the board had sent nothing, the list said "Recording stopped." while the board still recorded, and the monitor opened the USB port of another board to search. Version 0.2.5 corrects them.
+
+The same day, 0.2.5 ran over USB on a board without a card. The board refused the start three times in 10 seconds, and the monitor recorded straight to the computer. After one minute without power it went on by itself. The cut file is marked with gaps, and the next one is complete. A stop was answered within about 1 second. A recording on the card with 0.2.5 has not run on a board with the published firmware yet.
+
+Version 0.2.6 gives each file a name that is not in use, also when the clock goes back, and corrects two faults in the transfer to the web version.
+
+On 2026-12-30, 0.2.6 ran over WiFi on a board with the early build of 3.10.0 that refuses its state. This test did not pass. After a minute the page said that the board was offline, and a stop never reached it. A recording on the card had 56 write errors, and one of its files could not be read. The monitor marked it with gaps. After three refused starts of the card, the samples came straight over WiFi, and both of those files arrived. The same day, 0.2.8 ran on that board. It answered 10 stops within 2 seconds and never called the board offline while it recorded to its card. One of these stops came during a recording to the card, and the board had really stopped. The others came after a card fault, while the samples came straight over WiFi. The card failed after 41 to 85 seconds in each run, so a look during a longer recording to the card is still open. With 0.2.7, the page once showed the rest of a stream as an error. Version 0.2.11 reads past it. That ran only with the simulated board.
+
+The same day, 0.2.9 ran over USB on a third board with the published firmware 3.10.0, and passed. A short run with 0.2.10 passed too, with more than 2 minutes on the card.
+
+Version 0.2.15 stops a stream only with a proof that it is the monitor's own. Three facts under it come from the firmware source of the published 3.10.0 and have not been checked one by one on a board yet: the board tells its largest file size and its rate during a stream, its counters start at zero with each stream, and they go on when the card fails.
+
+On 2026-12-30, 0.2.13 recorded straight to the computer over USB on a board with the published 3.10.0. The monitor was killed after 28 seconds and started again after 2 minutes. It ended its own stream and recorded on by itself in a new file. The cut file is marked with gaps, and a stop was answered at once. The other steps are open, and 0.2.15 also compares the rate and measures the time with the running time of the computer. That was read on Linux only, not on a Mac or on Windows yet.
 
 ## From tests that others ran
 

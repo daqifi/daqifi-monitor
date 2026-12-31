@@ -35,7 +35,8 @@ public sealed class WebSender(
         var view = engine.View();
         var report = new WebReport(
             view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
-            library.List().Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32)).ToList());
+            // A recording goes there once, with what its check found.
+            library.List().Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList());
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
