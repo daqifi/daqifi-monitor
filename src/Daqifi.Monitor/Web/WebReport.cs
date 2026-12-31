@@ -8,8 +8,8 @@ namespace Daqifi.Monitor.Web;
 public sealed record OfferedRecording(string Name, long Size, string Crc32, RecordingHealth? Health = null);
 
 /// <summary>What the monitor sends once a minute.</summary>
-/// <param name="Boards">All boards of the monitor. Null: it is a monitor for one board.</param>
-public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, IReadOnlyList<NamedBoard>? Boards = null);
+/// <param name="Fleet">All boards of the monitor. Null: it is a monitor for one board.</param>
+public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, NamedFleet? Fleet = null);
 
 /// <summary>The answer of the server: what it does not have yet, in the order of the offer.</summary>
 public sealed record WebWishes(IReadOnlyList<string> Missing);

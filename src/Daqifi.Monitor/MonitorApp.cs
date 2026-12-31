@@ -34,6 +34,9 @@ public sealed record BoardLine(
 /// </summary>
 public static class MonitorApp
 {
+    /// <summary>Marks what is about one board.</summary>
+    private static readonly object NeedsBoard = new();
+
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
@@ -75,7 +78,7 @@ public static class MonitorApp
                 var fleet = s.GetRequiredService<Fleet>();
                 return new FleetSender(fleet, station => new WebSender(
                     link, station.Engine, station.Library, http, reports, s.GetRequiredService<ILogger<WebSender>>(),
-                    station.Id, () => fleet.Stations.Select(b => new NamedBoard(b.Id, b.Name)).ToList()), reports);
+                    station.Id, () => fleet.Named), reports);
             });
         }
 
@@ -84,9 +87,10 @@ public static class MonitorApp
         MapPage(app);
         app.Use(RefuseUnknownBoardAsync);
         MapFleet(app);
-        // The addresses without a board are those of a monitor for one board.
+        // The addresses without a board are those of a monitor for one board. They mean board 1.
         foreach (var board in new[] { app.MapGroup(""), app.MapGroup("/at/{board}") })
         {
+            board.WithMetadata(NeedsBoard);
             MapApi(board, app.Lifetime.ApplicationStopping);
             MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)?.Library);
         }
@@ -189,7 +193,7 @@ public static class MonitorApp
     /// <summary>A page can stay open after its board was removed. What it asks for must never happen at another one.</summary>
     private static Task RefuseUnknownBoardAsync(HttpContext context, RequestDelegate next)
     {
-        if (context.RequestServices.GetRequiredService<Fleet>().Of(context) is not null)
+        if (context.GetEndpoint()?.Metadata.Contains(NeedsBoard) != true || context.RequestServices.GetRequiredService<Fleet>().Of(context) is not null)
         {
             return next(context);
         }

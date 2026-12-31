@@ -7,10 +7,12 @@ let showAll = false;
 let busy = 0;
 let fleet = [];
 
-// The number of the board that this page shows, from its address. Null: the first one.
+let shown = null; // The number of the board on the page.
+
+// The number of the board in the address of the page. Null: the first one at the time when the page opened.
 const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
-// Each request names the board, so that nothing happens at another one.
-const at = path => (chosenBoard() ? `at/${chosenBoard()}/` : '') + path;
+// Each request names the board on the page, so that nothing happens at another one.
+const at = path => `at/${shown}/${path}`;
 
 const bytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(0)} KB` : `${n} bytes`;
 const time = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -56,11 +58,18 @@ async function act(answerId, action) {
 
 async function refresh() {
   try {
-    const board = chosenBoard();
-    const answer = await fetch(at('api/state'));
-    if (answer.status === 404 && board) {
-      // Another page has removed this board.
-      location.hash = '';
+    const address = chosenBoard();
+    let answer = await fetch('api/fleet');
+    const boards = answer.ok ? await answer.json() : [];
+    const board = Number(address ?? shown ?? boards[0]?.id);
+    if (answer.ok) answer = await fetch(`at/${board}/api/state`);
+    if (answer.status === 404) {
+      // Another page has removed this board. The next one must not take its place without a word.
+      if (address !== chosenBoard()) return;
+      if (address) history.replaceState(null, '', location.pathname);
+      clearPage();
+      say('removed', 'The board that was here has been removed.');
+      await refresh();
       return;
     }
     if (answer.status === 401) {
@@ -75,10 +84,9 @@ async function refresh() {
     }
     if (!answer.ok) throw new Error();
     const news = await answer.json();
-    const boards = await fetch('api/fleet').then(r => r.json());
     // The owner can have chosen another board since the question.
-    if (board !== chosenBoard()) return;
-    [state, fleet] = [news, boards];
+    if (address !== chosenBoard()) return;
+    [state, fleet, shown] = [news, boards, board];
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -129,20 +137,20 @@ const doing = b => b.isSilent ? 'The monitor is silent' : b.problem ? `No contac
 
 function renderFleet() {
   const several = fleet.length > 1;
-  const shown = fleet.find(b => String(b.id) === chosenBoard()) ?? fleet[0];
+  const here = fleet.find(b => b.id === shown);
   $('fleet-section').hidden = $('remove').hidden = $('board-name').hidden = !several;
   $('add-section').hidden = !!state.web || !state.monitor.host;
   const troubled = fleet.filter(needsHelp).length;
   $('fleet-headline').textContent = troubled ? `${troubled} of ${fleet.length} boards ${troubled === 1 ? 'needs' : 'need'} attention` : `${fleet.length} boards, all well`;
-  $('board-name').textContent = shown?.name ?? '';
-  if (document.activeElement !== $('name') && $('name').dataset.of !== `${shown?.id} ${shown?.givenName}`) {
-    $('name').value = shown?.givenName ?? '';
-    $('name').placeholder = shown?.name ?? '';
-    $('name').dataset.of = `${shown?.id} ${shown?.givenName}`;
+  $('board-name').textContent = here?.name ?? '';
+  if (document.activeElement !== $('name') && $('name').dataset.of !== `${here?.id} ${here?.givenName}`) {
+    $('name').value = here?.givenName ?? '';
+    $('name').placeholder = here?.name ?? '';
+    $('name').dataset.of = `${here?.id} ${here?.givenName}`;
   }
-  list('fleet', several ? fleet : [], b => [b.id, b.name, doing(b), needsHelp(b), b === shown], b => {
+  list('fleet', several ? fleet : [], b => [b.id, b.name, doing(b), needsHelp(b), b === here], b => {
     const item = make('li');
-    const link = make('a', null, { href: `#board=${b.id}`, ...(b === shown ? { 'aria-current': 'true' } : {}) });
+    const link = make('a', null, { href: `#board=${b.id}`, ...(b === here ? { 'aria-current': 'true' } : {}) });
     link.append(make('strong', b.name), make('span', (needsHelp(b) ? 'Problem: ' : '') + doing(b), { class: needsHelp(b) ? 'is-problem' : 'quiet' }));
     item.append(link);
     return item;
@@ -441,7 +449,8 @@ $('remove').addEventListener('click', () => {
   if (window.confirm('Remove this board from the monitor? Its recordings stay on this computer and on its card.')) {
     act('address-answer', async () => {
       const { folder } = await ask(at('api/remove'));
-      location.hash = '';
+      history.replaceState(null, '', location.pathname);
+      clearPage();
       say('removed', `The board is removed. Its recordings are in ${folder}`);
     });
   }
@@ -478,9 +487,9 @@ const search = (listId, answerId, verb, use) => act(answerId, async () => {
 $('find').addEventListener('click', () => search('found', 'address-answer', 'Connect', board => ask(at('api/board'), board)));
 $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
 
-window.addEventListener('hashchange', () => {
-  // Nothing of the board before may stay on the page.
-  state = null;
+// Nothing of the board before may stay on the page.
+function clearPage() {
+  state = shown = null;
   showAll = false;
   opened.clear();
   document.querySelector('main').hidden = true;
@@ -488,6 +497,10 @@ window.addEventListener('hashchange', () => {
   $('found').replaceChildren();
   $('card-section').open = false;
   for (const id of ['answer', 'start-answer', 'card-answer', 'address-answer']) say(id, null);
+}
+window.addEventListener('hashchange', () => {
+  clearPage();
+  say('removed', null);
   refresh();
 });
 

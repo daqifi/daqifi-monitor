@@ -13,7 +13,7 @@ Answer one question on a phone: does each board do what it should?
 ## Invariants
 
 - INV-110 — Show each board with its name and what it does now. Mark each one that has a problem, and say how many have one.
-- INV-111 — Name the board in the address of its page and in each request. Refuse a request for a board that is not here. Never do it at another board.
+- INV-111 — Name the board in the address of its page and in each request. Refuse a request for a board that is not here. Never do it at another board. An address without a board, as an older page or program sends it, means board 1, also after board 1 was removed. When the board of an open page is removed, say so before another one takes its place.
 - INV-112 — Name the board in each alert when there are several.
 
 ## Scenarios

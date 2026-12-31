@@ -15,6 +15,7 @@ The owner sees the page of the monitor, with the same charts and files. It only 
 - INV-057 — Show when the last report came. After 5 minutes without one, say that the monitor is silent. Never show an old state as the state of now.
 - INV-058 — Offer no control of the board, and refuse each request for one.
 - INV-116 — Keep the recordings and links of each board apart. Show and watch the boards of the last report, and no others. An older monitor or server goes on with the first board.
+- INV-118 — Pass over a list of boards that is older than the one that is here, whatever report brings it. A removed board, its recordings and its links come back only when the owner adds the board again.
 
 ## Scenarios
 

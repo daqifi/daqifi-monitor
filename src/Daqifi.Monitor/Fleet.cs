@@ -18,7 +18,7 @@ public sealed class Station : IDisposable
     /// <summary>The name that the owner chose, or null.</summary>
     public string? GivenName { get; internal set; }
 
-    public string Name => GivenName ?? string.Create(CultureInfo.InvariantCulture, $"Board {Id}");
+    public string Name => SavedStation.NameOf(Id, GivenName);
 
     public string Folder { get; }
     public MonitorEngine Engine { get; }
@@ -28,7 +28,7 @@ public sealed class Station : IDisposable
     /// <summary>The loop that looks at the board, and what ends it.</summary>
     internal (Task Loop, CancellationTokenSource End)? Running { get; set; }
 
-    /// <summary>For the requests of the page: the board in the address, or the first one for an address without a board.</summary>
+    /// <summary>For the requests of the page: the board in the address, see <see cref="Fleet.Of"/>.</summary>
     public static ValueTask<Station?> BindAsync(HttpContext context) =>
         ValueTask.FromResult(context.RequestServices.GetRequiredService<Fleet>().Of(context));
 
@@ -37,7 +37,19 @@ public sealed class Station : IDisposable
 
 /// <summary>What survives a restart of the monitor.</summary>
 /// <param name="IsRemoved">The owner removed the board. Its folder stays, for the day when the board comes back.</param>
-public sealed record SavedStation(int Id, string? Name = null, bool IsRemoved = false);
+public sealed record SavedStation(int Id, string? Name = null, bool IsRemoved = false)
+{
+    public static string NameOf(int id, string? given) => given ?? string.Create(CultureInfo.InvariantCulture, $"Board {id}");
+}
+
+/// <summary>All boards, as one list of them follows another.</summary>
+/// <param name="Origin">Tells this list from the one of another installation, whose revisions mean nothing here.</param>
+/// <param name="Revision">Grows with each change. A server uses it to pass over a report that comes late.</param>
+public sealed record SavedFleet(string Origin, long Revision, IReadOnlyList<SavedStation> Boards)
+{
+    public NamedFleet Named() => new(
+        Origin, Revision, Boards.Where(b => !b.IsRemoved).Select(b => new NamedBoard(b.Id, SavedStation.NameOf(b.Id, b.Name))).ToList());
+}
 
 /// <summary>
 /// All boards of this monitor. Each one has a loop, settings and recordings of its own, so that a board that is silent
@@ -59,7 +71,7 @@ public sealed class Fleet : BackgroundService
     private readonly SemaphoreSlim _change = new(1, 1);
     private readonly SemaphoreSlim _search = new(1, 1);
 
-    private IReadOnlyList<SavedStation> _saved;
+    private volatile SavedFleet _saved;
     private volatile IReadOnlyList<Station> _stations;
     private CancellationToken? _running;
 
@@ -67,18 +79,24 @@ public sealed class Fleet : BackgroundService
     {
         (_data, _finder, _time, _alerts, _awake, _every, _log) = (data, finder, time, alerts, awake, every, log);
         _saved = Load();
-        _stations = _saved.Where(s => !s.IsRemoved).Select(Open).ToList();
+        _stations = _saved.Boards.Where(s => !s.IsRemoved).Select(Open).ToList();
     }
 
     /// <summary>In the order in which they were added. There is always at least one.</summary>
     public IReadOnlyList<Station> Stations => _stations;
 
+    /// <summary>For the server.</summary>
+    public NamedFleet Named => _saved.Named();
+
     private string ListPath => Path.Combine(_data, "boards.json");
 
-    /// <summary>The board in the address of a request. Null: that board is not here.</summary>
-    public Station? Of(HttpContext context) => context.GetRouteValue("board") is not string id
-        ? _stations[0]
-        : _stations.FirstOrDefault(s => s.Id.ToString(CultureInfo.InvariantCulture) == id);
+    /// <summary>
+    /// The board in the address of a request. Null: that board is not here. An address without a board is that of a monitor
+    /// for one board and means the board with the number 1, never the one that is the first now.
+    /// </summary>
+    public Station? Of(HttpContext context) => (context.GetRouteValue("board") as string ?? "1") is var id
+        ? _stations.FirstOrDefault(s => s.Id.ToString(CultureInfo.InvariantCulture) == id)
+        : null;
 
     /// <summary>Looks for boards, for the owner. It says which ones are here already.</summary>
     public async Task<IReadOnlyList<(FoundBoard Board, string? HereAs)>> FindBoardsAsync(CancellationToken ct) =>
@@ -100,7 +118,7 @@ public sealed class Fleet : BackgroundService
     {
         name = Clean(name);
         ThrowIfHere(host, port, null);
-        var id = _saved.Max(s => s.Id) + 1;
+        var id = _saved.Boards.Max(s => s.Id) + 1;
         while (Directory.Exists(FolderOf(id)))
         {
             id++;
@@ -111,7 +129,7 @@ public sealed class Fleet : BackgroundService
         {
             await station.Engine.ConnectAsync(host, port, ct);
             var serial = station.Engine.Serial;
-            if (!string.IsNullOrEmpty(serial) && _saved.FirstOrDefault(s => s.IsRemoved && SerialIn(FolderOf(s.Id)) == serial) is { } known)
+            if (!string.IsNullOrEmpty(serial) && _saved.Boards.FirstOrDefault(s => s.IsRemoved && SerialIn(FolderOf(s.Id)) == serial) is { } known)
             {
                 // The board was here before. Its recordings and the files that it still has belong to that folder.
                 Drop(station);
@@ -120,11 +138,11 @@ public sealed class Fleet : BackgroundService
             }
 
             var saved = new SavedStation(station.Id, station.GivenName);
-            Save([.. _saved.Where(s => s.Id != saved.Id), saved]);
+            Save([.. _saved.Boards.Where(s => s.Id != saved.Id), saved]);
         }
         catch
         {
-            if (_saved.Any(s => s.Id == station.Id))
+            if (_saved.Boards.Any(s => s.Id == station.Id))
             {
                 station.Dispose();
             }
@@ -144,7 +162,7 @@ public sealed class Fleet : BackgroundService
     public Task RenameAsync(Station station, string? name, CancellationToken ct) => ChangeAsync(() =>
     {
         name = Clean(name);
-        Save(_saved.Select(s => s.Id == station.Id ? s with { Name = name } : s).ToList());
+        Save(_saved.Boards.Select(s => s.Id == station.Id ? s with { Name = name } : s).ToList());
         station.GivenName = name;
         return Task.CompletedTask;
     }, ct);
@@ -161,7 +179,7 @@ public sealed class Fleet : BackgroundService
         using (await station.Engine.TryHoldAsync(TimeSpan.FromSeconds(5), ct) ?? throw new MonitorException("The monitor is busy with this board. Try again when it is done."))
         {
             ThrowIfRecording(station);
-            Save(_saved.Select(s => s.Id == station.Id ? s with { IsRemoved = true } : s).ToList());
+            Save(_saved.Boards.Select(s => s.Id == station.Id ? s with { IsRemoved = true } : s).ToList());
             _stations = _stations.Where(s => s != station).ToList();
             station.Engine.Retire();
         }
@@ -314,11 +332,11 @@ public sealed class Fleet : BackgroundService
             : string.IsNullOrEmpty(name) ? null : name;
     }
 
-    private IReadOnlyList<SavedStation> Load()
+    private SavedFleet Load()
     {
         try
         {
-            if (PrivateFile.Read<List<SavedStation>>(ListPath) is { } saved && saved.Any(s => !s.IsRemoved))
+            if (PrivateFile.Read<SavedFleet>(ListPath) is { Boards: not null } saved && saved.Boards.Any(s => !s.IsRemoved))
             {
                 return saved;
             }
@@ -332,11 +350,12 @@ public sealed class Fleet : BackgroundService
         var others = Path.Combine(_data, "boards") is var folder && Directory.Exists(folder)
             ? Directory.EnumerateDirectories(folder).Select(d => int.TryParse(Path.GetFileName(d), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0)
             : [];
-        return [new SavedStation(1), .. others.Where(id => id > 1).Order().Select(id => new SavedStation(id))];
+        return new SavedFleet(Guid.NewGuid().ToString(), 0, [new SavedStation(1), .. others.Where(id => id > 1).Order().Select(id => new SavedStation(id))]);
     }
 
-    private void Save(IReadOnlyList<SavedStation> saved)
+    private void Save(IReadOnlyList<SavedStation> boards)
     {
+        var saved = _saved with { Revision = _saved.Revision + 1, Boards = boards };
         PrivateFile.Write(ListPath, saved);
         _saved = saved;
     }

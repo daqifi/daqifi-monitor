@@ -13,7 +13,7 @@ namespace Daqifi.Monitor.Web;
 /// </summary>
 public sealed class WebSender(
     WebLink link, MonitorEngine engine, RecordingLibrary library, HttpClient http, TimeSpan every, ILogger<WebSender> log,
-    int board = 1, Func<IReadOnlyList<NamedBoard>>? boards = null) : BackgroundService
+    int board = 1, Func<NamedFleet>? fleet = null) : BackgroundService
 {
     /// <summary>The info of a recording, as base64 of its JSON.</summary>
     public const string InfoHeader = "X-DAQiFi-Recording";
@@ -39,7 +39,7 @@ public sealed class WebSender(
             view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
             // A recording goes there once, with what its check found.
             library.List().Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList(),
-            boards?.Invoke());
+            fleet?.Invoke());
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
