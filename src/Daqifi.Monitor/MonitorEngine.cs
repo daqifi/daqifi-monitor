@@ -189,7 +189,7 @@ public sealed class MonitorEngine : IDisposable
                 IsUsb = IsUsb,
                 CardTrouble = _saved.CardTrouble,
                 LiveRows = _live?.Rows,
-                HasWork = _saved.Plan is not null || _saved.ToCollect.Count > 0,
+                HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
             };
         }
     }
