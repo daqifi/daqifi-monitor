@@ -158,6 +158,34 @@ public sealed class CardFailureTests
         Assert.Equal(6, setup.Library.List().Count);
     }
 
+    [Theory(DisplayName = "INV-022, INV-023: A file that ends the connection does not hold up the other files of its recording")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_file_that_ends_the_connection_does_not_hold_up_the_others(bool withoutNote)
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        setup.Board.WritesNoNote = withoutNote;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassMinutesAsync(60);
+        setup.Board.BrokenFile = "log_20261231_050000.bin";
+
+        await setup.StopAsync();
+        Assert.Empty(setup.Library.List());
+        await setup.PassMinutesAsync(1);
+
+        Assert.Equal(
+            ["log_20261231_050000-1.bin", "log_20261231_050000-2.bin"],
+            setup.Library.List().Select(r => r.Name).Order(StringComparer.Ordinal));
+        await setup.PassMinutesAsync(1);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("USB cable"));
+
+        setup.Board.BrokenFile = null;
+        await setup.PassMinutesAsync(61);
+        Assert.Equal(3, setup.Library.List().Count);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("not on the card"));
+    }
+
     [Fact(DisplayName = "INV-022: A file that the card refuses for hours still comes, without a new recording")]
     public async Task A_file_that_the_card_refuses_for_hours_still_comes()
     {

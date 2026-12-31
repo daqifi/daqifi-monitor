@@ -38,6 +38,12 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 
     public DateTimeOffset? LastTriedAt { get; init; }
 
+    /// <summary>The part with which the last download broke off. The others come first then.</summary>
+    public string? BrokenPart { get; init; }
+
+    /// <summary>The serial number of the board that has it, once the owner has chosen another one.</summary>
+    public string? Serial { get; init; }
+
     public int RateHz { get; init; }
 
     /// <summary>Whether it comes straight to this computer, and not to the card.</summary>

@@ -1,4 +1,5 @@
 using Daqifi.Monitor.Boards;
+using Daqifi.Monitor.Recordings;
 
 namespace Daqifi.Monitor.Tests;
 
@@ -362,6 +363,41 @@ public class OwnStreamTests
         Assert.False(setup.Board.Streaming);
         Assert.Null(setup.Engine.View().Plan);
         Assert.Null(setup.Engine.View().Current);
+    }
+
+    [Theory(DisplayName = "INV-102: The counters of another program say nothing about our file")]
+    [InlineData(20, true)]
+    [InlineData(20, false)]
+    [InlineData(10, true)]
+    [InlineData(10, false)]
+    public async Task The_counters_of_another_program_say_nothing_about_our_file(int rate, bool stops)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        await setup.PassAsync(_minute);
+        setup.Board.EndRecording();
+        await using (var session = await setup.SessionAsync())
+        {
+            await session.DoAsync("SYST:STR:INT 0", default);
+            await session.DoAsync($"SYST:STR:START {rate}", default);
+        }
+
+        await setup.PassAsync(3 * _minute);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        if (stops)
+        {
+            await setup.Engine.StopAsync(default, isCertain: true);
+        }
+        else
+        {
+            setup.Board.EndRecording();
+        }
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        var ours = Assert.Single(setup.Library.List());
+        // Without the owner, the monitor knows that the recording had ended by itself.
+        Assert.Equal(stops ? HealthState.Unknown : HealthState.Gaps, ours.Health!.State);
+        Assert.DoesNotContain("samples are missing", ours.Health.Text);
     }
 
     [Fact(DisplayName = "INV-100: When the other stream ends, the monitor collects its file and records again")]

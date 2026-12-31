@@ -69,6 +69,7 @@ public sealed class MonitorEngine : IDisposable
     private const int CardInterface = 2;
 
     private const string Stopped = "Recording stopped.";
+    private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
 
     /// <summary>
@@ -223,12 +224,29 @@ public sealed class MonitorEngine : IDisposable
 
         if (_saved.Current is { } left && status.Serial != _saved.Serial)
         {
-            Change(s => s with { Current = null });
+            Change(s => s with { Current = null, ToCollect = left.IsLive ? s.ToCollect : [.. s.ToCollect, left] });
             Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
         }
 
-        Change(s => s with { Host = host, Port = port, Serial = status.Serial, CardTrouble = null });
+        // The files stay on the card of their board, and no other board is asked for them.
+        var leftThere = status.Serial == _saved.Serial ? 0 : _saved.ToCollect.Count(IsHere);
+        Change(s => s with
+        {
+            Host = host,
+            Port = port,
+            Serial = status.Serial,
+            CardTrouble = null,
+            CardFolder = status.Serial == s.Serial ? s.CardFolder : 0,
+            ToCollect = s.ToCollect.Select(f => f.Serial is null && s.Serial != status.Serial ? f with { Serial = s.Serial } : f).ToList(),
+        });
         Note(IsUsb ? $"Connected to the board on the USB cable, {host}." : $"Connected to the board at {host}.");
+        if (leftThere > 0)
+        {
+            Note(leftThere == 1
+                ? "One recording is still on the card of the earlier board. It comes when you choose that board again."
+                : string.Create(CultureInfo.InvariantCulture, $"{leftThere} recordings are still on the card of the earlier board. They come when you choose that board again."));
+        }
+
         if (!status.Recording && !status.StreamsElsewhere)
         {
             await UseBoardAsync(board => TryReadSpaceAsync(board, ct), ct);
@@ -364,7 +382,7 @@ public sealed class MonitorEngine : IDisposable
                         isRunning = false;
                     }
 
-                    if (_saved.ToCollect.Count == 0)
+                    if (!_saved.ToCollect.Any(IsHere))
                     {
                         await RestoreWifiAsync(board, ct);
                     }
@@ -384,7 +402,7 @@ public sealed class MonitorEngine : IDisposable
 
             // The owner is here, so files that did not come before get new tries.
             Change(s => s with { ToCollect = s.ToCollect.Select(f => f with { BrokenDownloads = 0 }).ToList() });
-            if (_saved.ToCollect.Count > 0 && _wake.CurrentCount == 0)
+            if (_saved.ToCollect.Any(IsHere) && _wake.CurrentCount == 0)
             {
                 _wake.Release();
             }
@@ -520,6 +538,7 @@ public sealed class MonitorEngine : IDisposable
 
         if (status is { Recording: false, StreamsElsewhere: false })
         {
+            ForgetMarkInDoubt();
             Doubt(false);
             if (current.IsLive)
             {
@@ -568,6 +587,7 @@ public sealed class MonitorEngine : IDisposable
 
         if (_isStopCertain)
         {
+            ForgetMarkInDoubt();
             return true;
         }
 
@@ -617,6 +637,10 @@ public sealed class MonitorEngine : IDisposable
             return false;
         }
     }
+
+    /// <summary>The counters of a stream in doubt can be those of another program, so they tell nothing about our file.</summary>
+    private void ForgetMarkInDoubt() =>
+        Change(s => s.Current is { IsInDoubt: true } current ? s with { Current = current with { Mark = null } } : s);
 
     private Moment Now() => new(_time.GetUtcNow(), Run());
 
@@ -1007,7 +1031,7 @@ public sealed class MonitorEngine : IDisposable
     {
         // After a loss of power the module is on, and it disturbs the reading of the card too.
         await SetWifiPowerAsync(board, false, ct);
-        foreach (var started in _saved.ToCollect.Where(f => retryBroken || IsDue(f)).ToList())
+        foreach (var started in _saved.ToCollect.Where(f => IsHere(f) && (retryBroken || IsDue(f))).ToList())
         {
             // Counted before the try, so that it also holds when the connection ends or the computer stops.
             CountBroken(started.Name);
@@ -1018,8 +1042,13 @@ public sealed class MonitorEngine : IDisposable
             catch (BoardRefusedException e)
             {
                 // The card can't give this file. The connection is good, so the next one can still come.
-                Note(e.Message, isProblem: true);
+                Note(IsUsb ? e.Message : $"{e.Message}. {CableHelps}", isProblem: true);
                 continue;
+            }
+            catch (BoardUnreachableException) when (!IsUsb && started.BrokenDownloads + 1 == MaxBrokenDownloads)
+            {
+                Note($"{started.Name} did not come in full after {MaxBrokenDownloads} tries. The monitor tries it again later. {CableHelps}", isProblem: true);
+                throw;
             }
 
             Change(s => s with
@@ -1033,11 +1062,11 @@ public sealed class MonitorEngine : IDisposable
         Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
     }
 
-    /// <summary>The counters stay until the next start, but not without power.</summary>
+    /// <summary>The counters stay until the next start, but not without power. Without its mark, the last stream was not this file for sure.</summary>
     private async Task<StartedFile> WithCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
         var expected = (_time.GetUtcNow() - file.StartedAt).TotalSeconds * file.RateHz;
-        if (await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
+        if (file.Mark is null || await TryAsync(() => board.GetCountersAsync(ct)) is not { Samples: > 0 } counters
             || counters.Samples + counters.LostSamples > (expected * 1.02) + (5 * file.RateHz)
             || counters.Samples + counters.LostSamples < file.SeenSamples)
         {
@@ -1069,7 +1098,7 @@ public sealed class MonitorEngine : IDisposable
     /// Copies a recording of the monitor by its name, without the list of the card. The board goes on in log_…-1.bin,
     /// log_…-2.bin and so on at the largest file size, and after each write error. It notes each file when it closes it.
     /// So after a loss of power, the last file is not in the note, and the monitor tries the next names. A file that
-    /// can't be read does not keep the others there.
+    /// can't be read does not keep the others there. One that ended the connection comes last at the next try.
     /// </summary>
     private async Task CopyRecordingAsync(Board board, StartedFile started, BoardStatus status, CancellationToken ct)
     {
@@ -1079,17 +1108,31 @@ public sealed class MonitorEngine : IDisposable
         var missing = 0;
         var hasFolder = false;
         BoardRefusedException? refusal = null;
+        Func<Task>? last = null;
         for (var part = 0; part < noted.Count || (!isWholeNote && missing < 2); part++)
         {
             var path = part < noted.Count ? noted[part].Path : null;
             var name = path is not null ? path[(path.LastIndexOf('/') + 1)..]
                 : part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
             var first = part == 0 ? started : started with { StartedAt = default };
+            if (name == started.BrokenPart && _library.FindCardName(name) is null)
+            {
+                missing = 0;
+                last = async () =>
+                {
+                    if (!await CopyPartAsync(path, name, first, isNext: false))
+                    {
+                        Note($"{name} is not on the card.", isProblem: true);
+                    }
+                };
+                continue;
+            }
+
             bool isThere;
             try
             {
                 isThere = _library.FindCardName(name) is not null
-                          || (path is null ? await CopyFromAnyFolderAsync(board, name, first, status, isNext: part > 0 && hasFolder, ct) : await TryCopyAsync(board, path, first, status, ct));
+                          || await CopyPartAsync(path, name, first, isNext: part > 0 && hasFolder);
             }
             catch (BoardRefusedException e)
             {
@@ -1112,6 +1155,11 @@ public sealed class MonitorEngine : IDisposable
             }
         }
 
+        if (last is not null)
+        {
+            await last();
+        }
+
         if (refusal is not null)
         {
             throw refusal;
@@ -1120,6 +1168,21 @@ public sealed class MonitorEngine : IDisposable
         if (hasFolder && _library.List().All(r => r.Recording != started.Name))
         {
             Note($"{started.Name} is empty on the card.", isProblem: true);
+        }
+
+        async Task<bool> CopyPartAsync(string? path, string name, StartedFile first, bool isNext)
+        {
+            try
+            {
+                return path is null
+                    ? await CopyFromAnyFolderAsync(board, name, first, status, isNext, ct)
+                    : await TryCopyAsync(board, path, first, status, ct);
+            }
+            catch (BoardUnreachableException)
+            {
+                Change(s => s with { ToCollect = s.ToCollect.Select(f => f.Name == started.Name ? f with { BrokenPart = name } : f).ToList() });
+                throw;
+            }
         }
     }
 
@@ -1155,10 +1218,13 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>After some broken downloads, the tries are 1, 2, 4 and then 8 hours apart.</summary>
-    private bool IsDue(StartedFile file) =>
-        file.BrokenDownloads < MaxBrokenDownloads
+    private bool IsDue(StartedFile file) => IsHere(file) &&
+        (file.BrokenDownloads < MaxBrokenDownloads
         || file.LastTriedAt is not { } last
-        || _time.GetUtcNow() - last >= TimeSpan.FromHours(Math.Min(Math.Pow(2, file.BrokenDownloads - MaxBrokenDownloads), _longestWait.TotalHours));
+        || _time.GetUtcNow() - last >= TimeSpan.FromHours(Math.Min(Math.Pow(2, file.BrokenDownloads - MaxBrokenDownloads), _longestWait.TotalHours)));
+
+    /// <summary>Whether the board that is chosen now has this file on its card.</summary>
+    private bool IsHere(StartedFile file) => file.Serial is null || file.Serial == _saved.Serial;
 
     private void CountBroken(string name) => Change(s => s with
     {

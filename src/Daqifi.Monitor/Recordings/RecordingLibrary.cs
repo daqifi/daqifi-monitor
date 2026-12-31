@@ -366,7 +366,7 @@ public sealed partial class RecordingLibrary
         var health = faults.Count > 0 ? new RecordingHealth(HealthState.Gaps, string.Join(' ', faults))
             : !isWhole ? new RecordingHealth(HealthState.Unknown, "Some of its files are still on the SD card.")
             : rows > 0 && (first.IsLive || first.Counted is not null) ? new RecordingHealth(HealthState.Complete)
-            : new RecordingHealth(HealthState.Unknown, "The board lost its counters, so the monitor can't tell if the end is missing.");
+            : new RecordingHealth(HealthState.Unknown, "The board has no counters of it any more, so the monitor can't tell if the end is missing.");
         foreach (var part in parts)
         {
             SetHealth(part, health);

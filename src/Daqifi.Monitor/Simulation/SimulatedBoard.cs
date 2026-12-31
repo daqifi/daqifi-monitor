@@ -98,6 +98,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
 
+    /// <summary>The connection ends in the middle of each download of this file.</summary>
+    public string? BrokenFile { get; set; }
+
     /// <summary>Early builds of firmware 3.10.0 answer the question for their state with an error during a recording.</summary>
     public bool RefusesState { get; set; }
 
@@ -714,6 +717,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
         var start = Encoding.ASCII.GetBytes(header + "#" + length.Length + length);
         // The faults are for recordings, not for the notes about them.
         var isNote = path.EndsWith(".mfst", StringComparison.Ordinal);
+        if (BrokenFile is not null && path.EndsWith(BrokenFile, StringComparison.Ordinal))
+        {
+            cut = true;
+            return [.. start, .. content.AsSpan(0, content.Length / 2)];
+        }
+
         if (!isNote && CutDownloads.TryDequeue(out var after))
         {
             cut = true;

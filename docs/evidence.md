@@ -63,9 +63,17 @@ On 2026-12-30, 0.2.6 ran over WiFi on a board with the early build of 3.10.0 tha
 
 The same day, 0.2.9 ran over USB on a third board with the published firmware 3.10.0, and passed. A short run with 0.2.10 passed too, with more than 2 minutes on the card.
 
-Version 0.2.15 stops a stream only with a proof that it is the monitor's own. Three facts under it come from the firmware source of the published 3.10.0 and have not been checked one by one on a board yet: the board tells its largest file size and its rate during a stream, its counters start at zero with each stream, and they go on when the card fails.
+Since version 0.2.15, the monitor stops a stream only with a proof that it is its own. On 2026-12-30, 0.2.13 recorded straight to the computer over USB on a board with the published 3.10.0. The monitor was killed after 28 seconds and started again after 2 minutes. It ended its own stream and recorded on by itself in a new file. The cut file is marked with gaps, and a stop was answered at once.
 
-On 2026-12-30, 0.2.13 recorded straight to the computer over USB on a board with the published 3.10.0. The monitor was killed after 28 seconds and started again after 2 minutes. It ended its own stream and recorded on by itself in a new file. The cut file is marked with gaps, and a stop was answered at once. The other steps are open, and 0.2.15 also compares the rate and measures the time with the running time of the computer. That was read on Linux only, not on a Mac or on Windows yet.
+On 2026-12-31, 0.2.15 ran on two boards with firmware 3.10.0 and a Mac:
+
+- During a recording to the card, the board told its largest file size and its rate. In a stream that began after it over USB, the counters of the card were zero. After a start that the board refuses, it still tells the rate, so the rate does not show that a stream runs. The monitor asks for that first.
+- After 7, 17 and 37 write errors, the board had counted 11,789 to 11,798 samples in 118 seconds at 100 Hz. So the counters go on through a failure of the card. They were read after the stop only.
+- The monitor was killed during a recording to the card and started again after 2 minutes and 25 seconds. It knew its recording, and both files are complete.
+- It left the stream of another program alone. "Stop it anyway" ended that stream after a question.
+- Over WiFi, 22 minutes: it noticed the failed card after 40 seconds and recorded straight to the computer. The five files are complete, with 4 to 6 seconds between two files.
+
+The same tests showed three faults. The monitor asked a newly chosen board for the files of the earlier one and then forgot them. Over WiFi, one unreadable file held back the others of its recording. And after a stream of another program, it took the counters of that stream for its own file. Version 0.2.16 corrects them, with the simulated board only.
 
 ## From tests that others ran
 
