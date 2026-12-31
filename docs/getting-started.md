@@ -60,6 +60,8 @@ ssh -L 8787:localhost:8787 pi@raspberrypi.local
 
 If it says "Complete", no sample is missing, except at most the last second. You can leave.
 
+To look after a second board, open "Add another board" at the end of the page. All boards are then in a list at the top.
+
 ## 4. Open the page from anywhere
 
 Install [Tailscale](https://tailscale.com) on the computer and on your phone, with the same account.

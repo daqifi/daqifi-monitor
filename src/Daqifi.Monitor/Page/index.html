@@ -26,8 +26,13 @@
   </form>
   <main hidden>
     <p id="no-report" class="notice" hidden>No monitor has reported here yet. On its computer, run it once with <code>--link</code> and the address of this page, and give it the key from the setup.</p>
+    <section id="fleet-section" class="card" hidden>
+      <h2 id="fleet-headline"></h2>
+      <ul id="fleet"></ul>
+    </section>
     <section id="board-section" class="card" hidden>
       <div class="headline">
+        <p id="board-name" hidden></p>
         <h2 id="headline"></h2>
         <p id="subline"></p>
       </div>
@@ -112,6 +117,12 @@
 
     <details id="address-section" class="card">
       <summary>Board address <span id="address-now" class="quiet"></span></summary>
+      <form id="name-form" class="pair">
+        <label>Name of this board
+          <input id="name" maxlength="40" autocomplete="off">
+        </label>
+        <button type="submit">Save</button>
+      </form>
       <p class="quiet">The board has to be on a USB cable of this computer or in the same network. Use the cable if you can: with firmware 3.10.0, the WiFi module can disturb the SD card, and the monitor turns it off when a cable is there.</p>
       <button id="find" type="button">Find boards</button>
       <ul id="found"></ul>
@@ -121,8 +132,24 @@
         </label>
         <button type="submit">Connect</button>
       </form>
+      <button id="remove" type="button" hidden>Remove this board</button>
       <p id="address-answer" class="notice problem" role="alert" hidden></p>
     </details>
+
+    <details id="add-section" class="card" hidden>
+      <summary>Add another board</summary>
+      <p class="quiet">Each board gets its own recordings and settings. The others go on as before.</p>
+      <button id="find-new" type="button">Find boards</button>
+      <ul id="found-new"></ul>
+      <form id="add-form" class="pair">
+        <label>Address
+          <input id="new-host" inputmode="url" placeholder="192.168.1.41" autocomplete="off" required>
+        </label>
+        <button type="submit">Add</button>
+      </form>
+      <p id="add-answer" class="notice problem" role="alert" hidden></p>
+    </details>
+    <p id="removed" class="notice" role="status" hidden></p>
     <p id="web-end" class="row quiet" hidden><span id="reported"></span> <button id="logout" type="button">Log out</button></p>
   </main>
 </body>

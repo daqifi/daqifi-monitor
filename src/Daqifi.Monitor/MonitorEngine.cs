@@ -124,6 +124,7 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
     private bool _isStopCertain;
+    private volatile bool _isRetired;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
     {
@@ -142,6 +143,21 @@ public sealed class MonitorEngine : IDisposable
         (host, port, isOurs, ct) => BoardSession.OpenAsync(host, port, ct, isOurs);
 
     internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
+
+    /// <summary>The name under which the monitor looks after a board with this serial number already, at another place. Null: it does not.</summary>
+    internal Func<string, string?> WhoHas { get; init; } = _ => null;
+
+    /// <summary>The serial number of the board. It is not for the page.</summary>
+    internal string? Serial
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _saved.Serial;
+            }
+        }
+    }
 
     /// <summary>The time since the computer started.</summary>
     internal Func<RunTime?> Run { get; init; } = RunTime.Read;
@@ -188,7 +204,7 @@ public sealed class MonitorEngine : IDisposable
         try
         {
             TrySaveAgain();
-            if (_saved.Host is null)
+            if (_saved.Host is null || _isRetired)
             {
                 return;
             }
@@ -219,6 +235,12 @@ public sealed class MonitorEngine : IDisposable
         await CheckRecordingsAsync(ct);
     }
 
+    /// <summary>Keeps the monitor from this board until the hold is given back. Null: the monitor was busy with it all this time.</summary>
+    internal async Task<IDisposable?> TryHoldAsync(TimeSpan patience, CancellationToken ct) => await _board.WaitAsync(patience, ct) ? new Hold(_board) : null;
+
+    /// <summary>The owner has removed the board. A request that came before can't start a recording any more.</summary>
+    internal void Retire() => _isRetired = true;
+
     /// <summary>The wait for the next look. It ends early when a stop left files to copy.</summary>
     public Task WaitForNextLookAsync(TimeSpan every, CancellationToken ct) => _wake.WaitAsync(every, ct);
 
@@ -229,7 +251,11 @@ public sealed class MonitorEngine : IDisposable
             throw new MonitorException("Stop the recording before you choose another board.");
         }
 
-        var status = await UseBoardAsync(host, port, board => board.GetStatusAsync(ct), ct, isAnyBoard: true);
+        var status = await UseBoardAsync(host, port, async board =>
+        {
+            var status = await board.GetStatusAsync(ct);
+            return WhoHas(status.Serial) is { } name ? throw new MonitorException($"This board is here already, as {name}.") : status;
+        }, ct, isAnyBoard: true);
         lock (_lock)
         {
             (_status, _space, _cardFiles, _watch) = (status, null, null, null);
@@ -459,8 +485,6 @@ public sealed class MonitorEngine : IDisposable
             }
         },
         ct);
-
-    public Task<IReadOnlyList<FoundBoard>> FindBoardsAsync(CancellationToken ct) => _finder.FindAsync(ct);
 
     /// <summary>Also ends a recording that comes straight here, so that the board does not go on sending to nobody.</summary>
     public void Dispose()
@@ -1493,6 +1517,11 @@ public sealed class MonitorEngine : IDisposable
         await _board.WaitAsync(ct);
         try
         {
+            if (_isRetired)
+            {
+                throw new MonitorException("This board was removed.");
+            }
+
             await action();
         }
         catch (Exception e) when (IsExpected(e))
@@ -1757,5 +1786,10 @@ public sealed class MonitorEngine : IDisposable
     private sealed class ActivityProgress(MonitorEngine engine, string text) : IProgress<(long Done, long Total)>
     {
         public void Report((long Done, long Total) value) => engine.Show(text, value.Done, value.Total);
+    }
+
+    private sealed class Hold(SemaphoreSlim board) : IDisposable
+    {
+        public void Dispose() => board.Release();
     }
 }

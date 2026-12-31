@@ -63,17 +63,11 @@ public static class WebApp
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton<WebDoor>();
-        builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(options.Folder, "recordings")));
-        builder.Services.AddSingleton(s => new ShareDesk(Path.Combine(options.Folder, "shares.json"), s.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             settings.AlertAddress, new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, s.GetRequiredService<ILogger<WebhookAlertSender>>()));
-        builder.Services.AddSingleton(s => new WebDesk(
-            Path.Combine(options.Folder, "web.json"),
-            s.GetRequiredService<RecordingLibrary>(),
-            s.GetRequiredService<IAlertSender>(),
-            s.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton(s => new WebFleet(options.Folder, s.GetRequiredService<IAlertSender>(), s.GetRequiredService<TimeProvider>()));
         builder.Services.AddHostedService(s => new Watchman(
-            s.GetRequiredService<WebDesk>(), watchEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<Watchman>>()));
+            s.GetRequiredService<WebFleet>(), watchEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<Watchman>>()));
 
         var app = builder.Build();
         app.Use((context, next) => MonitorApp.GuardAsync(context, next, options.PublicName));
@@ -84,27 +78,44 @@ public static class WebApp
 
         var inside = app.MapGroup("").AddEndpointFilter(async (context, next) =>
             IsIn(context.HttpContext) ? await next(context) : Results.Unauthorized());
-        MonitorApp.MapRecordings(inside);
-        inside.MapGet("/api/state", (WebDesk desk, RecordingLibrary library, ShareDesk shares) => Results.Ok(new
+        inside.MapGet("/api/fleet", (WebFleet fleet) => Results.Ok(fleet.Stations.Select(s =>
+            BoardLine.Of(s.Board.Id, s.Board.Name, null, s.Station.Desk.State.Monitor, s.Station.Desk.IsSilent))));
+        // The addresses without a board are those of a server for one board.
+        foreach (var board in new[] { inside.MapGroup(""), inside.MapGroup("/at/{board}") })
         {
-            desk.State.Monitor,
-            Web = new { desk.State.ReportedAt, desk.IsSilent },
-            Recordings = library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
-            Shares = shares.List().Select(s => new { s.Id, s.Name, s.Until }),
-        }));
-        inside.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, RecordingLibrary library, ShareDesk shares) =>
-            library.Find(name) is not { } info ? Results.NotFound()
-            : form.Days is < 1 or > ShareDesk.MaxDays ? Results.BadRequest()
-            : Results.Ok(new { Path = $"shared/{shares.Open(info, form.Days)}/" }));
-        inside.MapPost("/api/unshare", (EndForm form, ShareDesk shares) =>
-        {
-            shares.End(form.Id ?? "");
-            return Results.Ok(new { });
-        });
+            board.AddEndpointFilter(async (context, next) =>
+                Station(context.HttpContext) is not null ? await next(context) : Results.NotFound(new { Message = "This board is not here any more." }));
+            MonitorApp.MapRecordings(board, c => Station(c)?.Library);
+            MapBoard(board);
+        }
 
         app.Lifetime.ApplicationStarted.Register(() =>
             Console.WriteLine($"The web version of DAQiFi Monitor is at {app.Urls.First().Replace("127.0.0.1", "localhost")}"));
         return app;
+    }
+
+    private static WebStation? Station(HttpContext context) => context.RequestServices.GetRequiredService<WebFleet>().Of(context);
+
+    private static void MapBoard(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/state", (HttpContext context) => Station(context) is { } station
+            ? Results.Ok(new
+            {
+                station.Desk.State.Monitor,
+                Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
+                Recordings = station.Library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
+                Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),
+            })
+            : Results.NotFound());
+        app.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, HttpContext context) =>
+            Station(context) is not { } station || station.Library.Find(name) is not { } info ? Results.NotFound()
+            : form.Days is < 1 or > ShareDesk.MaxDays ? Results.BadRequest()
+            : Results.Ok(new { Path = $"shared/{station.Shares.Open(info, form.Days)}/" }));
+        app.MapPost("/api/unshare", (EndForm form, HttpContext context) =>
+        {
+            Station(context)?.Shares.End(form.Id ?? "");
+            return Results.Ok(new { });
+        });
     }
 
     private static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "web-settings.json");
@@ -145,16 +156,16 @@ public static class WebApp
     /// <summary>What a link opens, without a password. The original file stays inside, because it has the serial number of the board.</summary>
     private static void MapShared(WebApplication app)
     {
-        static RecordingInfo? Find(string secret, ShareDesk shares, RecordingLibrary library) =>
-            shares.Find(secret) is { } share && library.Find(share.Name) is { } info && share.IsFor(info) ? info : null;
+        static (RecordingInfo Info, RecordingLibrary Library)? Find(string secret, WebFleet fleet) =>
+            fleet.FindShare(secret) is var (share, library) && library.Find(share.Name) is { } info && share.IsFor(info) ? (info, library) : null;
 
         // The same page for a wrong link, which says that it has ended.
         app.MapGet("/shared/{secret}/", () => Results.Content(SharedPage.ForLink(), "text/html; charset=utf-8"));
-        app.MapGet("/shared/{secret}/data", async (string secret, ShareDesk shares, RecordingLibrary library, CancellationToken ct) =>
+        app.MapGet("/shared/{secret}/data", async (string secret, WebFleet fleet, CancellationToken ct) =>
         {
             try
             {
-                return Find(secret, shares, library) is { } info ? Results.Ok(await SharedRecording.FromAsync(library, info, ct)) : Results.NotFound();
+                return Find(secret, fleet) is var (info, library) ? Results.Ok(await SharedRecording.FromAsync(library, info, ct)) : Results.NotFound();
             }
             catch (FileNotFoundException)
             {
@@ -162,8 +173,8 @@ public static class WebApp
                 return Results.NotFound();
             }
         });
-        app.MapGet("/shared/{secret}/csv", (string secret, ShareDesk shares, RecordingLibrary library, HttpContext context) =>
-            MonitorApp.SendCsvAsync(Find(secret, shares, library), library, context));
+        app.MapGet("/shared/{secret}/csv", (string secret, WebFleet fleet, HttpContext context) =>
+            Find(secret, fleet) is var (info, library) ? MonitorApp.SendCsvAsync(info, library, context) : MonitorApp.SendCsvAsync(null, fleet.First.Library, context));
     }
 
     private static void MapLink(WebApplication app, WebSettings settings)
@@ -182,35 +193,40 @@ public static class WebApp
                 HttpMethods.IsPut(context.Request.Method) ? MaxRecording : MaxReport;
             await next(context);
         }));
-        app.MapPost("/link/report", (WebReport report, WebDesk desk) => Results.Ok(desk.Take(report)));
-        app.MapPut("/link/recordings/{name}", async (string name, HttpContext context, RecordingLibrary library, ShareDesk shares) =>
-        {
-            try
-            {
-                var info = JsonSerializer.Deserialize<RecordingInfo>(
-                    Convert.FromBase64String(context.Request.Headers[WebSender.InfoHeader].ToString()), JsonSerializerOptions.Web);
-                if (info is null || info.Name != name)
-                {
-                    return Results.BadRequest();
-                }
-
-                await library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
-                // Not this info: yet another recording can have come in between, and its links stay.
-                if (library.Find(name) is { } now)
-                {
-                    shares.EndOthers(now);
-                }
-
-                return Results.Ok(new { });
-            }
-            catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)
-            {
-                return Results.BadRequest(new { e.Message });
-            }
-        });
+        app.MapPost("/link/report", (WebReport report, WebFleet fleet) => Results.Ok(fleet.Take(1, report)));
+        app.MapPost("/link/at/{id:int:range(2,9999)}/report", (int id, WebReport report, WebFleet fleet) => Results.Ok(fleet.Take(id, report)));
+        app.MapPut("/link/recordings/{name}", (string name, HttpContext context, WebFleet fleet) => ReceiveAsync(name, context, fleet.First));
+        app.MapPut("/link/at/{id:int:range(2,9999)}/recordings/{name}", (int id, string name, HttpContext context, WebFleet fleet) =>
+            ReceiveAsync(name, context, fleet.Of(id)));
     }
 
-    private sealed class Watchman(WebDesk desk, TimeSpan every, ILogger<Watchman> log) : BackgroundService
+    private static async Task<IResult> ReceiveAsync(string name, HttpContext context, WebStation station)
+    {
+        try
+        {
+            var info = JsonSerializer.Deserialize<RecordingInfo>(
+                Convert.FromBase64String(context.Request.Headers[WebSender.InfoHeader].ToString()), JsonSerializerOptions.Web);
+            if (info is null || info.Name != name)
+            {
+                return Results.BadRequest();
+            }
+
+            await station.Library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
+            // Not this info: yet another recording can have come in between, and its links stay.
+            if (station.Library.Find(name) is { } now)
+            {
+                station.Shares.EndOthers(now);
+            }
+
+            return Results.Ok(new { });
+        }
+        catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)
+        {
+            return Results.BadRequest(new { e.Message });
+        }
+    }
+
+    private sealed class Watchman(WebFleet fleet, TimeSpan every, ILogger<Watchman> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -218,14 +234,17 @@ public static class WebApp
             using var timer = new PeriodicTimer(every);
             do
             {
-                try
+                foreach (var (board, station) in fleet.Stations)
                 {
-                    await desk.WatchAsync(stoppingToken);
-                }
-                catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-                {
-                    // Nobody sees the end of this loop, so it must not end.
-                    log.LogError(e, "This look at the reports failed.");
+                    try
+                    {
+                        await station.Desk.WatchAsync(stoppingToken);
+                    }
+                    catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        // Nobody sees the end of this loop, so it must not end.
+                        log.LogError(e, "This look at the reports about {Board} failed.", board.Name);
+                    }
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));

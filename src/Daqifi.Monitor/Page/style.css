@@ -86,3 +86,8 @@ details[open] summary { margin-bottom: 8px; }
 #shares-section .row span { overflow-wrap: anywhere; min-width: 0; }
 li .notice .button, li .notice button { margin: 0 0 12px; }
 main.card { display: block; }
+#fleet li { padding: 4px 0; }
+#fleet a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 10px 12px; margin: 0 -12px; min-height: 44px;
+  align-items: center; border-radius: 9px; color: inherit; text-decoration: none; }
+#fleet a[aria-current] { background: var(--band); }
+#remove { margin-top: 14px; }

@@ -424,3 +424,44 @@ storyline "Share a recording" after "See it on the web" {
     ui Link List @Owner
   }
 }
+
+storyline "Look after several boards" after "Record and collect" {
+  slice "Add Board" {
+    ui Boards List @Owner
+    command Add Board note "slices/add-board.md" {
+      address
+      name?
+    }
+    event Board Added @Board {
+      address
+      name?
+      "serial number" assigned
+      number assigned
+    }
+  }
+
+  slice "Show Boards" {
+    view Boards from "Board Added", "Board Seen" note "slices/show-boards.md" {
+      number
+      name?
+      address
+      "is recording"
+    }
+    ui Boards List @Owner
+  }
+
+  slice "Remove Board" {
+    ui Boards List @Owner
+    command Remove Board note "slices/remove-board.md" {
+      number
+    }
+    event Board Removed @Board {
+      number
+    }
+  }
+
+  slice "Boards after a removal" {
+    view Boards again from "Board Removed"
+    ui Boards List @Owner
+  }
+}

@@ -6,10 +6,10 @@ The board records to its own SD card, so a break of the network costs nothing. A
 
 ## Scope
 
-Start with one board, one computer beside it and one owner. Record analog inputs and the digital port to the card over WiFi. Bring the files here, show them as charts and save them as tables.
+One computer looks after one board or several, for one owner. Record analog inputs and the digital port to the card over WiFi. Bring the files here, show them as charts and save them as tables.
 Tailscale carries the page to the phone of the owner. Whoever does not want Tailscale can put the web version on a server of their own. It has one owner with a password, and it only shows.
 
-Do not add live values, outputs, several boards, alarms on measured values or firmware updates yet.
+Do not add live values, outputs, alarms on measured values or firmware updates yet.
 
 ## How we will check the result
 

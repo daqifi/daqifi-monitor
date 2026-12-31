@@ -13,7 +13,7 @@ public sealed class MonitorAlerts
     private readonly Alarms _alarms;
     private AlarmStates _states;
 
-    public MonitorAlerts(string statePath, MonitorEngine engine, IAlertSender alerts, TimeProvider time)
+    public MonitorAlerts(string statePath, MonitorEngine engine, IAlertSender alerts, TimeProvider time, Func<string?>? name = null)
     {
         (_engine, _time) = (engine, time);
         try
@@ -25,7 +25,7 @@ public sealed class MonitorAlerts
             _states = new AlarmStates();
         }
 
-        _alarms = new Alarms(alerts, time, () => _states, s => PrivateFile.Write(statePath, _states = s));
+        _alarms = new Alarms(alerts, time, name ?? (() => null), () => _states, s => PrivateFile.Write(statePath, _states = s));
     }
 
     public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "alerts.json");

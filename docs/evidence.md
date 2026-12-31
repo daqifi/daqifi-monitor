@@ -99,6 +99,12 @@ That test found a start that took more than 90 seconds. A service starts in the 
 
 Not checked: a real board on Windows, on Linux or on a Raspberry Pi, a computer with a screen that goes to sleep, and the warnings of Windows and macOS for a program without a signature.
 
+## Several boards
+
+On 2026-12-31, only with simulated boards: two boards recorded side by side, one went silent and the other was collected as before, and a stop reached only the board that it named. A removed board had its recordings again after it was added again. The web version kept both apart.
+
+Not checked: two real boards on one computer, a real search while another board records over USB, and more than two boards.
+
 ## From tests that others ran
 
 - The firmware bench copied 32 of 32 files over WiFi without a wrong byte, at about 290 KB per second (firmware issue 1260).
