@@ -195,7 +195,7 @@ public sealed class MonitorEngine : IDisposable
         catch (Exception e) when (IsExpected(e))
         {
             // It is on the page, and the next look tries again.
-            _log.LogInformation("{Problem}", e.Message);
+            _log.LogInformation("{Problem}", OneLine(e.Message));
         }
         finally
         {
@@ -959,7 +959,7 @@ public sealed class MonitorEngine : IDisposable
             }
             catch (BoardRefusedException e)
             {
-                _log.LogWarning("After the stop: {Message}", e.Message);
+                _log.LogWarning("After the stop: {Message}", OneLine(e.Message));
             }
         }
     }
@@ -1261,7 +1261,7 @@ public sealed class MonitorEngine : IDisposable
         }
         catch (Exception e) when (e is BoardRefusedException or BoardUnreachableException)
         {
-            _log.LogWarning("After the start: {Message}", e.Message);
+            _log.LogWarning("After the start: {Message}", OneLine(e.Message));
         }
     }
 
@@ -1507,9 +1507,12 @@ public sealed class MonitorEngine : IDisposable
 
     private void Note(string text, bool isProblem = false)
     {
-        _log.LogInformation("{Event}", text);
+        _log.LogInformation("{Event}", OneLine(text));
         Change(s => s with { Events = [new MonitorEvent(_time.GetUtcNow(), isProblem, text), .. s.Events.Take(KeptEvents - 1)] });
     }
+
+    /// <summary>Text of the page or of the board must not add a line of its own to the log.</summary>
+    private static string OneLine(string text) => text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
 
     private void Show(string text, long done = 0, long total = 0)
     {
