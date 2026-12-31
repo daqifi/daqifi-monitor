@@ -81,7 +81,13 @@ Also on 2026-12-31, 0.2.16 with Daqifi.Core 2.7.0 ran on two boards with firmwar
 - A recording of 3 minutes to the card, copied over USB, is complete.
 - Over WiFi, two recordings of 3 minutes did not stay on the card. The board refused the first one three times, and the second one lost samples after 49 seconds. Both went on straight to the computer, and those parts are complete. The part on the card is marked with gaps. One of its files came only over USB. The known fault of firmware 3.10.0 with WiFi (firmware issue 1657) prevents a clean recording to the card there.
 
-The files of an unreadable card and the counters after the stream of another program were tested with the simulated board only.
+Then 0.2.17 ran on one of these boards over USB:
+
+- A recording of 3 minutes to the card is complete.
+- The monitor was stopped during a recording. Another program ended that recording, switched the card off and streamed over USB for 20 seconds. After its next start, the monitor copied its file and said that the board had stopped by itself. It gave no number of missing samples and did not blame the card. The next recording ran on the card and is complete.
+- With a settings file written by hand, without the serial number of the board, the monitor took none of its recordings for its own. The page always saves that number. Version 0.2.18 takes it from the board if it is missing, tested with the simulated board only.
+
+One unreadable file of a recording was tested with the simulated board only.
 
 ## From tests that others ran
 

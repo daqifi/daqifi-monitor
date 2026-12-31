@@ -115,6 +115,9 @@ public sealed class MonitorEngine : IDisposable
     private int _endsWithCardOff;
     private LiveRecording? _live;
     private bool _isCopying;
+
+    /// <summary>Whether the last change is not on the disk.</summary>
+    private bool _isUnsaved;
     private bool _isStopCertain;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
@@ -178,6 +181,7 @@ public sealed class MonitorEngine : IDisposable
         await _board.WaitAsync(ct);
         try
         {
+            TrySaveAgain();
             if (_saved.Host is null)
             {
                 return;
@@ -595,9 +599,14 @@ public sealed class MonitorEngine : IDisposable
     /// <param name="askedAt">When the question for the samples went out, or before that.</param>
     private bool Owns(StreamFacts facts, Moment askedAt)
     {
-        if (_saved.Current is not { } current || facts.Serial != _saved.Serial)
+        if (_saved.Current is not { } current)
         {
             return false;
+        }
+
+        if (facts.Serial != _saved.Serial)
+        {
+            return IsUnproven("it is another board");
         }
 
         if (_isStopCertain)
@@ -608,7 +617,9 @@ public sealed class MonitorEngine : IDisposable
 
         if (current.Mark is null || facts is not { Mark: { } mark, RateHz: { } rate, Interface: { } target, Counters: { } counters })
         {
-            return false;
+            return IsUnproven(
+                current.Mark is null ? "a later stream has replaced it"
+                : $"the board did not tell {(facts.Interface is null ? "where it streams" : facts.Mark is null ? "the largest file" : facts.RateHz is null ? "the rate" : "the counters")}. {facts.Refusal}");
         }
 
         // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
@@ -616,15 +627,25 @@ public sealed class MonitorEngine : IDisposable
         // The samples that came here can be one more than the board counts.
         if (mark != current.Mark || rate != current.RateHz || (target != current.Interface && !isAround) || counters.Samples + 1 < current.SeenSamples)
         {
-            return IsReplaced();
+            return IsReplaced(string.Create(
+                CultureInfo.InvariantCulture,
+                $"mark {mark} for {current.Mark}, rate {rate} for {current.RateHz}, target {target} for {current.Interface}, {counters.Samples} samples after {current.SeenSamples}"));
         }
 
         // After a restart of the computer, only its clock tells how long that took, and the clock can be wrong.
-        if (current is not { SeenSamples: { } seen, Seen: { } seenAt } || Now().Since(seenAt) is not var (least, most))
+        if (current is not { SeenSamples: { } seen, Seen: { } seenAt })
         {
-            return false;
+            return IsUnproven("its samples were not seen after the start");
         }
 
+        if (Now().Since(seenAt) is not var (least, most))
+        {
+            return IsUnproven("the time since the last look is not certain");
+        }
+
+        var numbers = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{counters.Samples} samples and {counters.LostSamples} lost, after {seen} samples {least.TotalSeconds:0.0} to {most.TotalSeconds:0.0} seconds before");
         double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
         var error = Samples(most) * ClockError;
         var slack = Samples(_slack) + error;
@@ -632,23 +653,35 @@ public sealed class MonitorEngine : IDisposable
         var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
         if (isAhead || isBehind)
         {
-            return IsReplaced();
+            return IsReplaced(numbers);
         }
 
         // A program that sets no largest file leaves our mark there. So a stream that began after the last look must not
         // be able to have this many samples. Lost samples don't count here: the board can count one in two places.
         if (counters.Samples <= MostSamples(most, current.RateHz))
         {
-            return false;
+            return IsUnproven(numbers);
         }
 
         Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt } });
         return true;
 
         // Another stream, so ours has ended. Later its samples could fit by chance.
-        bool IsReplaced()
+        bool IsReplaced(string reason)
         {
+            IsUnproven(reason);
             Change(s => s with { Current = s.Current! with { Mark = null } });
+            return false;
+        }
+
+        // Once for each doubt, so that it does not fill the log.
+        bool IsUnproven(string reason)
+        {
+            if (!current.IsInDoubt)
+            {
+                _log.LogWarning("No proof that the stream is ours: {Reason}", OneLine(reason));
+            }
+
             return false;
         }
     }
@@ -852,8 +885,19 @@ public sealed class MonitorEngine : IDisposable
             {
                 RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? UsbInterface : WifiInterface,
             };
-            Change(s => s with { Current = file });
-            var path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+            string path;
+            try
+            {
+                Change(s => s with { Current = file });
+                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+            }
+            catch
+            {
+                // The board takes one connection only, so one that is left open keeps everybody out.
+                await session.DisposeAsync();
+                throw;
+            }
+
             var live = await LiveRecording.StartAsync(
                 session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ct);
             lock (_lock)
@@ -1524,6 +1568,18 @@ public sealed class MonitorEngine : IDisposable
     private async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct, bool isAnyBoard = false)
     {
         var session = await TryToOpenAsync(host, port, ct);
+        if (!isAnyBoard && string.IsNullOrEmpty(_saved.Serial))
+        {
+            // The page saves both. In a file written by hand it can be missing, and without it no stream is ever ours.
+            // The board is good without the disk too, so a full one must not cost the connection.
+            lock (_lock)
+            {
+                (_saved, _isUnsaved) = (_saved with { Serial = session.Serial }, true);
+            }
+
+            TrySaveAgain();
+        }
+
         if (isAnyBoard || string.IsNullOrEmpty(_saved.Serial) || session.Serial == _saved.Serial)
         {
             return session;
@@ -1625,8 +1681,30 @@ public sealed class MonitorEngine : IDisposable
     {
         lock (_lock)
         {
-            _saved = change(_saved);
+            (_saved, _isUnsaved) = (change(_saved), true);
             _store.Save(_saved);
+            _isUnsaved = false;
+        }
+    }
+
+    /// <summary>A disk that was full or locked for a moment must not leave an old state behind until the next change.</summary>
+    private void TrySaveAgain()
+    {
+        lock (_lock)
+        {
+            if (!_isUnsaved)
+            {
+                return;
+            }
+
+            try
+            {
+                Change(s => s);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _log.LogWarning("The settings can't be saved now: {Message}", OneLine(e.Message));
+            }
         }
     }
 
