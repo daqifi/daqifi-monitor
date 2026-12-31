@@ -175,6 +175,19 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.Equal(0, looks);
     }
 
+    [Fact(DisplayName = "INV-117: Without a search, no other port is opened")]
+    public async Task Without_a_search_no_other_port_is_opened()
+    {
+        await StopAsync();
+        var options = MonitorOptions.Parse(["--no-search", "--port", "0", "--data", _folder], out _)!;
+        _app = await MonitorApp.CreateAsync(options, _finder, awake: new NoSleep());
+        await _app.StartAsync();
+        _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
+
+        Assert.Equal("[]", await _client.GetStringAsync("api/boards"));
+        Assert.Equal(0, _finder.Searches);
+    }
+
     private static string Serial(SimulatedBoard board) => board.SerialNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private async Task StartAsync()

@@ -49,7 +49,7 @@ public static class MonitorApp
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
-        builder.Services.AddSingleton(finder ?? new BoardFinder());
+        builder.Services.AddSingleton(options.NoSearch ? new NoFinder() : finder ?? new BoardFinder());
         builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,

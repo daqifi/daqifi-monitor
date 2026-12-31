@@ -43,3 +43,9 @@ public sealed class BoardFinder : IBoardFinder
                 d.Port ?? BoardSession.DefaultPort));
     }
 }
+
+/// <summary>Opens no port, for a computer on which other programs need theirs.</summary>
+public sealed class NoFinder : IBoardFinder
+{
+    public Task<IReadOnlyList<FoundBoard>> FindAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<FoundBoard>>([]);
+}

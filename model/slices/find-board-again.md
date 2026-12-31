@@ -16,6 +16,7 @@ A router can give the board another address after a restart, and another USB soc
 - INV-036 — Use a new address only for the board with the same serial number. Never record on another board.
 - INV-037 — Go on with the recording at the new address.
 - INV-091 — When the USB port of the board is gone, look for the board at once, and then at every fifth look. While the port is there and only the board is silent, wait for three failed looks, as in a network. A search opens each USB port, also one that another program needs.
+- INV-117 — With `--no-search`, open no port and ask no address but those that the owner gave. A board at a new address is then not found again.
 
 ## Scenarios
 
