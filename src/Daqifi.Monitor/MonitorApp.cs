@@ -93,7 +93,8 @@ public static class MonitorApp
     internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
     {
         // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
-        var builder = WebApplication.CreateSlimBuilder();
+        // .NET watches the whole content folder. Without a choice that is the folder of the start, and "/" for a service.
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Logging.AddFilter("Daqifi", LogLevel.Information);
         builder.Logging.AddSimpleConsole(c =>

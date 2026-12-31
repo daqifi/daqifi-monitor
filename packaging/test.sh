@@ -49,7 +49,7 @@ wait_for() {
   done
   fail "$what"
 }
-page_is_there() { curl -s "$page/" | grep -q '<title>DAQiFi Monitor</title>'; }
+page_is_there() { [[ $(curl -s "$page/") == *'<title>DAQiFi Monitor</title>'* ]]; }
 page_is_gone() { ! curl -s -o /dev/null "$page/"; }
 version_of() { basename "$1" | sed -E 's/.*[-_]([0-9]+\.[0-9]+\.[0-9]+)[-_.].*/\1/'; }
 is_recording() { state $page | jq -e '.monitor.current != null'; }
