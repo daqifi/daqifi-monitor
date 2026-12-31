@@ -70,9 +70,7 @@ do_it board "{\"host\":\"127.0.0.1\",\"port\":$(state http://localhost:8790 | jq
 do_it start '{"channels":[0,1],"rateHz":10,"label":"Package test"}'
 is_recording >/dev/null || fail "nothing records"
 if [ "$system" = windows ]; then
-  sleep 3
-  powercfg /requests | tee "$work/requests"
-  grep -q "DAQiFi Monitor collects" "$work/requests" || fail "Windows can go to sleep during the recording"
+  wait_for "Windows can go to sleep during the recording" sh -c 'powercfg /requests | grep -q "DAQiFi Monitor collects"'
 fi
 
 say "Update to $(version_of "$new")"

@@ -28,7 +28,8 @@ public static class MonitorApp
         TimeProvider? time = null,
         TimeSpan? lookEvery = null,
         TimeSpan? reportEvery = null,
-        IAlertSender? alerts = null)
+        IAlertSender? alerts = null,
+        KeepAwake? awake = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
@@ -37,6 +38,7 @@ public static class MonitorApp
         builder.Services.AddSingleton(new StateStore(Path.Combine(data, "monitor.json")));
         builder.Services.AddSingleton(new RecordingLibrary(Path.Combine(data, "recordings")));
         builder.Services.AddSingleton<MonitorEngine>();
+        builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
             PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
             new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
@@ -47,7 +49,7 @@ public static class MonitorApp
             s.GetRequiredService<IAlertSender>(),
             s.GetRequiredService<TimeProvider>()));
         builder.Services.AddHostedService(s => new MonitorLoop(
-            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
+            s.GetRequiredService<MonitorEngine>(), s.GetRequiredService<MonitorAlerts>(), s.GetRequiredService<KeepAwake>(), lookEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<MonitorEngine>>()));
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -245,17 +247,16 @@ public static class MonitorApp
     }
 
     /// <summary>Looks at the board once a minute, for as long as the program runs.</summary>
-    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
+    private sealed class MonitorLoop(MonitorEngine engine, MonitorAlerts alerts, KeepAwake awake, TimeSpan every, ILogger<MonitorEngine> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             await Task.Yield();
-            using var awake = new KeepAwake();
             while (true)
             {
                 try
                 {
-                    awake.Set(engine.View().Plan is not null);
+                    awake.Set(engine.View().HasWork);
                     await engine.TickAsync(stoppingToken);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)

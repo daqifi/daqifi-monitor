@@ -10,11 +10,12 @@ public sealed class MonitorAppTests : IAsyncLifetime
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-app-").FullName;
     private readonly HttpClient _client = new();
+    private readonly Awake _awake = new();
     private WebApplication _app = null!;
 
     public async Task InitializeAsync()
     {
-        _app = await MonitorApp.CreateAsync(new MonitorOptions { Demo = true, Port = 0, DataFolder = _folder }, new ListFinder());
+        _app = await MonitorApp.CreateAsync(new MonitorOptions { Demo = true, Port = 0, DataFolder = _folder }, new ListFinder(), lookEvery: TimeSpan.FromMilliseconds(100), awake: _awake);
         await _app.StartAsync();
         _client.BaseAddress = new Uri(_app.Urls.First());
     }
@@ -51,6 +52,21 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.Equal(2, (await _client.GetFromJsonAsync<JsonElement>($"/api/recordings/{name}/preview")).GetProperty("series").GetArrayLength());
     }
 
+    [Fact(DisplayName = "INV-104: The computer stays awake until the last file is here")]
+    public async Task The_computer_stays_awake_until_the_last_file_is_here()
+    {
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        await WaitUntilAsync(() => _awake.IsOn == false);
+
+        (await _client.PostAsJsonAsync("/api/start", TestSetup.Plan() with { RateHz = 100 })).EnsureSuccessStatusCode();
+        await WaitUntilAsync(() => _awake.IsOn == true);
+        (await _client.PostAsync("/api/stop", null)).EnsureSuccessStatusCode();
+        await WaitUntilAsync(() => _awake.IsOn == false);
+
+        var state = await _client.GetFromJsonAsync<JsonElement>("/api/state");
+        Assert.Single(state.GetProperty("recordings").EnumerateArray());
+    }
+
     [Fact(DisplayName = "INV-010, INV-011: A page of another site can not control the board")]
     public async Task A_page_of_another_site_can_not_control_the_board()
     {
@@ -73,5 +89,22 @@ public sealed class MonitorAppTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
         Assert.Contains("at least one input", await answer.Content.ReadAsStringAsync());
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> isTrue)
+    {
+        for (var i = 0; i < 200 && !isTrue(); i++)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.True(isTrue());
+    }
+
+    private sealed class Awake : KeepAwake
+    {
+        public bool? IsOn { get; private set; }
+
+        public override void Set(bool isOn) => IsOn = isOn;
     }
 }

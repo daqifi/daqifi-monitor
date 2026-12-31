@@ -3,10 +3,10 @@ using System.Runtime.InteropServices;
 namespace Daqifi.Monitor;
 
 /// <summary>
-/// Keeps a Windows computer from going to sleep by itself, for as long as a recording should run. The display may turn
-/// off. A Mac gets this from the script that starts the monitor.
+/// Keeps a Windows computer from going to sleep by itself, as long as the monitor has work. The display may turn off.
+/// A Mac gets this from the script that starts the monitor.
 /// </summary>
-public sealed class KeepAwake : IDisposable
+public class KeepAwake : IDisposable
 {
     private const int SystemRequired = 1;
     private const uint SimpleText = 1;
@@ -25,7 +25,7 @@ public sealed class KeepAwake : IDisposable
 
     private bool CanWork => _request is not 0 and not -1;
 
-    public void Set(bool isOn)
+    public virtual void Set(bool isOn)
     {
         if (CanWork && isOn != _isOn && (isOn ? PowerSetRequest(_request, SystemRequired) : PowerClearRequest(_request, SystemRequired)))
         {
@@ -35,6 +35,7 @@ public sealed class KeepAwake : IDisposable
 
     public void Dispose()
     {
+        GC.SuppressFinalize(this);
         if (CanWork)
         {
             CloseHandle(_request);
