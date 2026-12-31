@@ -7,6 +7,9 @@ namespace Daqifi.Monitor.Web;
 /// <summary>A board as the monitor names it to the server.</summary>
 public sealed record NamedBoard(int Id, string Name);
 
+/// <summary>All boards of a monitor. See <see cref="SavedFleet"/>.</summary>
+public sealed record NamedFleet(string? Origin, long Revision, IReadOnlyList<NamedBoard> Boards);
+
 /// <summary>What the server has of one board.</summary>
 public sealed record WebStation(int Id, WebDesk Desk, RecordingLibrary Library, ShareDesk Shares);
 
@@ -24,25 +27,25 @@ public sealed class WebFleet
     private readonly TimeProvider _time;
     private readonly Lock _lock = new();
     private readonly Dictionary<int, WebStation> _stations = [];
-    private IReadOnlyList<NamedBoard> _boards;
+    private NamedFleet _named;
 
     public WebFleet(string data, IAlertSender alerts, TimeProvider time)
     {
         (_data, _alerts, _time) = (data, alerts, time);
         try
         {
-            _boards = PrivateFile.Read<List<NamedBoard>>(ListPath) is { Count: > 0 } saved ? saved : OnlyOne;
+            _named = PrivateFile.Read<NamedFleet>(ListPath) is { Boards.Count: > 0 } saved ? saved : OnlyOne;
         }
         catch (JsonException)
         {
             // The next report brings it again.
-            _boards = OnlyOne;
+            _named = OnlyOne;
         }
 
         First = Of(1);
     }
 
-    private static IReadOnlyList<NamedBoard> OnlyOne => [new(1, "Board 1")];
+    private static NamedFleet OnlyOne => new(null, 0, [new(1, "Board 1")]);
 
     public WebStation First { get; }
 
@@ -53,20 +56,18 @@ public sealed class WebFleet
         {
             lock (_lock)
             {
-                return _boards.Select(b => (b, Of(b.Id))).ToList();
+                return _named.Boards.Select(b => (b, Of(b.Id))).ToList();
             }
         }
     }
 
     private string ListPath => Path.Combine(_data, "boards.json");
 
-    /// <summary>The board in the address of a request, or the first one for an address without a board. Null: it is not here.</summary>
+    /// <summary>The board in the address of a request, or board 1 for an address without one. Null: it is not here.</summary>
     public WebStation? Of(HttpContext context)
     {
-        var stations = Stations;
-        return context.GetRouteValue("board") is not string id
-            ? stations[0].Station
-            : stations.FirstOrDefault(s => s.Board.Id.ToString(CultureInfo.InvariantCulture) == id).Station;
+        var id = context.GetRouteValue("board") as string ?? "1";
+        return Stations.FirstOrDefault(s => s.Board.Id.ToString(CultureInfo.InvariantCulture) == id).Station;
     }
 
     /// <summary>For the monitor, which can send a file of a board before the first report about it.</summary>
@@ -89,13 +90,19 @@ public sealed class WebFleet
     public WebWishes Take(int id, WebReport report)
     {
         // A monitor for one board says nothing of others.
-        var boards = report.Boards is { Count: > 0 } named && named.All(b => b.Id is >= 1 and <= MaxId) ? named : OnlyOne;
+        var named = report.Fleet is { Boards.Count: > 0 } fleet && fleet.Boards.All(b => b.Id is >= 1 and <= MaxId) ? fleet : OnlyOne;
         lock (_lock)
         {
-            if (!boards.SequenceEqual(_boards))
+            // Each board has a sender of its own, so an old report can come after a newer one of another board.
+            if (named.Origin != _named.Origin || named.Revision > _named.Revision)
             {
-                PrivateFile.Write(ListPath, boards);
-                _boards = boards;
+                PrivateFile.Write(ListPath, named);
+                _named = named;
+            }
+
+            if (_named.Boards.All(b => b.Id != id))
+            {
+                return new WebWishes([]);
             }
         }
 
@@ -120,7 +127,7 @@ public sealed class WebFleet
     {
         lock (_lock)
         {
-            return _boards.Count > 1 ? _boards.FirstOrDefault(b => b.Id == id)?.Name : null;
+            return _named.Boards.Count > 1 ? _named.Boards.FirstOrDefault(b => b.Id == id)?.Name : null;
         }
     }
 }

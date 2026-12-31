@@ -193,6 +193,30 @@ test('INV-110, INV-111: several boards are in a list, and a stop names its board
   await page.screenshot({ path: join(tmpdir(), 'fleet.png'), fullPage: true });
 });
 
+test('INV-111: a page whose board is removed elsewhere says so, and asks nothing of the next board', async () => {
+  const one = (await (await fetch(`${address}/api/fleet`)).json())[0];
+  const state = await (await fetch(`${address}/api/state`)).json();
+  state.monitor.plan = { channels: [0], rateHz: 10, label: 'Tomatoes' };
+  let isRemoved = false;
+  const asked = [];
+  await page.route('**/api/fleet', route =>
+    route.fulfill({ json: [...(isRemoved ? [] : [one]), { ...one, id: 2, name: 'Greenhouse', givenName: 'Greenhouse' }] }));
+  await page.route('**/at/*/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.endsWith('/state')) asked.push(path);
+    await route.fulfill(isRemoved && path.startsWith('/at/1/') ? { status: 404, json: { error: 'This board is not here.' } } : { json: state });
+  });
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Stop recording' }).waitFor();
+
+  isRemoved = true;
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+
+  await page.getByText('The board that was here has been removed.').waitFor();
+  assert.deepEqual(asked, ['/at/1/api/stop']);
+});
+
 test('INV-107: a second board is added from the page, and the same one is refused', async () => {
   await page.goto(address);
   await page.getByText('Board online').waitFor();

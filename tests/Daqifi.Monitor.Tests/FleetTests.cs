@@ -118,6 +118,21 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.True(_one.Streaming);
     }
 
+    [Fact(DisplayName = "INV-111: An address without a board means board 1, and never the board that is the first one now")]
+    public async Task An_address_without_a_board_means_board_1()
+    {
+        var id = await AddAsync(_two, "Greenhouse");
+        await PostAsync($"at/{id}/api/start", TestSetup.Plan());
+        await PostAsync("at/1/api/remove");
+
+        // A page that was opened before still has the old address.
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsJsonAsync("api/stop", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("api/state")).StatusCode);
+
+        Assert.True(_two.Streaming);
+        Assert.Equal(1, (await FleetAsync()).GetArrayLength());
+    }
+
     [Fact(DisplayName = "INV-112: An alert names its board when there are several")]
     public async Task An_alert_names_its_board()
     {

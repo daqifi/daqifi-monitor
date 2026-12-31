@@ -84,6 +84,31 @@ public sealed class WebFleetTests : IAsyncLifetime
         Assert.True(File.Exists(Path.Combine(_folder, "web", "boards", "2", "recordings", name!)));
     }
 
+    [Fact(DisplayName = "INV-118: A late report brings no removed board back, also after a restart of the server")]
+    public void A_late_report_brings_no_removed_board_back()
+    {
+        var data = Path.Combine(_folder, "late");
+        WebReport Report(string origin, long revision, params NamedBoard[] boards) =>
+            new(_monitor.Services.GetRequiredService<Fleet>().Stations[0].Engine.View(), [], Fleet: new(origin, revision, boards));
+        NamedBoard one = new(1, "Board 1"), two = new(2, "Greenhouse");
+        var fleet = new WebFleet(data, new AlertList(), TimeProvider.System);
+        fleet.Take(2, Report("a", 1, one, two));
+        fleet.Take(1, Report("a", 2, one));
+
+        Assert.Empty(fleet.Take(2, Report("a", 1, one, two)).Missing);
+        Assert.Equal([one], fleet.Stations.Select(s => s.Board));
+
+        fleet = new WebFleet(data, new AlertList(), TimeProvider.System);
+        fleet.Take(1, Report("a", 1, one, two));
+        Assert.Equal([one], fleet.Stations.Select(s => s.Board));
+
+        // The owner added it again. And a new installation starts to count anew.
+        fleet.Take(2, Report("a", 3, one, two));
+        Assert.Equal([one, two], fleet.Stations.Select(s => s.Board));
+        fleet.Take(1, Report("b", 0, one));
+        Assert.Equal([one], fleet.Stations.Select(s => s.Board));
+    }
+
     private async Task PostAsync(string path, object? body = null)
     {
         for (var i = 0; ; i++)
