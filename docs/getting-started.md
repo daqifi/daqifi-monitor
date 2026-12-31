@@ -77,7 +77,7 @@ You need a webhook address, for example [from Slack](https://api.slack.com/messa
 | Computer | Command |
 | --- | --- |
 | Windows, in a Command Prompt that you opened with "Run as administrator" | `"C:\Program Files\DAQiFi Monitor\daqifi-monitor" --alerts` |
-| Mac | `"$HOME/Library/Application Support/DAQiFi Monitor/app/Daqifi.Monitor" --alerts` and then restart the Mac |
+| Mac | `"$HOME/Library/Application Support/DAQiFi Monitor/app/Daqifi.Monitor" --alerts`, then `launchctl kickstart -k gui/$(id -u)/com.daqifi.monitor` |
 | Raspberry Pi and Linux | `daqifi-monitor --alerts` |
 
 ## Where things are
