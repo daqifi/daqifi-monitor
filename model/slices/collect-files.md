@@ -20,7 +20,7 @@ The board can't send a file while it records. A collection stops the recording, 
 - INV-024 — Find a file by its name, in each folder that the board uses. Never ask for the list of the card without the owner. Begin the search for the next file of a recording in the folder of the one before it.
 - INV-025 — Collect every file that belongs to a recording, by the note that the board writes beside the first one. Without a note, try the next names. The board begins a new file at the largest size and after each write error.
 - INV-101 — Keep the waiting files of a board when the owner chooses another one. Ask only the board that has them.
-- INV-150 — If the disk of the computer has no room for the file, let the recording go on on the card. Collect when there is room again. If a file can't be saved all the same, start the next recording at once.
+- INV-150 — If the disk of the computer has no room for the file, or takes no file at all, let the recording go on on the card. Collect when the disk takes files again. If a file can't be saved all the same, start the next recording at once.
 
 ## Scenarios
 
@@ -37,6 +37,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | Files of the first board wait | The owner chooses another board | Say that they wait. Copy them when the owner chooses the first board again. |
 | One of three files ends the connection each time | The next look comes | Copy the other two first. After three tries over WiFi, say that a USB cable can help. |
 | The disk of the computer is full | An hour is over | Let the board record on, and say so once. Copy the file when there is room. |
+| The disk of the computer became read-only | An hour is over | Let the board record on, and say so once. Copy the file when the disk takes it. |
 | The recording is not on the card | The collection looks for it | Report that once and record on. |
 
 ## Why the monitor does not ask for the list

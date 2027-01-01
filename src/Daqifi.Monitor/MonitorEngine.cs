@@ -122,6 +122,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private const string Stopped = "Recording stopped.";
     private const string StopNotReached = "The stop did not reach the board, so it can still record. The monitor tries again at each look.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
+    private const string TakesNoFile = "The disk of the computer takes no file. A recording on the SD card goes on there, and its files come when the disk takes them.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
         + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
     private const string UnreadableAlarms = "The list of alarms on values can't be read. It is kept beside a new one, as value-alarms.json.unreadable.";
@@ -174,6 +175,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private bool _isCopying;
     private string? _roomTrouble;
     private bool _hasNoRoom;
+
+    /// <summary>Whether the time for the next file has come, but this computer can't save anything.</summary>
+    private bool _takesNoFile;
 
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
@@ -337,6 +341,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             if (_saved.Host is null || _isRetired)
             {
                 return;
+            }
+
+            if (_takesNoFile)
+            {
+                // The next file can be far away, and until then nothing else would end the warning.
+                CanSave();
             }
 
             LookAtRoom();
@@ -905,6 +915,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             throw new MonitorException(NoRoom);
         }
 
+        if (_saved.Current is { IsLive: false } && !CanSave())
+        {
+            throw new MonitorException(TakesNoFile);
+        }
+
         await EndLiveAsync();
         await UseBoardAsync(async board =>
         {
@@ -1026,7 +1041,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
             }
-            else if (current is not null && await JudgeCardAsync(board, current, ct) is { } problem)
+            else if (current is not null && await JudgeCardAsync(board, current, ct) is { } problem && CanSave())
             {
                 await RestartAfterCardFailureAsync(board, problem, ct);
             }
@@ -1034,7 +1049,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             {
                 // The counters of the board rise also for writes that failed, so only the file proves what the card has.
                 NoteReturn("The board is back and still streams this recording. When its file is here, the check shows if the card took everything.");
-                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next && !_hasNoRoom)
+                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next && !_hasNoRoom && CanSave())
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
@@ -2114,7 +2129,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
         var hadNoRoom = _hasNoRoom;
         _hasNoRoom = _saved.Plan is not null && free < RoomToWork + waits;
+        _takesNoFile &= _saved is { Plan: not null, Current: not null };
         var trouble = _hasNoRoom ? NoRoom
+            : _takesNoFile ? TakesNoFile
             : _saved.Plan is not null && free < RoomToWork + waits + perDay
                 ? $"The disk of the computer has only {Bytes(free)} free. This recording needs up to {Bytes((long)perDay)} a day." : null;
         lock (_lock)
@@ -2126,6 +2143,37 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             Note(_hasNoRoom ? NoRoom : "The disk of the computer has room again.", isProblem: _hasNoRoom);
         }
+    }
+
+    /// <summary>
+    /// Whether this computer can save a start now. Without that, no next file could begin after the stop, as with a disk that
+    /// became read-only. Free space doesn't tell it, so this saves the state once more.
+    /// </summary>
+    private bool CanSave()
+    {
+        var couldNot = _takesNoFile;
+        try
+        {
+            SaveFirst(s => s);
+            _takesNoFile = false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning("The next file has to wait: {Message}", OneLine(e.Message));
+            _takesNoFile = true;
+        }
+
+        if (_takesNoFile != couldNot)
+        {
+            lock (_lock)
+            {
+                _roomTrouble = _takesNoFile ? TakesNoFile : null;
+            }
+
+            Note(_takesNoFile ? TakesNoFile : "The disk of the computer takes files again.", isProblem: _takesNoFile);
+        }
+
+        return !_takesNoFile;
     }
 
     private DateTimeOffset? NextCollectionAt() =>
