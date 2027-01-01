@@ -152,6 +152,27 @@ public sealed class ValuesTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await AskAsync(await TurnOnAsync())).StatusCode);
     }
 
+    [Theory(DisplayName = "INV-128: Broken settings keep the port closed and the monitor running, and a new choice works")]
+    [InlineData("{")]
+    [InlineData("{}")]
+    [InlineData("""{"port":70000,"forOthers":false}""")]
+    [InlineData("""{"port":70000,"forOthers":false,"tokenHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}""")]
+    [InlineData("""{"port":8789,"forOthers":false,"tokenHash":"short"}""")]
+    public async Task Broken_settings_keep_the_monitor_running(string content)
+    {
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        await File.WriteAllTextAsync(Path.Combine(_folder, "values.json"), content);
+
+        await StartAsync();
+
+        await EventuallyAsync(async () => (await _page.GetStringAsync(Url("api/values"))).Contains("can't be read", StringComparison.Ordinal));
+        await EventuallyAsync(() => Task.FromResult(Fleet.Stations[0].Engine.View().Online));
+        Assert.False(_app.Lifetime.ApplicationStopping.IsCancellationRequested);
+        Assert.Equal(HttpStatusCode.OK, (await AskAsync(await TurnOnAsync())).StatusCode);
+        Assert.Contains("\"problem\":null", await _page.GetStringAsync(Url("api/values")));
+    }
+
     [Fact(DisplayName = "INV-129, INV-130: With the card, the state is there and no voltage, and a request asks the board nothing")]
     public async Task With_the_card_the_state_is_there_and_no_voltage()
     {

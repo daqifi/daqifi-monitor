@@ -16,7 +16,7 @@ The owner already has a Grafana dashboard for other machines and wants the board
 - INV-125 — Offer nothing until the owner turns it on. Then answer only a request with the token, also from this computer. Show the token once, and keep only its hash. Each time the owner turns it on, there is a new token.
 - INV-126 — Turn it on or off only from a page on the computer of the monitor itself. On other devices, show only whether it is on.
 - INV-127 — Answer on a port of its own, which has the values and nothing else: no page, no recording and no command. Other computers reach that port only if the owner allows it.
-- INV-128 — Keep the choice over a restart. If the port can't be opened, say so on the page and try again every minute. No failure here touches a recording.
+- INV-128 — Keep the choice over a restart. If the port can't be opened, say so on the page and try again every minute. If the saved choice can't be read, keep the port closed and say so. No failure here touches a recording.
 
 ## Scenarios
 

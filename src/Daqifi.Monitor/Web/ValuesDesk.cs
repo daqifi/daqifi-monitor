@@ -3,12 +3,21 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Daqifi.Monitor.Web;
 
 /// <summary>What survives a restart. It has the hash of the token only, so a copy of the file opens nothing.</summary>
 /// <param name="ForOthers">Whether other computers can reach the port.</param>
-public sealed record ValuesSettings(int Port, bool ForOthers, string TokenHash);
+public sealed record ValuesSettings(int Port, bool ForOthers, string TokenHash)
+{
+    public static bool IsPort(int port) => port is >= 1024 and <= 65535;
+
+    /// <summary>False for a file that somebody changed by hand, or that is broken. It must not end the monitor.</summary>
+    [JsonIgnore]
+    public bool IsUsable => IsPort(Port) && TokenHash is not null
+        && Convert.TryFromBase64String(TokenHash, new byte[SHA256.HashSizeInBytes], out var size) && size == SHA256.HashSizeInBytes;
+}
 
 /// <summary>
 /// Gives the values to Prometheus, on a port of its own. Nothing else of the monitor is there, so that an open port can't
@@ -33,7 +42,7 @@ public sealed class ValuesDesk(string path, Fleet fleet, TimeProvider time, ILog
     /// <summary>Opens the port, and only then keeps the choice. Returns the token, which nobody can read again later.</summary>
     public async Task<string> TurnOnAsync(int port, bool forOthers, CancellationToken ct)
     {
-        if (port is < 1024 or > 65535)
+        if (!ValuesSettings.IsPort(port))
         {
             throw new MonitorException("Choose a port from 1024 to 65535.");
         }
@@ -89,10 +98,17 @@ public sealed class ValuesDesk(string path, Fleet fleet, TimeProvider time, ILog
     {
         try
         {
-            _settings = PrivateFile.Read<ValuesSettings>(path);
+            var saved = PrivateFile.Read<ValuesSettings>(path);
+            if (saved is { IsUsable: false })
+            {
+                throw new JsonException();
+            }
+
+            _settings = saved;
         }
         catch (Exception e) when (e is JsonException || IsExpected(e))
         {
+            _problem = "The settings can't be read, so no program gets the values. Turn them on again.";
             log.LogError("The settings for the values can't be read. Turn them on again on the page.");
         }
 
