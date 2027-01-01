@@ -146,7 +146,7 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 
 From the firmware source, version 3.10.0: the board answers only some questions during a stream. They carry `SCPI_TAG_STREAM_OK` in `SCPIInterface.c`, and `MEASure:VOLTage:DC?` does not. So there is no voltage during a recording to the card.
 
-Not checked: a real board, Prometheus on another computer, and the firewall of Windows.
+Not checked: Prometheus on another computer, and the firewall of Windows.
 
 ## Samples in InfluxDB
 
@@ -157,7 +157,7 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 - InfluxDB answered 422 to samples older than the bucket keeps them, and took the others of the same request.
 - The dashboard showed the voltages and digital inputs of these files.
 
-Not checked: a real board, InfluxDB Cloud, InfluxDB 3, and how well the time of the first sample fits a signal with a known time.
+Not checked: InfluxDB Cloud and InfluxDB 3.
 
 ## MQTT and Home Assistant
 
@@ -171,6 +171,28 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 - After an empty address and a restart of the monitor, Home Assistant had no board of it any more, and the broker had no message.
 
 Not checked: a real board, a broker with TLS, and a loss of power of the computer.
+
+## OPC UA
+
+On 2027-01-01, on Linux, with the simulated board and real programs (Ignition 8.3.11 and Telegraf 1.41.0 in containers, and the Python client asyncua):
+
+- Ignition found the server, showed its certificate and connected with the name and the password. It showed the voltages of two inputs, the battery and the recording as good. An input that was not recorded was out of service.
+- Ignition connected again by itself after a restart of the monitor. That took about a minute, because Linux kept the port for that long.
+- Telegraf read the state, the battery and a voltage every 2 seconds.
+- The Python client found all values and subscribed to them. The server refused it without encryption, without a name, with another name and with a wrong password. It also refused to write a value or a name, and to add or delete a node.
+- The server worked at `localhost`, at the name of the computer and at its address.
+
+Not checked: a program on another real computer, the firewall of Windows, and the control systems of other makers.
+
+## Other programs, with a real board
+
+On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 and a build of this version before its last corrections. A small program took the place of InfluxDB, and the Python client asyncua read OPC UA. MQTT was not part of it.
+
+- During a recording to the computer, the page for Prometheus counted the samples on. OPC UA showed the recorded inputs as good and the others as out of service. When a digital output with a wire to an input was switched, the live values followed within about a second.
+- During a recording to the card, neither had a voltage.
+- Every sample in the files was in the database with the same time and values: 30,137 from a recording to the computer, 73,436 from three files of the card, and 44,289 from a recording over USB at 1,000 samples a second.
+- The same wire shows how good the times are. At 1,000 samples a second over USB, a switch was in the file 5 to 12 ms after the command. At 100 a second it was 12 to 30 ms.
+- Over WiFi at 1,000 samples a second, the first test had the switch 8 ms before the command, and 12.5 ms before it 18 seconds later. Nobody knows why. In a second test of 10 minutes it was 14 ms after the command at the start and 11 ms after it at the end, as two ordinary clocks differ.
 
 ## Not known yet
 
