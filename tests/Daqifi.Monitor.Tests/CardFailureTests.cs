@@ -332,6 +332,27 @@ public sealed class CardFailureTests
         Assert.Contains("connection ended", first.Health.Text);
     }
 
+    [Fact(DisplayName = "INV-075: When the disk reports a failure at the end, the file is closed and has all that arrived")]
+    public async Task When_the_disk_reports_a_failure_at_the_end_the_file_has_all_that_arrived()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        FileStream? written = null;
+        setup.ToDisk = file =>
+        {
+            written = file;
+            throw new IOException("The disk failed.");
+        };
+        setup.Board.CutConnection();
+        await Task.Delay(100);
+
+        setup.ToDisk = file => file.Flush(flushToDisk: true);
+        await setup.PassMinutesAsync(2);
+
+        Assert.False(written!.CanWrite);
+        Assert.Equal(6001, (await setup.Library.GetPreviewAsync(Assert.Single(setup.Library.List()), default)).Rows);
+    }
+
     [Theory(DisplayName = "INV-075, INV-076: When something else comes between the samples, what arrived stays and the next file starts")]
     [InlineData("**ERROR: -200,\"Execution error\"\r\n")]
     [InlineData("**")]

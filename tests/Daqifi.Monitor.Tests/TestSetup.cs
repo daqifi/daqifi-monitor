@@ -95,6 +95,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>Runs right after each start, before the monitor waits.</summary>
     public Action Started { get; set; } = () => { };
 
+    /// <summary>Brings a recording that came straight here to the disk.</summary>
+    public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
+
     /// <summary>Runs before each new connection.</summary>
     public Action Opening { get; set; } = () => { };
 
@@ -186,6 +189,7 @@ internal sealed class TestSetup : IAsyncDisposable
         {
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
+            ToDisk = file => ToDisk(file),
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>
             {
