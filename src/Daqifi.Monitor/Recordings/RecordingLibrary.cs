@@ -184,6 +184,9 @@ public sealed partial class RecordingLibrary
             await using (var target = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             {
                 result = await board.DownloadAsync(cardPath, target, progress, ct);
+
+                // The monitor never asks for this file again, so it has to be on the disk before that is noted.
+                target.Flush(flushToDisk: true);
             }
 
             if (expectedSize is { } size && result.Size != size)
@@ -575,9 +578,7 @@ public sealed partial class RecordingLibrary
     /// <summary>Call it with <see cref="_pairs"/> held.</summary>
     private void SaveInfo(RecordingInfo info)
     {
-        var path = InfoPathOf(info.Name);
-        File.WriteAllText(path + ".new", JsonSerializer.Serialize(info, _json));
-        File.Move(path + ".new", path, overwrite: true);
+        SafeFile.Replace(InfoPathOf(info.Name), stream => JsonSerializer.Serialize(stream, info, _json));
     }
 
     private string InfoPathOf(string name) => PathOf(name) + ".info.json";

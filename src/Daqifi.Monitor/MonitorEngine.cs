@@ -75,6 +75,8 @@ public sealed class MonitorEngine : IDisposable
 
     private const string Stopped = "Recording stopped.";
     private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
+    private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
+        + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
 
     /// <summary>
@@ -133,6 +135,11 @@ public sealed class MonitorEngine : IDisposable
     {
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
         _saved = store.Load();
+        if (store.WasUnreadable)
+        {
+            _log.LogError("{Event}", Unreadable);
+            (_saved, _isUnsaved) = (_saved with { Events = [new MonitorEvent(time.GetUtcNow(), IsProblem: true, Unreadable)] }, true);
+        }
     }
 
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>

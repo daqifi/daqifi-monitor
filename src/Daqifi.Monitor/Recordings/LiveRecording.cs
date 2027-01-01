@@ -126,6 +126,7 @@ public sealed class LiveRecording
         {
             try
             {
+                _file.Flush(flushToDisk: true);
                 await _file.DisposeAsync();
             }
             catch (IOException e)
