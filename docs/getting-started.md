@@ -80,7 +80,7 @@ In a shared network, check from the account of someone else that the page does n
 
 You need a webhook address, for example [from Slack](https://api.slack.com/messaging/webhooks). On the computer of the monitor, open <http://localhost:8787>, open "Messages when something is wrong", enter the address and choose "Send a test and save". A test message has to arrive.
 
-You can't change the address from another device. On a computer without a screen, or for a server in your own network, use the command line. The command asks for the address:
+You can't change the address from another device. With version 0.4.0, on a computer without a screen, or for a server in your own network, use the command line. The command asks for the address:
 
 | Computer | Command |
 | --- | --- |
