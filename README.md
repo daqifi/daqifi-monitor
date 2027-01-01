@@ -26,6 +26,7 @@ a computer collects the files over USB or the network, and you open its page on 
 - **Gives the values to a control system.** [Over OPC UA](docs/other-programs.md#opc-ua), for example to Ignition.
 - **Sends every sample to InfluxDB.** [Your database](docs/other-programs.md#influxdb) gets each recording after its file is here, with the times of the board.
 - **Shares a recording.** One file with the charts opens in any browser, and you can send it by email.
+- **Makes a report.** [One PDF](docs/reports.md) has the values, the charts, what is missing and a checksum of each file, with a line for a signature.
 
 ## Start it
 

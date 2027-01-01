@@ -2,7 +2,7 @@
 // CHROME names the browser. Without it, the Chrome of the computer is used.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -202,6 +202,26 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   assert.match(await page.locator('#facts').textContent(), /Next collection(Today|[A-Z][a-z]+ \d+), \d/);
   await page.locator('#recordings li').last().getByRole('button', { name: 'View' }).click();
   await page.locator('.chart').nth(2).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test('INV-172: a report is about a recording, a name or a time, and a time without samples says so', async () => {
+  await page.goto(address);
+  const recording = page.locator('#recordings li').last();
+  await recording.getByRole('button', { name: /^Report of the recording/ }).click();
+  const scope = recording.getByLabel('What the report is about');
+  assert.equal(await recording.getByLabel('From').isVisible(), false);
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), recording.getByText('Save the report (PDF)').click()]);
+  assert.match(download.suggestedFilename(), /^[\p{L}\p{N}-]+-report\.pdf$/u);
+  assert.equal((await readFile(await download.path())).subarray(0, 5).toString(), '%PDF-');
+
+  await scope.selectOption('time');
+  await recording.getByLabel('From').fill('2001-01-01T00:00:00');
+  await recording.getByLabel('To', { exact: true }).fill('2001-01-02T00:00:00');
+  if (process.env.PICTURES) await recording.screenshot({ path: join(process.env.PICTURES, 'report.png') });
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  await recording.getByText(/No sample|no sample|No recording|no recording/).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
 

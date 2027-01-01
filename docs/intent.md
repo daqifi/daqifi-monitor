@@ -6,7 +6,7 @@ The board records to its own SD card, so a break of the network costs nothing. A
 
 ## Scope
 
-One computer looks after one board or several, for one owner. Record analog inputs and the digital port to the card over WiFi. Bring the files here, show them as charts and save them as tables.
+One computer looks after one board or several, for one owner. Record analog inputs and the digital port to the card over WiFi. Bring the files here, show them as charts, and save them as tables or as a report.
 Tailscale carries the page to the phone of the owner. Whoever does not want Tailscale can put the web version on a server of their own. It has one owner with a password, and it only shows.
 
 The owner can let other programs read the state of the boards and the values: a dashboard in Grafana, a database, a home automation or the control system of a factory. That is off at first, and no program can change anything through it.

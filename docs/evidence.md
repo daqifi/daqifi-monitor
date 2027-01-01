@@ -229,6 +229,14 @@ Only with the simulated board so far, for version 0.6.0. The tests compare each 
 - No thermistor and no transmitter was connected to a board yet.
 - With the demo board, both dashboards showed two sensors in Grafana 13.4.1, from Prometheus 3.17.0 and InfluxDB 2.
 
+## Reports
+
+Only with the simulated board so far. The tests read the words and numbers from the finished PDF and compare them with what the simulated board measured: a peak of one sample, a time that cuts through two files, lost samples, a changed file, an unreadable file, and a sensor that changed between two files.
+
+A report of 3.6 million samples, an hour of three inputs at 1,000 Hz, took 6 to 7 seconds on a computer in the cloud. It was not measured on a Raspberry Pi.
+
+Not checked: a recording of a real board, and a printed report.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

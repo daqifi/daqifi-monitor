@@ -62,6 +62,8 @@ If it says "Complete", no sample is missing, except at most the last second. You
 
 To see °C or bar in place of volts, open "Sensors" and [give the input a name and a unit](sensors.md).
 
+To hand a recording to somebody, or to keep it with a batch, [make a report](reports.md).
+
 To look after a second board, open "Add another board" at the end of the page. All boards are then in a list at the top.
 
 ## 4. Open the page from anywhere

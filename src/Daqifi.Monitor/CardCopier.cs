@@ -238,6 +238,7 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
             {
                 FirstSampleAt = started.FirstSampleAt,
                 Sensors = started.Sensors,
+                Board = status.RecordedBy,
             },
             status.Configuration,
             time.GetUtcNow(),

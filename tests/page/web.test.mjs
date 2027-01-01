@@ -127,6 +127,16 @@ test('INV-081, INV-082: a link shows the recording to a visitor, until the owner
   await visitor.context().close();
 });
 
+test('INV-172: the web version makes the report too, and only for the owner', async () => {
+  const refused = await (await browser.newContext()).request.get(`${address}/at/1/api/report`);
+  assert.equal(refused.status(), 401);
+  await page.goto(address);
+  await logIn(password);
+  await page.getByRole('button', { name: /^Report of the recording/ }).click();
+  await page.getByRole('button', { name: 'Make the report' }).click();
+  await page.getByText('Save the report (PDF)').waitFor();
+});
+
 test('INV-084: a saved page opens from the disk, without a server', async () => {
   await page.goto(address);
   await logIn(password);
