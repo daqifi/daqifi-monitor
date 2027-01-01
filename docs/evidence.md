@@ -89,6 +89,8 @@ Then 0.2.17 ran on one of these boards over USB:
 
 One unreadable file of a recording was tested with the simulated board only.
 
+A board with firmware 3.10.0 split a recording into two files, over USB, 4 inputs at 1,000 samples a second and a limit of 200,001 bytes. The first file ended after a whole sample, 251 bytes over the limit. The second one began with a message about the board, and its first sample came one interval after the last one of the first file. The simulated board now splits in the same way. This was one split, checked without the monitor.
+
 ## The packages, on machines of GitHub
 
 Each change of the program or its packages runs this with the simulated board: install the package, record with the installed program, install a newer version during the recording, collect the file and remove the program. The recording has to be there at the end. On 2026-12-31 it passed on Windows Server 2025 and on Ubuntu 24.04 for x64 and Arm.

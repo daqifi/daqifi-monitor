@@ -153,6 +153,25 @@ public sealed class RecordingLibraryTests
         Assert.Equal(_start.AddSeconds(20), library.Find(NameOf(4))!.SamplesFrom);
     }
 
+    [Theory(DisplayName = "INV-077: Samples lost between two files are missing, also when they are less than a second")]
+    [InlineData(0, 150L, HealthState.Complete, null)]
+    [InlineData(0, 155L, HealthState.Complete, null)]                                // less than a second at the end
+    [InlineData(5, 155L, HealthState.Gaps, "5 of 155 samples are missing.")]
+    [InlineData(5, null, HealthState.Gaps, "5 of 155 samples are missing.")]
+    [InlineData(5, 175L, HealthState.Gaps, "25 of 175 samples are missing.")]       // and 20 at the end
+    public async Task Samples_lost_between_two_files_are_missing(int lost, long? counted, HealthState state, string? text)
+    {
+        await using var setup = new TestSetup();
+        for (var part = 2; part >= 0; part--)
+        {
+            // The clock of the board begins again in the second file.
+            var from = part * 50 + (part == 2 ? lost : 0);
+            await ReceiveAsync(setup.Library, NameOf(part), Enumerable.Range(from, 50).Select(i => unchecked(uint.MaxValue - 7_777 + (uint)i * 100)), counted);
+        }
+
+        Assert.Equal(new RecordingHealth(state, text), await setup.Library.CheckAsync("log.bin", isWhole: true, default));
+    }
+
     private static readonly DateTimeOffset _start = new(2026, 12, 31, 8, 0, 0, TimeSpan.FromHours(-7));
 
     private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";
@@ -261,6 +280,24 @@ public sealed class RecordingLibraryTests
 
         // Each write has a time of its own, long ago.
         void Age(string name) => File.SetLastWriteTimeUtc(library.PathOf(name) + ".info.json", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(writes++));
+    }
+
+    /// <summary>The header is 3 bytes long, each sample 2.</summary>
+    [Theory(DisplayName = "INV-077: The simulated board puts at least one whole sample into each file")]
+    [InlineData(1, 3)]
+    [InlineData(3, 3)]
+    [InlineData(6, 2)]
+    [InlineData(100, 1)]
+    public void SimulatedBoardSplits(long limit, int files)
+    {
+        byte[] header = [2, 8, 1], samples = [1, 10, 1, 11, 1, 12];
+
+        var parts = Simulation.SimulatedBoard.Split([.. header, .. samples], limit).Take(10).ToList();
+
+        Assert.Equal(files, parts.Count);
+        Assert.All(parts, p => Assert.Equal(header, p.Take(3)));
+        Assert.Equal(samples, parts.SelectMany(p => p.Skip(3)));
+        Assert.Equal(header, Assert.Single(Simulation.SimulatedBoard.Split(header, limit).Take(10)));
     }
 
     private static string CrcOf(byte[] bytes) =>

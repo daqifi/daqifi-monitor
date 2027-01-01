@@ -425,26 +425,42 @@ public sealed partial class RecordingLibrary
     /// </summary>
     public async Task<RecordingHealth> CheckAsync(string recording, bool isWhole, CancellationToken ct)
     {
-        var parts = List().Where(i => i.Recording == recording).ToList();
+        var parts = List().Where(i => i.Recording == recording).OrderBy(PartOf).ToList();
         long rows = 0, missing = 0;
         string? unreadable = null;
+        (int Part, uint Stamp)? end = null;
         foreach (var part in parts)
         {
             try
             {
                 var step = TimeSpan.FromSeconds(1.0 / part.RateHz!.Value);
-                DateTime? last = null;
+                DateTime? from = null, last = null;
                 await using var file = OpenFile(part);
-                await foreach (var entry in (await ParseAsync(part, file, ct)).Samples.WithCancellation(ct))
+                var session = await ParseAsync(part, file, ct);
+                await foreach (var entry in session.Samples.WithCancellation(ct))
                 {
-                    if (last is { } before && (entry.Timestamp - before) / step is > 1.5 and var steps)
+                    if (last is { } before)
                     {
-                        missing += (long)Math.Round(steps) - 1;
+                        missing += MissingIn(entry.Timestamp - before, step);
                     }
 
+                    from ??= entry.Timestamp;
                     last = entry.Timestamp;
                     rows++;
                 }
+
+                if (last is null || session.TimestampFrequencyHz == 0 || FirstStampOf(part) is not { } start)
+                {
+                    continue;
+                }
+
+                // The clock of the board goes on between two files.
+                if (end is { } other && other.Part + 1 == PartOf(part))
+                {
+                    missing += MissingIn(PauseBetween(other.Stamp, start, session.TimestampFrequencyHz), step);
+                }
+
+                end = (PartOf(part), EndStamp(start, last.Value - from!.Value, session.TimestampFrequencyHz));
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -478,6 +494,16 @@ public sealed partial class RecordingLibrary
         await PlacePartsAsync(recording, ct);
         return health;
     }
+
+    /// <summary>How many samples are missing between two that are this far apart.</summary>
+    private static long MissingIn(TimeSpan distance, TimeSpan step) => distance / step is > 1.5 and var steps ? (long)Math.Round(steps) - 1 : 0;
+
+    /// <summary>The stamp of the last sample of a file. The clock of the board begins again after 2^32 ticks.</summary>
+    private static uint EndStamp(uint start, TimeSpan length, uint ticksPerSecond) =>
+        unchecked(start + (uint)(ulong)(length.TotalSeconds * ticksPerSecond));
+
+    private static TimeSpan PauseBetween(uint end, uint next, uint ticksPerSecond) =>
+        TimeSpan.FromSeconds(unchecked(next - end) / (double)ticksPerSecond);
 
     /// <summary>
     /// Finds the time of the first sample of each later file, from the stamps at the end of the file before it and at its
@@ -516,8 +542,7 @@ public sealed partial class RecordingLibrary
                 }
 
                 var length = last.Value - first!.Value;
-                var end = unchecked(start + (uint)(ulong)(length.TotalSeconds * session.TimestampFrequencyHz));
-                var pause = TimeSpan.FromSeconds(unchecked(next - end) / (double)session.TimestampFrequencyHz);
+                var pause = PauseBetween(EndStamp(start, length, session.TimestampFrequencyHz), next, session.TimestampFrequencyHz);
                 parts[i] = part with { FirstSampleAt = from + length + pause };
             }
             catch (Exception e) when (e is not OperationCanceledException)
