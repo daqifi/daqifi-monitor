@@ -1,0 +1,40 @@
+name: Picture of the model
+# The picture is not in the branches, because every change of a slice changes it and two pull requests would collide.
+on:
+  push:
+    branches: [main]
+    paths: ["model/**", ".em-version", ".github/workflows/model-picture.yml"]
+  workflow_dispatch:
+permissions: {}
+concurrency: model-picture
+
+jobs:
+  draw:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Draw the model
+        run: npx --yes "@milehimikey/em@$(cat .em-version)" render model/model.em -o "$RUNNER_TEMP/model.svg"
+      - name: Put it on its own branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One commit without a past: only the newest picture is needed.
+          mkdir "$RUNNER_TEMP/picture" && cd "$RUNNER_TEMP/picture"
+          mv ../model.svg .
+          git init -q -b model-picture
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add model.svg
+          git commit -q -m "Draw the model of ${GITHUB_SHA::7}"
+          gh auth setup-git
+          git push --force "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" model-picture

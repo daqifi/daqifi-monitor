@@ -96,7 +96,7 @@ On the web version, you can also make a link for some days. Whoever has it sees 
 
 ## Work on it
 
-Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules of each step, and [model.svg](model/model.svg) shows how they fit together.
+Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules of each step, and [this picture](https://github.com/daqifi/daqifi-monitor/blob/model-picture/model.svg) shows how they fit together.
 
 ```sh
 dotnet test
