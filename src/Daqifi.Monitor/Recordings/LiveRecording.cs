@@ -89,9 +89,16 @@ public sealed class LiveRecording
             // Then the board ends the stream by itself.
         }
 
-        await _reading;
-        await _session.DisposeAsync();
-        _end.Dispose();
+        try
+        {
+            await _reading;
+        }
+        finally
+        {
+            // The board takes one connection only, so one that is left open keeps everybody out.
+            await _session.DisposeAsync();
+            _end.Dispose();
+        }
     }
 
     private async Task ReadAsync()
@@ -116,6 +123,10 @@ public sealed class LiveRecording
         catch (OperationCanceledException)
         {
             // The stop.
+        }
+        catch (BoardRefusedException e)
+        {
+            _fault = _end.IsCancellationRequested ? null : $"The board sent an error between two samples: {e.Error}";
         }
         catch (Exception e) when (e is BoardUnreachableException or IOException)
         {
@@ -164,7 +175,9 @@ public sealed class LiveRecording
                 if (frame[done++] == '*')
                 {
                     var text = await session.ReadLineAsync(_silence, ct);
-                    throw new BoardRefusedException("the start of the recording", text.Replace("ERROR:", "", StringComparison.Ordinal).Trim());
+                    throw text.StartsWith("ERROR:", StringComparison.Ordinal)
+                        ? new BoardRefusedException("the start of the recording", text["ERROR:".Length..].Trim())
+                        : new BoardUnreachableException("The board sent something that is not a sample.");
                 }
             }
 
