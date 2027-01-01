@@ -32,7 +32,11 @@ internal sealed class FakeInflux : IAsyncDisposable
 
     private int _writes;
 
+    /// <summary>All requests, also those that it refused.</summary>
     public int Writes => _writes;
+
+    /// <summary>The time of points that are too large in any request.</summary>
+    public IReadOnlyList<DateTimeOffset> TooLarge { get; set; } = [];
 
     public string Address => _app.Urls.First();
 
@@ -77,7 +81,7 @@ internal sealed class FakeInflux : IAsyncDisposable
 
         var body = context.Request.Headers.ContentEncoding == "gzip" ? new GZipStream(context.Request.Body, CompressionMode.Decompress) : context.Request.Body;
         var lines = await new StreamReader(body).ReadToEndAsync();
-        if (lines.Length > MaxRequest)
+        if (lines.Length > MaxRequest || TooLarge.Any(t => lines.Contains($" {(t - DateTimeOffset.UnixEpoch).Ticks * 100}\n", StringComparison.Ordinal)))
         {
             return Refuse(HttpStatusCode.RequestEntityTooLarge, "request too large");
         }

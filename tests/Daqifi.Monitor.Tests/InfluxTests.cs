@@ -179,6 +179,30 @@ public sealed class InfluxTests : IAsyncLifetime
 
         Assert.Equal(2 * points, _influx.Points.Count);
         Assert.Equal(points == 0 ? 2 : 0, View.Refused.Count);
+
+        // Not each of the 14,400 samples by itself.
+        Assert.InRange(_influx.Writes, 3, 500);
+    }
+
+    [Fact(DisplayName = "INV-137: At a sample that is too large the file ends there, the page says so, and the next file goes there")]
+    public async Task At_a_sample_that_is_too_large_the_file_ends()
+    {
+        await FetchAsync(hoursAgo: 6);
+        await FetchAsync(hoursAgo: 3);
+        await SetUpAsync();
+        await RestartAsync();
+        await SentAsync();
+
+        // The values of one sample can need more digits than those of the others.
+        _influx.TooLarge = [_influx.Times[1000], _influx.Times[7200 + 2000]];
+        _influx.Points.Clear();
+        File.Delete(Path.Combine(_folder, "influx-sent.json"));
+        await RestartAsync();
+        await SentAsync();
+
+        Assert.All(View.Refused, r => Assert.Contains("The rest of the file was not sent.", r));
+        Assert.Equal(2, View.Refused.Count);
+        Assert.Equal(1000 + 2000, _influx.Points.Count);
     }
 
     [Fact(DisplayName = "INV-137: A file that the database refuses is named, and the next ones go there")]

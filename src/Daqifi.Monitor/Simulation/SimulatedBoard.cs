@@ -21,6 +21,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>What a board has until a program sets it, and again after a loss of power.</summary>
     private const long NoLargestFile = 4_185_448_858;
 
+    private static int _lastPort = Random.Shared.Next(20_000, 30_000);
+
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _lock = new();
@@ -53,8 +55,16 @@ public sealed class SimulatedBoard : IAsyncDisposable
     {
         _time = time ?? TimeProvider.System;
         _bootedAt = _time.GetUtcNow() - TimeSpan.FromHours(1);
-        _listener = new TcpListener(IPAddress.Loopback, port);
-        _listener.Start();
+        if (port == 0)
+        {
+            _listener = ListenOnFreePort();
+        }
+        else
+        {
+            _listener = new TcpListener(IPAddress.Loopback, port);
+            _listener.Start();
+        }
+
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _serving = ServeAsync(_listener);
     }
@@ -308,6 +318,28 @@ public sealed class SimulatedBoard : IAsyncDisposable
         _listener = new TcpListener(IPAddress.Loopback, Port);
         _listener.Start();
         _serving = ServeAsync(_listener);
+    }
+
+    /// <summary>
+    /// Takes each port once, and below those that a system gives out by itself. Otherwise somebody else can get the port of
+    /// a board while it is offline.
+    /// </summary>
+    internal static TcpListener ListenOnFreePort()
+    {
+        while (true)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, Interlocked.Increment(ref _lastPort));
+            try
+            {
+                listener.Start();
+                return listener;
+            }
+            catch (SocketException)
+            {
+                // Another program has it.
+                listener.Dispose();
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()

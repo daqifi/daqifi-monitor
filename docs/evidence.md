@@ -159,6 +159,19 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 
 Not checked: a real board, InfluxDB Cloud, InfluxDB 3, and how well the time of the first sample fits a signal with a known time.
 
+## MQTT and Home Assistant
+
+On 2027-01-01, on Linux, with the simulated board and the real programs in containers (Mosquitto 2, Home Assistant 2026.12.4):
+
+- The setup refused a wrong password and kept nothing.
+- Home Assistant showed the board without any configuration. With a recording to the computer, its voltages and digital inputs appeared. With one to the card, they were not available.
+- After a recording with another input, Home Assistant had that one and not the ones from before.
+- Mosquitto was started again without what it had kept. Within 25 seconds all values were back.
+- The monitor was killed. Three seconds later all values were unavailable. After its next start they were back.
+- After an empty address and a restart of the monitor, Home Assistant had no board of it any more, and the broker had no message.
+
+Not checked: a real board, a broker with TLS, and a loss of power of the computer.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

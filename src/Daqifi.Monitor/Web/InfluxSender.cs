@@ -203,6 +203,21 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
     /// <summary>Returns why the database does not take some of the file. If the trouble is not in the file, it throws.</summary>
     private async Task<string?> SendAsync(InfluxSettings settings, Station station, RecordingInfo file, CancellationToken ct)
     {
+        try
+        {
+            return await SendSamplesAsync(settings, station, file, ct);
+        }
+        catch (SampleTooLargeException e)
+        {
+            // The other samples have the same inputs, so they are about as large. Each of them would be a request of its own.
+            // That says nothing about the next file, which can have fewer inputs.
+            _linesInRequest = MaxLines;
+            return $"The server finds a single sample too large. The rest of the file was not sent. {e.Message}";
+        }
+    }
+
+    private async Task<string?> SendSamplesAsync(InfluxSettings settings, Station station, RecordingInfo file, CancellationToken ct)
+    {
         string? problem = null;
         var tags = $"daqifi,board={Escape(station.Name)},id={station.Id.ToString(CultureInfo.InvariantCulture)} ";
         var lines = new StringBuilder();
@@ -240,6 +255,8 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
 
         return count > 0 ? await PostAsync(settings, lines.ToString(), ct) ?? problem : problem;
     }
+
+    private sealed class SampleTooLargeException(string reason) : Exception(reason);
 
     /// <summary>Whether the file itself is broken. Protobuf says so with a kind of IOException.</summary>
     private static bool IsBroken(Exception e) => e is Google.Protobuf.InvalidProtocolBufferException or EndOfStreamException;
@@ -295,7 +312,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
                     middle = middle == lines.Length || middle == 0 ? lines.LastIndexOf('\n', lines.Length / 2) + 1 : middle;
                     if (middle == 0)
                     {
-                        return reason;
+                        throw new SampleTooLargeException(reason);
                     }
 
                     _linesInRequest = Math.Max(1, Math.Min(_linesInRequest, lines.AsSpan(0, middle).Count('\n')));

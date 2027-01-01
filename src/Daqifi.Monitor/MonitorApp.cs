@@ -57,7 +57,8 @@ public static class MonitorApp
         TimeSpan? reportEvery = null,
         IAlertSender? alerts = null,
         KeepAwake? awake = null,
-        Func<IPAddress, bool>? mayGetAlerts = null)
+        Func<IPAddress, bool>? mayGetAlerts = null,
+        TimeSpan? valuesEvery = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
@@ -86,6 +87,13 @@ public static class MonitorApp
             Every = reportEvery ?? TimeSpan.FromMinutes(1),
         });
         builder.Services.AddHostedService(s => s.GetRequiredService<InfluxSender>());
+
+        builder.Services.AddSingleton(s => new MqttSender(
+            MqttSetup.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<MqttSender>>())
+        {
+            Every = valuesEvery ?? TimeSpan.FromSeconds(10),
+        });
+        builder.Services.AddHostedService(s => s.GetRequiredService<MqttSender>());
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -248,6 +256,7 @@ public static class MonitorApp
             values.Problem,
             CanChange = IsFromHere(context),
         }));
+        app.MapGet("/api/mqtt", (MqttSender mqtt) => Results.Ok(mqtt.View));
         app.MapGet("/api/influx", (InfluxSender influx) => Results.Ok(influx.View));
         app.MapPost("/api/values", async (ValuesOffer offer, HttpContext context, ValuesDesk values) =>
         {

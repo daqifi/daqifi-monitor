@@ -43,8 +43,7 @@ public sealed class MonitorAlertsTests
         // The file can't come to its place, as on a full disk.
         var inTheWay = setup.Library.PathOf(setup.Engine.View().Current!.Name);
         Directory.CreateDirectory(inTheWay);
-        setup.Board.CutConnection();
-        await Task.Delay(100);
+        await setup.CutConnectionAsync();
         await PassAsync(2);
         Assert.NotNull(setup.Engine.View().Problem);
         Assert.Empty(messages.Sent);
