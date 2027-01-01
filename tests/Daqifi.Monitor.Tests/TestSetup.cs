@@ -95,6 +95,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>Runs right after each start, before the monitor waits.</summary>
     public Action Started { get; set; } = () => { };
 
+    /// <summary>How many bytes are free on the disk of the computer.</summary>
+    public long FreeSpace { get; set; } = 1_000_000_000_000;
+
     /// <summary>Brings a recording that came straight here to the disk.</summary>
     public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
 
@@ -162,9 +165,10 @@ internal sealed class TestSetup : IAsyncDisposable
         }
     }
 
+    /// <summary>Half a minute, because a busy computer of GitHub needed more than 5 seconds for what takes a moment here.</summary>
     public static async Task Eventually(Func<bool> isTrue)
     {
-        for (var i = 0; i < 500 && !isTrue(); i++)
+        for (var i = 0; i < 3000 && !isTrue(); i++)
         {
             await Task.Delay(10);
         }
@@ -189,6 +193,7 @@ internal sealed class TestSetup : IAsyncDisposable
         {
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
+            FreeSpace = () => FreeSpace,
             ToDisk = file => ToDisk(file),
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>

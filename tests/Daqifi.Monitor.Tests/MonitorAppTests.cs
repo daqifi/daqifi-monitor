@@ -67,6 +67,23 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.Single(state.GetProperty("recordings").EnumerateArray());
     }
 
+    [Fact(DisplayName = "INV-152: A page that has the list does not get it again")]
+    public async Task A_page_that_has_the_list_does_not_get_it_again()
+    {
+        var first = await _client.GetFromJsonAsync<JsonElement>("/api/state");
+        Assert.Equal(JsonValueKind.Array, first.GetProperty("recordings").ValueKind);
+
+        Assert.Equal(JsonValueKind.Null, (await AskAsync(first.GetProperty("recordingsMark").GetString()!)).GetProperty("recordings").ValueKind);
+        Assert.Equal(JsonValueKind.Array, (await AskAsync("another")).GetProperty("recordings").ValueKind);
+
+        async Task<JsonElement> AskAsync(string mark)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/state") { Headers = { { "X-DAQiFi-Recordings", mark } } };
+            using var answer = await _client.SendAsync(request);
+            return await answer.Content.ReadFromJsonAsync<JsonElement>();
+        }
+    }
+
     [Fact(DisplayName = "INV-010, INV-011: A page of another site can not control the board")]
     public async Task A_page_of_another_site_can_not_control_the_board()
     {

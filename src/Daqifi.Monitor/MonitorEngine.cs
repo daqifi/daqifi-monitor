@@ -31,6 +31,9 @@ public sealed record MonitorView(
 
     public CardTrouble? CardTrouble { get; init; }
 
+    /// <summary>The disk of this computer is nearly full, for the owner. Null: it has room for another day.</summary>
+    public string? RoomTrouble { get; init; }
+
     /// <summary>The samples of a recording that comes straight to this computer.</summary>
     public long? LiveRows { get; init; }
 
@@ -90,6 +93,7 @@ public sealed class MonitorEngine : IDisposable
 
     private const string Stopped = "Recording stopped.";
     private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
+    private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
         + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
@@ -114,6 +118,9 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>For so long a start keeps its connection, until the recording is older than each later stream can be.</summary>
     private static readonly TimeSpan _headStart = TimeSpan.FromSeconds(5);
+
+    /// <summary>What stays free on the disk of this computer, so that the monitor can keep its settings and end a file well.</summary>
+    private const long RoomToWork = 20_000_000;
 
     private static readonly TimeSpan _longestWait = TimeSpan.FromHours(8);
 
@@ -140,6 +147,8 @@ public sealed class MonitorEngine : IDisposable
     private int _endsWithCardOff;
     private LiveRecording? _live;
     private bool _isCopying;
+    private string? _roomTrouble;
+    private bool _hasNoRoom;
 
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
@@ -150,6 +159,8 @@ public sealed class MonitorEngine : IDisposable
     {
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
         _saved = store.Load();
+        FreeSpace = library.FreeSpace;
+
         if (store.WasUnreadable)
         {
             _log.LogError("{Event}", Unreadable);
@@ -187,6 +198,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The time since the computer started.</summary>
     internal Func<RunTime?> Run { get; init; } = RunTime.Read;
 
+    /// <summary>How many bytes are free where the recordings are.</summary>
+    internal Func<long> FreeSpace { get; init; }
+
     /// <summary>Brings all bytes of a recording that came straight here to the disk, at its end.</summary>
     internal Action<FileStream> ToDisk { get; init; } = file => file.Flush(flushToDisk: true);
 
@@ -219,6 +233,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 IsUsb = IsUsb,
                 CardTrouble = _saved.CardTrouble,
+                RoomTrouble = _roomTrouble,
                 LiveRows = _live?.Rows,
                 HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
                 Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
@@ -266,6 +281,7 @@ public sealed class MonitorEngine : IDisposable
                 return;
             }
 
+            LookAtRoom();
             try
             {
                 if (!await IsLiveGoodAsync())
@@ -515,6 +531,12 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Collects the files now. A recording goes on in a new file.</summary>
     public Task CollectNowAsync(CancellationToken ct) => WithBoardAsync(async () =>
     {
+        LookAtRoom();
+        if (_hasNoRoom)
+        {
+            throw new MonitorException(NoRoom);
+        }
+
         await EndLiveAsync();
         await UseBoardAsync(async board =>
         {
@@ -631,7 +653,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 // The counters of the board rise also for writes that failed, so only the file proves what the card has.
                 NoteReturn("The board is back and still streams this recording. When its file is here, the check shows if the card took everything.");
-                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
+                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next && !_hasNoRoom)
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
@@ -1277,6 +1299,12 @@ public sealed class MonitorEngine : IDisposable
                 Note(IsUsb ? e.Message : $"{e.Message}. {CableHelps}", isProblem: true);
                 continue;
             }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The disk of this computer. The board must not wait for it without a recording.
+                Note($"{started.Name} can't be saved here. {e.Message}", isProblem: true);
+                break;
+            }
             catch (BoardUnreachableException) when (!IsUsb && started.BrokenDownloads + 1 == MaxBrokenDownloads)
             {
                 Note($"{started.Name} did not come in full after {MaxBrokenDownloads} tries. The monitor tries it again later. {CableHelps}", isProblem: true);
@@ -1857,6 +1885,47 @@ public sealed class MonitorEngine : IDisposable
         }
 
         return status;
+    }
+
+    /// <summary>
+    /// A file that finds no room here would only cost the samples of the pause. So the board goes on then, and the owner
+    /// hears of a full disk a day before.
+    /// </summary>
+    private void LookAtRoom()
+    {
+        long free;
+        try
+        {
+            free = FreeSpace();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning("The free space is not known: {Message}", OneLine(e.Message));
+            return;
+        }
+
+        var (waits, perDay) = (0d, 0d);
+        if (_saved.Plan is { } plan)
+        {
+            // A row has about 10 bytes, and each input up to 2 more.
+            perDay = TimeSpan.FromDays(1).TotalSeconds * plan.RateHz * (10 + (2 * plan.Channels.Count));
+            waits = _saved.Current is { IsLive: false } current ? perDay * Math.Max(0, (_time.GetUtcNow() - current.StartedAt).TotalDays) : 0;
+        }
+
+        var hadNoRoom = _hasNoRoom;
+        _hasNoRoom = _saved.Plan is not null && free < RoomToWork + waits;
+        var trouble = _hasNoRoom ? NoRoom
+            : _saved.Plan is not null && free < RoomToWork + waits + perDay
+                ? $"The disk of the computer has only {Bytes(free)} free. This recording needs up to {Bytes((long)perDay)} a day." : null;
+        lock (_lock)
+        {
+            _roomTrouble = trouble;
+        }
+
+        if (_hasNoRoom != hadNoRoom && _saved.Plan is not null)
+        {
+            Note(_hasNoRoom ? NoRoom : "The disk of the computer has room again.", isProblem: _hasNoRoom);
+        }
     }
 
     private DateTimeOffset? NextCollectionAt() =>
