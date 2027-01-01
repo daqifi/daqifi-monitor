@@ -72,6 +72,7 @@ public sealed class FleetTests : IAsyncLifetime
         await TestSetup.Eventually(() => Engine.View() is { LiveRows: > 0, Current: { } current } && current.Name != first);
         Assert.NotEqual(first, Engine.View().Current!.Name);
         Assert.Null(Engine.View().Problem);
+        await TestSetup.Eventually(() => Engine.View().Events.Any(e => e.Text == $"The recording goes on in the new file {Engine.View().Current!.Name}."));
     }
 
     [Fact(DisplayName = "INV-005: Over WiFi, the stream of another program after a broken connection goes on")]

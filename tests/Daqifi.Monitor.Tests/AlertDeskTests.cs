@@ -47,6 +47,8 @@ public sealed class AlertDeskTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         _client.Dispose();
+        // First its writing to the folder has to end.
+        await _app.StopAsync();
         await _app.DisposeAsync();
         await _hook.DisposeAsync();
         Directory.Delete(_folder, recursive: true);

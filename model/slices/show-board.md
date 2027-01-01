@@ -23,7 +23,7 @@ Answer one question: is the board well? The owner can be far away and reads this
 | Given | When | Then |
 | --- | --- | --- |
 | The board answers | The owner opens the page | Show that it is online, its battery and the free space of the card. |
-| The board does not answer for three looks | The owner opens the page | Show that it is offline and when it was seen last. Show one problem in the list of events. |
+| The board does not answer for three looks | The owner opens the page | Show that it is offline and when it was seen last. Show one problem in the list of events, with what the owner can check. |
 | The board answers the question for its state with an error | The owner opens the page | Show the error. Do not say that the board sent nothing. |
 | The owner has another site open | That site sends a request to stop the recording | Refuse it. |
 
