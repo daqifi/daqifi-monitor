@@ -256,6 +256,56 @@
       "description": "Only while the board records straight to the computer. A board that records to its SD card gives no voltage until its file is collected."
     },
     {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Sensors",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "expr": "daqifi_sensor_value{board=~\"$board\"}",
+          "legendFormat": "{{board}}, {{sensor}} ({{unit}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No board records straight to the computer now"
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "description": "The sensors that you set up on the page of the monitor, each in its own unit. Only while you record to the computer, without the SD card."
+    },
+    {
       "id": 4,
       "type": "stat",
       "title": "Battery",
@@ -265,7 +315,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 30,
         "w": 6,
         "h": 5
       },
@@ -327,7 +377,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 20,
+        "y": 30,
         "w": 6,
         "h": 5
       },
@@ -391,7 +441,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 30,
         "w": 6,
         "h": 5
       },
@@ -455,7 +505,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 20,
+        "y": 30,
         "w": 6,
         "h": 5
       },
@@ -505,7 +555,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 35,
         "w": 12,
         "h": 8
       },
@@ -555,7 +605,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 25,
+        "y": 35,
         "w": 12,
         "h": 8
       },
@@ -606,7 +656,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 43,
         "w": 24,
         "h": 6
       },

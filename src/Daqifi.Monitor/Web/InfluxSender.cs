@@ -220,6 +220,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
     {
         string? problem = null;
         var tags = $"daqifi,board={Escape(station.Name)},id={station.Id.ToString(CultureInfo.InvariantCulture)} ";
+        var fields = file.Sensors.Select(s => (s, Escape(s.Title()))).ToList();
         var lines = new StringBuilder();
         var count = 0;
         var samples = station.Library.ReadAsync(file, ct).GetAsyncEnumerator(ct);
@@ -244,7 +245,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
                     break;
                 }
 
-                if (Write(lines, tags, samples.Current) && ++count >= _linesInRequest)
+                if (Write(lines, tags, samples.Current, fields) && ++count >= _linesInRequest)
                 {
                     problem = await PostAsync(settings, lines.ToString(), ct) ?? problem;
                     lines.Clear();
@@ -262,7 +263,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
     private static bool IsBroken(Exception e) => e is Google.Protobuf.InvalidProtocolBufferException or EndOfStreamException;
 
     /// <summary>A sample without a value is no line.</summary>
-    private static bool Write(StringBuilder lines, string tags, Sample sample)
+    private static bool Write(StringBuilder lines, string tags, Sample sample, IReadOnlyList<(Sensor Sensor, string Field)> sensors)
     {
         var start = lines.Length;
         lines.Append(tags);
@@ -270,6 +271,13 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         foreach (var (input, volts) in sample.Volts.Where(v => double.IsFinite(v.Volts)))
         {
             lines.Append(CultureInfo.InvariantCulture, $"{(lines.Length > fields ? "," : "")}AI{input}={volts:R}");
+            foreach (var (sensor, field) in sensors)
+            {
+                if (sensor.Input == input && sensor.ToValue(volts) is { } value)
+                {
+                    lines.Append(CultureInfo.InvariantCulture, $",{field}={value:R}");
+                }
+            }
         }
 
         for (var input = 0; sample.Digital is { } digital && input < Math.Min(sample.DigitalInputs, 32); input++)

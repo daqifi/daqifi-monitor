@@ -22,6 +22,8 @@ It depends on where you record to:
 
 A recording without the card stops when the connection does. So use the card for data that you can't lose, and this computer when you want to see the values at once.
 
+If you [give an input a name and a unit](sensors.md), every program gets its value in that unit too, beside the volts.
+
 ## Grafana and Prometheus
 
 [Prometheus](https://prometheus.io) asks the monitor for values every few seconds and keeps them. [Grafana](https://grafana.com/grafana/) draws them.
@@ -58,6 +60,7 @@ Each value has the number of the board in `id` and its name in `board`. A value 
 | `daqifi_last_collection_timestamp_seconds`, `daqifi_next_collection_timestamp_seconds` | When files came and will come |
 | `daqifi_recordings` | The recordings on the computer, with `state` as `complete`, `gaps` or `unknown` |
 | `daqifi_input_volts` | The last voltage of each analog input, with `input` as `AI0`. Live recordings only. |
+| `daqifi_sensor_value` | The last value of each [sensor](sensors.md), with `input`, `sensor` and `unit`. Live recordings only. |
 | `daqifi_digital_input` | 0 or 1 for each digital input, with `input` as `DIO0`. Live recordings only. |
 
 To get an alert from Grafana when a board should record and does not, use this rule: `daqifi_recording_wanted == 1 unless daqifi_recording_running == 1`. The monitor can also [send you a message](getting-started.md#5-get-a-message-when-something-is-wrong) by itself.
@@ -84,7 +87,7 @@ To stop, run the command again and leave the address empty. What is in the datab
 | --- | --- |
 | Measurement | `daqifi` |
 | Tags | `board`, the name of the board, and `id`, its number in this monitor |
-| Fields | `AI0` and so on in volts, `DIO0` and so on as true or false |
+| Fields | `AI0` and so on in volts, `DIO0` and so on as true or false, and for each [sensor](sensors.md) its name and unit, for example `Oven 2 (°C)` |
 | Time | In nanoseconds, in UTC |
 
 If two monitors send to one bucket, give their boards different names. Otherwise samples with the same time replace each other.
@@ -121,7 +124,7 @@ To stop, run the command again and leave the address empty. At its next start, t
 | --- | --- |
 | `daqifi-monitor/<monitor>/status` | `online` or `offline` |
 | `daqifi-monitor/<monitor>/board/<board>` | The state in JSON, at each change and at least once a minute. What the monitor does not know is `null`. |
-| `daqifi-monitor/<monitor>/board/<board>/values` | `{"AI0":1.25,"DIO0":true}`, every 10 seconds while the samples come straight to this computer |
+| `daqifi-monitor/<monitor>/board/<board>/values` | `{"AI0":1.25,"DIO0":true}`, every 10 seconds while the samples come straight to this computer. With [sensors](sensors.md), also `"sensors":{"AI0":181.4}`, or `null` for a sensor without a value. |
 | `homeassistant/device/daqifi_<monitor>_<board>/config` | The description for Home Assistant |
 
 The broker keeps the newest message of each of these topics, except the values. Everyone who can write to the broker can send false messages in the name of the monitor, so give it a password.
@@ -175,6 +178,7 @@ The namespace is `https://github.com/daqifi/daqifi-monitor`. In it, `1.AI0` is t
 | `1.LastCollection`, `1.NextCollection` | When files came and will come |
 | `1.Trouble` | The trouble for which the monitor [sends you a message](getting-started.md#5-get-a-message-when-something-is-wrong), or an empty text |
 | `1.AI0` to `1.AI15` | The newest voltage of each analog input. Live recordings only. |
+| `1.AI0Sensor` and so on | The newest value of each [sensor](sensors.md), with its name and unit. Only for inputs that have one. |
 | `1.DIO0` to `1.DIO15` | True or false for each digital input. Live recordings only. |
 
 The values are new every second. A value that the monitor does not know has a bad status and no number: "no communication" while the board is out of reach, and otherwise "out of service". So while the board records to its card, all inputs are out of service.
