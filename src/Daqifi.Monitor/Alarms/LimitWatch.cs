@@ -51,7 +51,7 @@ internal sealed class LimitWatch(AlarmBook book)
         {
             foreach (var side in input.Sides)
             {
-                (side.OutsideSince, side.WellSince, side.Worst) = (null, null, null);
+                side.BeginAgain();
             }
         }
 
@@ -67,7 +67,8 @@ internal sealed class LimitWatch(AlarmBook book)
             };
             if (value is null && side.Name != AlarmSide.NoValue)
             {
-                // Neither outside nor well. An open alarm stays open.
+                // Neither outside nor well, so both times begin again. An open alarm stays open.
+                side.BeginAgain();
                 continue;
             }
 
@@ -136,5 +137,7 @@ internal sealed class LimitWatch(AlarmBook book)
         public DateTimeOffset? OutsideSince { get; set; }
         public DateTimeOffset? WellSince { get; set; }
         public double? Worst { get; set; }
+
+        public void BeginAgain() => (OutsideSince, WellSince, Worst) = (null, null, null);
     }
 }

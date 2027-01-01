@@ -13,8 +13,8 @@ The monitor compares each sensor with its limits, and sends a message when one l
 
 ## Invariants
 
-- INV-161 — Compare the mean of each second. An alarm begins when the value was outside for the time that the owner chose, and ends when it was inside for a minute. After a gap of more than 10 seconds, the time outside begins again.
-- INV-162 — A sensor without a value is an alarm too, and does not end another one. A broken wire must not look like a good value.
+- INV-161 — Compare the mean of each second. An alarm begins when the value was outside for the time that the owner chose, and ends when it was inside for a minute. After a gap of more than 10 seconds, both times begin again.
+- INV-162 — A sensor without a value is an alarm too, and does not end another one. Seconds without a value count neither as outside nor as inside: both times begin again. A broken wire must not look like a good value.
 - INV-163 — Send a message when an alarm begins, every 15 minutes while it lasts and nobody has confirmed it, and once when it is over. An alarm that is over before its first message gets one message. If a message can't be sent, try again until it can. A restart of the monitor changes none of that. After a stop of the recording, send none again.
 - INV-166 — During a recording to the SD card, read each file once for alarms when it is here. An alarm can go on from one file to the next.
 - INV-167 — An alarm never disturbs a recording, also if the list of alarms can't be written.

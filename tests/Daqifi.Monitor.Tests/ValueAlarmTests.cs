@@ -143,6 +143,31 @@ public sealed class ValueAlarmTests
         Assert.Contains("look at its wire", bench.Book.All()[1].BeginText(TimeZoneInfo.Utc, bench.Time.GetUtcNow()));
     }
 
+    [Fact(DisplayName = "INV-162: Seconds without a value count neither as outside nor as well")]
+    public void Seconds_without_a_value_do_not_count()
+    {
+        using var bench = new Bench
+        {
+            Sensor = new Sensor { Input = 5, Name = "Water", Unit = "°C", Kind = SensorKind.ThermistorToGround, R25 = 10_000, Beta = 3950, Resistor = 10_000, Supply = 3.3 },
+            Limit = Limit(high: 40, after: 30),
+        };
+        IEnumerable<ValueAlarm> TooHot() => bench.Book.All().Where(a => a.Side == AlarmSide.High);
+
+        bench.Feed(20, 0.5);
+        bench.Feed(5, 3.3);
+        bench.Feed(20, 0.5);
+        Assert.Empty(TooHot());
+        bench.Feed(20, 0.5);
+        Assert.Equal(_start.AddSeconds(25), Assert.Single(TooHot()).Began);
+
+        bench.Feed(2, 1.65);
+        bench.Feed(90, 3.3);
+        bench.Feed(50, 1.65);
+        Assert.Null(Assert.Single(TooHot()).Ended);
+        bench.Feed(15, 1.65);
+        Assert.Equal(_start.AddSeconds(157), Assert.Single(TooHot()).Ended);
+    }
+
     [Fact(DisplayName = "INV-163: A message goes out at the begin, every 15 minutes until somebody confirms, and at the end")]
     public async Task Messages_come_until_somebody_confirms()
     {
