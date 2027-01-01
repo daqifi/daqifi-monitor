@@ -31,12 +31,12 @@ internal sealed class FakeInflux : IAsyncDisposable
     public bool IsOff { get; set; }
 
     private int _writes;
-    private int _requests;
 
+    /// <summary>All requests, also those that it refused.</summary>
     public int Writes => _writes;
 
-    /// <summary>All of them, also those that it refused.</summary>
-    public int Requests => _requests;
+    /// <summary>The time of points that are too large in any request.</summary>
+    public IReadOnlyList<DateTimeOffset> TooLarge { get; set; } = [];
 
     public string Address => _app.Urls.First();
 
@@ -79,10 +79,9 @@ internal sealed class FakeInflux : IAsyncDisposable
             return Refuse(HttpStatusCode.NotFound, "bucket not found");
         }
 
-        Interlocked.Increment(ref _requests);
         var body = context.Request.Headers.ContentEncoding == "gzip" ? new GZipStream(context.Request.Body, CompressionMode.Decompress) : context.Request.Body;
         var lines = await new StreamReader(body).ReadToEndAsync();
-        if (lines.Length > MaxRequest)
+        if (lines.Length > MaxRequest || TooLarge.Any(t => lines.Contains($" {(t - DateTimeOffset.UnixEpoch).Ticks * 100}\n", StringComparison.Ordinal)))
         {
             return Refuse(HttpStatusCode.RequestEntityTooLarge, "request too large");
         }

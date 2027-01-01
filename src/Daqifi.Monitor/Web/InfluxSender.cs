@@ -209,10 +209,10 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         }
         catch (SampleTooLargeException e)
         {
-            // The other samples have the same inputs, so they are as large. Each of them would be a request for nothing.
+            // The other samples have the same inputs, so they are about as large. Each of them would be a request of its own.
             // That says nothing about the next file, which can have fewer inputs.
             _linesInRequest = MaxLines;
-            return e.Message;
+            return $"The server finds a single sample too large. The rest of the file was not sent. {e.Message}";
         }
     }
 
