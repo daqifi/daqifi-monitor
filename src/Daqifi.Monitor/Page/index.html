@@ -185,9 +185,29 @@
       <button id="values-off" type="button" hidden>Turn off</button>
       <div id="values-done" class="notice" role="status" hidden>
         <p>It is on, at port <span id="values-done-port"></span>. Prometheus needs this token. It is not shown again.</p>
-        <input id="values-token" readonly aria-label="Token">
+        <input id="values-secret" readonly aria-label="Token">
       </div>
       <p id="values-answer" class="notice problem" role="alert" hidden></p>
+    </details>
+    <details id="opcua-section" class="card" hidden>
+      <summary>OPC UA for a factory <span id="opcua-now" class="quiet"></span></summary>
+      <p class="quiet">A control system or a historian can read how all boards are. The inputs are in it only while you record to this computer, without the SD card. Nobody can change anything through it. <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/other-programs.md#opc-ua" target="_blank" rel="noreferrer">How to set it up</a></p>
+      <p id="opcua-elsewhere" class="quiet" hidden>To change this, open the page on the computer of the monitor, at <code>http://localhost:8787</code>.</p>
+      <p id="opcua-problem" class="notice problem" hidden></p>
+      <form id="opcua-form">
+        <label>Port
+          <input id="opcua-port" type="number" min="1024" max="65535" required>
+        </label>
+        <label class="check"><input id="opcua-others" type="checkbox" aria-describedby="opcua-others-text"> Other computers can reach it</label>
+        <p id="opcua-others-text" class="quiet">Leave this off if the other program runs on this computer.</p>
+        <button id="opcua-on" type="submit">Turn on</button>
+      </form>
+      <button id="opcua-off" type="button" hidden>Turn off</button>
+      <div id="opcua-done" class="notice" role="status" hidden>
+        <p>It is on, at port <span id="opcua-done-port"></span>. The name of the user is <code>daqifi</code>. The other program needs this password. It is not shown again.</p>
+        <input id="opcua-secret" readonly aria-label="Password for OPC UA">
+      </div>
+      <p id="opcua-answer" class="notice problem" role="alert" hidden></p>
     </details>
     <details id="mqtt-section" class="card" hidden>
       <summary>MQTT <span id="mqtt-now" class="quiet"></span></summary>

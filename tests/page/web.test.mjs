@@ -70,7 +70,7 @@ beforeEach(async () => {
 afterEach(() => page.close());
 
 async function logIn(secret) {
-  await page.getByLabel('Password').fill(secret);
+  await page.getByLabel('Password', { exact: true }).fill(secret);
   await page.getByRole('button', { name: 'Log in' }).click();
 }
 
@@ -88,7 +88,7 @@ test('INV-054, INV-057, INV-058: after the login, the page shows the board and o
   }
 
   await page.getByRole('button', { name: 'Log out' }).click();
-  await page.getByLabel('Password').waitFor();
+  await page.getByLabel('Password', { exact: true }).waitFor();
   assert.equal(await page.locator('main').isVisible(), false);
 });
 

@@ -93,13 +93,7 @@ public sealed class ValuesTests : IAsyncLifetime
     [InlineData(true)]
     public async Task Other_computers_reach_the_port_only_if_the_owner_allows_it(bool forOthers)
     {
-        // The address of this computer in its network, as another one would use it.
-        var here = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Select(a => a.Address)
-            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
-        if (here is null)
+        if (AddressHere() is not { } here)
         {
             return;
         }
@@ -294,6 +288,13 @@ public sealed class ValuesTests : IAsyncLifetime
 
         Assert.Fail("It did not happen.");
     }
+
+    /// <summary>The address of this computer in its network, as another one would use it.</summary>
+    internal static IPAddress? AddressHere() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(a => a.Address)
+        .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
 
     internal static int FreePort()
     {

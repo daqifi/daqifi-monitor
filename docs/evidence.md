@@ -172,6 +172,18 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 
 Not checked: a real board, a broker with TLS, and a loss of power of the computer.
 
+## OPC UA
+
+On 2027-01-01, on Linux, with the simulated board and real programs (Ignition 8.3.11 and Telegraf 1.41.0 in containers, and the Python client asyncua):
+
+- Ignition found the server, showed its certificate and connected with the name and the password. It showed the voltages of two inputs, the battery and the recording as good. An input that was not recorded was out of service.
+- Ignition connected again by itself after a restart of the monitor. That took about a minute, because Linux kept the port for that long.
+- Telegraf read the state, the battery and a voltage every 2 seconds.
+- The Python client found all values and subscribed to them. The server refused it without encryption, without a name, with another name and with a wrong password. It also refused to write a value or a name, and to add or delete a node.
+- The server worked at `localhost`, at the name of the computer and at its address.
+
+Not checked: a real board, a program on another real computer, the firewall of Windows, and the control systems of other makers.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

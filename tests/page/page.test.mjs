@@ -348,6 +348,28 @@ test('INV-125, INV-126: the values for other programs are off at first, and the 
   await assert.rejects(fetch(`http://127.0.0.1:${port}/metrics`));
 });
 
+test('INV-144, INV-145: OPC UA is off at first, and the password is shown once', async () => {
+  await page.goto(address);
+  const section = page.locator('#opcua-section');
+  await section.getByText('off', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  await section.getByLabel('Port').fill(String(port));
+  assert.equal(await section.getByRole('checkbox', { name: /Other computers/ }).isChecked(), false);
+  await section.getByRole('button', { name: 'Turn on' }).click();
+  await section.getByText('It is not shown again').waitFor();
+  assert.match(await section.getByLabel('Password for OPC UA').inputValue(), /^[0-9a-f]{32}$/);
+  await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
+
+  await page.reload();
+  await section.getByText(`on, port ${port}`).waitFor();
+  await section.locator('summary').click();
+  assert.equal(await section.locator('#opcua-done').isVisible(), false);
+  page.on('dialog', dialog => dialog.accept());
+  await section.getByRole('button', { name: 'Turn off' }).click();
+  await section.getByText('off', { exact: true }).waitFor();
+});
+
 test('INV-137: the page names the files that InfluxDB refuses, and shows nothing without a database', async () => {
   const section = page.locator('#influx-section');
   await page.goto(address);

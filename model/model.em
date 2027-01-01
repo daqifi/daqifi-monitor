@@ -604,4 +604,35 @@ storyline "Show the values in other programs" after "Go on when the card fails" 
   slice "News after a message" {
     view News again from "Values Sent"
   }
+
+  slice "Offer OPC UA" {
+    ui OPC UA Form @Owner
+    command Offer OPC UA note "slices/offer-opc-ua.md" {
+      port?
+      "for other computers"?
+    }
+    event OPC UA Offered @Recording {
+      port?
+      "for other computers"?
+      password assigned
+    }
+  }
+
+  slice "Show OPC UA" {
+    view OPC UA Offer from "OPC UA Offered" note "slices/offer-opc-ua.md" {
+      port
+      "for other computers"
+    }
+    ui OPC UA Form @Owner
+  }
+
+  slice "Read OPC UA" {
+    view OPC UA Values from "OPC UA Offered", "Board Seen", "Recording Started", "Recording without Card Started" note "slices/read-opc-ua.md" {
+      "is recording"
+      "battery level"
+      file
+      time
+    }
+    ui Control System @Owner
+  }
 }

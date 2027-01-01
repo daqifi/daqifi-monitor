@@ -10,15 +10,6 @@ namespace Daqifi.Monitor.Web;
 /// <param name="Problem">Why nothing can be sent now, or null.</param>
 public sealed record MqttView(string? Host, bool IsConnected, string? Problem);
 
-/// <summary>What the broker has of a board. What is not known now is null.</summary>
-/// <param name="Online">Whether the monitor reached the board at its last look.</param>
-/// <param name="Wanted">Whether the owner has started a recording and not stopped it.</param>
-/// <param name="Live">Whether the inputs are in the topic "values" now.</param>
-/// <param name="Trouble">What the owner was told and is not over.</param>
-public sealed record MqttBoard(
-    string Name, bool Online, DateTimeOffset? LastContact, bool Wanted, bool? Recording, bool Live, int? Battery, long? Samples,
-    long? LostSamples, bool CardTrouble, long? CardFree, DateTimeOffset? LastCollection, DateTimeOffset? NextCollection, string? Trouble);
-
 /// <summary>The inputs that Home Assistant knows of a board.</summary>
 public sealed record MqttInputs(IReadOnlyList<string> Names);
 
@@ -167,7 +158,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
 
         var topic = settings.BoardTopic(station.Id);
-        var state = JsonSerializer.Serialize(StateOf(station, view), _json);
+        var state = JsonSerializer.Serialize(BoardNews.Of(station, view), _json);
         var now = time.GetUtcNow();
         if (!_states.TryGetValue(station.Id, out var sent) || sent.State != state || (now - sent.At).Duration() >= _stateAtLeast)
         {
@@ -180,28 +171,6 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
             // Not kept by the broker: who comes later must not take it for a new one.
             await SendAsync(client, topic + "/values", JsonSerializer.Serialize(values, _json), false, ct);
         }
-    }
-
-    /// <summary>The rules are those of <see cref="ValuesText"/>.</summary>
-    private static MqttBoard StateOf(Station station, MonitorView view)
-    {
-        var now = view.Online ? view.Board : null;
-        var records = now is not null && view.Current is { IsInDoubt: false } && now.Recording;
-        return new MqttBoard(
-            station.Name,
-            view.Online,
-            view.LastSeenAt,
-            view.Plan is not null,
-            now is null ? null : records,
-            view.Values is not null,
-            now is { IsOld: false } ? now.BatteryPercent : null,
-            records ? view.LiveRows ?? view.Counters?.Samples : null,
-            records ? view.Counters?.LostSamples : null,
-            view.CardTrouble is not null,
-            now is null ? null : view.Space?.Free,
-            view.LastCollectedAt,
-            view.NextCollectionAt,
-            station.Alerts.Told);
     }
 
     private static SortedDictionary<string, object> NamesAndValues(InputValues inputs)
