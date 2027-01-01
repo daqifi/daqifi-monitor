@@ -453,6 +453,11 @@ function showReport(form, r) {
   times.hidden = true;
   from.disabled = to.disabled = true;
   scope.addEventListener('change', () => { times.hidden = from.disabled = to.disabled = scope.value !== 'time'; });
+  // While a report is made, the choice stays as it is. Otherwise the report would appear under another one.
+  const wait = isOn => {
+    go.disabled = scope.disabled = isOn;
+    from.disabled = to.disabled = isOn || scope.value !== 'time';
+  };
   form.oninput = () => result.replaceChildren(); // A finished report is about the choice before.
   const go = make('button', 'Make the report', { type: 'submit' });
   const result = make('p', null, { role: 'status' });
@@ -463,7 +468,7 @@ function showReport(form, r) {
       if (from.value) choice.set('from', new Date(from.value).toISOString());
       if (to.value) choice.set('to', new Date(to.value).toISOString());
     }
-    go.disabled = true;
+    wait(true);
     result.textContent = 'Making the report. A long recording can take some minutes.';
     try {
       const answer = await fetch(at(`api/report?${choice}`));
@@ -475,7 +480,7 @@ function showReport(form, r) {
     } catch (e) {
       result.textContent = (e instanceof TypeError ? '' : e.message) || 'The report could not be made.';
     } finally {
-      go.disabled = false;
+      wait(false);
     }
   };
   form.replaceChildren(

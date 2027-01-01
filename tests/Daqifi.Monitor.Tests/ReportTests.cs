@@ -127,6 +127,36 @@ public sealed class ReportTests
         Assert.Contains("changed or not readable", text);
     }
 
+    [Fact(DisplayName = "INV-172, INV-173, INV-174: A file that can't be read is named if it can belong to the chosen time, and alone it gives no report")]
+    public async Task A_file_that_cannot_be_read_is_named()
+    {
+        await using var setup = await RecordAsync();
+        var first = setup.Library.List().OrderBy(r => r.SamplesFrom).First();
+        using var locked = new FileStream(setup.Library.PathOf(first.Name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(first.Name, summary.Files[0].Info.Name);
+        var text = TextOf(setup, summary);
+        Assert.Contains("changed or not readable", text);
+        Assert.DoesNotContain("No sample of a recording is missing", text);
+        Assert.DoesNotContain("Unchanged since they came", text);
+
+        var refused = await Assert.ThrowsAsync<MonitorException>(() => SummaryAsync(setup, new ReportScope(null, To: _start.AddMinutes(30))));
+        Assert.Contains($"{first.Name}: It can't be read", refused.Message);
+    }
+
+    [Fact(DisplayName = "INV-171: Each input has its own values, also with unused inputs before it")]
+    public async Task Each_input_has_its_own_values()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (input, _) => input;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { Channels = [1, 2, 4] }, default);
+        await setup.PassMinutesAsync(61);
+        var summary = await SummaryAsync(setup);
+        Assert.Equal([(1, 1d), (2, 2d), (4, 4d)], summary.Channels.Select(c => (c.Input, Math.Round(c.Mean!.Value, 2))));
+    }
+
     [Fact(DisplayName = "INV-175: A report names the board that made the recording, and claims no standard")]
     public async Task A_report_names_the_board()
     {

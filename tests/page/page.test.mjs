@@ -216,7 +216,22 @@ test('INV-172: a report is about a recording, a name or a time, and a time witho
   assert.match(download.suggestedFilename(), /^[\p{L}\p{N}-]+-report\.pdf$/u);
   assert.equal((await readFile(await download.path())).subarray(0, 5).toString(), '%PDF-');
 
+  // A slow report can't appear under another choice.
+  let release;
+  await page.route('**/api/report?*', async route => {
+    await new Promise(done => { release = done; });
+    await route.continue();
+  });
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  await recording.getByText('Making the report.').waitFor();
+  assert.equal(await scope.isDisabled(), true);
+  while (!release) await page.waitForTimeout(20);
+  release();
+  await recording.getByText('Save the report (PDF)').waitFor();
+  await page.unroute('**/api/report?*');
+
   await scope.selectOption('time');
+  assert.equal(await recording.getByText('Save the report (PDF)').count(), 0);
   await recording.getByLabel('From').fill('2001-01-01T00:00:00');
   await recording.getByLabel('To', { exact: true }).fill('2001-01-02T00:00:00');
   if (process.env.PICTURES) await recording.screenshot({ path: join(process.env.PICTURES, 'report.png') });

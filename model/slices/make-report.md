@@ -14,9 +14,9 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 ## Invariants
 
 - INV-171 — The report has the lowest, the highest and the mean value of each input over all its files, with the times, and a chart that keeps the peaks. The name, the unit, the setup and the day of the calibration are those that the files were recorded with. If a setup changed between two files, each setup has its own line and chart.
-- INV-172 — The owner chooses one file, all files with the same name, or a time. The report has the samples of that choice and no others, and says which time was asked for. If there are no samples, say so and make no report.
+- INV-172 — The owner chooses one file, all files with the same name, or a time. The report has the samples of that choice and no others, and says which time was asked for. If no sample could be read, say why and make no report.
 - INV-173 — Say how long there are no samples, and where. Keep samples that were lost apart from the time between two files. Call a recording complete only if each of its files was checked and nothing is missing.
-- INV-174 — Give the SHA-256 checksum of each original file. Compare each file with the checksum from its arrival, and name the files that have changed or can't be read. Making a report changes no file.
+- INV-174 — Give the SHA-256 checksum of each original file. Compare each file with the checksum from its arrival, and name the files that have changed or can't be read, also one that only may belong to the chosen time. Making a report changes no file.
 - INV-175 — Name the board that made the files: model, serial number and firmware. If a file does not say it, say that. Do not claim that a process, a sensor or the computer meets a standard or a regulation.
 
 ## Scenarios

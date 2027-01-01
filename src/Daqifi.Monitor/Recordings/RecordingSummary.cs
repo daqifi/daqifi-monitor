@@ -80,18 +80,19 @@ public sealed class RecordingSummary
         foreach (var part in parts)
         {
             var before = summary.Rows;
-            var file = await summary.TakeAsync(library, part, ct);
+            var (file, isRead) = await summary.TakeAsync(library, part, ct);
 
-            // The first file in the order can have ended before the chosen time.
-            if (summary.Rows > before || (file.Problem is not null && (scope.From is null || part.SamplesFrom >= scope.From)))
+            // The first file in the order can have ended before the chosen time. Nobody knows that of one that can't be read.
+            if (summary.Rows > before || !isRead || (file.Problem is not null && (scope.From is null || part.SamplesFrom >= scope.From)))
             {
                 files.Add(file);
             }
         }
 
-        if (summary.Rows == 0 && files.Count == 0)
+        if (summary.Rows == 0)
         {
-            throw new MonitorException("No recording has samples from this time.");
+            throw new MonitorException(string.Join(' ', files.Where(f => f.Problem is not null).Take(3).Select(f => $"{f.Info.Name}: {f.Problem}").Prepend(
+                files.Count == 0 ? "No recording has samples from this time." : "No sample could be read, so there is no report.")));
         }
 
         summary.Files = files;
@@ -112,12 +113,18 @@ public sealed class RecordingSummary
 
         // Only reading it tells when a file ends, so the last one that began before the time belongs to it.
         var from = scope.From is { } start ? Math.Max(0, all.FindLastIndex(r => r.SamplesFrom <= start)) : 0;
-        return [.. all.Skip(from).Where(r => scope.To is null || r.SamplesFrom < scope.To)];
+        var chosen = all.Skip(from).Where(r => scope.To is null || r.SamplesFrom < scope.To);
+
+        // The times of some files are not known. The report has to name those that can belong to it.
+        var unplaced = library.List().Where(r => r.SamplesFrom is null && (scope.Label is null || r.Label == scope.Label)
+            && !((r.StartedAt ?? r.DownloadedAt) < scope.From) && !((r.StartedAt ?? r.DownloadedAt) >= scope.To));
+        return [.. chosen, .. unplaced];
     }
 
-    private async Task<SummaryFile> TakeAsync(RecordingLibrary library, RecordingInfo part, CancellationToken ct)
+    private async Task<(SummaryFile File, bool IsRead)> TakeAsync(RecordingLibrary library, RecordingInfo part, CancellationToken ct)
     {
         string? sha256 = null, problem = null;
+        var isRead = true;
         try
         {
             (sha256, var crc) = await HashAsync(library, part, ct);
@@ -138,9 +145,10 @@ public sealed class RecordingSummary
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             problem = $"{problem} It can't be read to its end. {e.Message}".Trim();
+            isRead = false;
         }
 
-        return new SummaryFile(part, sha256, problem);
+        return (new SummaryFile(part, sha256, problem), isRead);
     }
 
     private static async Task<(string Sha256, string Crc32)> HashAsync(RecordingLibrary library, RecordingInfo part, CancellationToken ct)
