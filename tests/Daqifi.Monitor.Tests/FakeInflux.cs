@@ -25,6 +25,9 @@ internal sealed class FakeInflux : IAsyncDisposable
     /// <summary>Points before this time are refused, like those outside of the retention.</summary>
     public DateTimeOffset KeepsFrom { get; set; } = DateTimeOffset.MinValue;
 
+    /// <summary>A request with more characters gets the answer 413, like from a proxy.</summary>
+    public int MaxRequest { get; set; } = int.MaxValue;
+
     public bool IsOff { get; set; }
 
     private int _writes;
@@ -73,8 +76,14 @@ internal sealed class FakeInflux : IAsyncDisposable
         }
 
         var body = context.Request.Headers.ContentEncoding == "gzip" ? new GZipStream(context.Request.Body, CompressionMode.Decompress) : context.Request.Body;
+        var lines = await new StreamReader(body).ReadToEndAsync();
+        if (lines.Length > MaxRequest)
+        {
+            return Refuse(HttpStatusCode.RequestEntityTooLarge, "request too large");
+        }
+
         var dropped = 0;
-        foreach (var line in (await new StreamReader(body).ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l[0] != '#'))
+        foreach (var line in lines.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l[0] != '#'))
         {
             var at = line.LastIndexOf(' ');
             var fields = line.LastIndexOf(' ', at - 1);

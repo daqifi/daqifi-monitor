@@ -26,6 +26,8 @@ The samples of a recording go to the database after their file is here and check
 | The database is off for a day | It is back | Send all files that came meanwhile. |
 | The connection breaks in the middle of a file | The next minute comes | Send the whole file again. The database has each sample once. |
 | The database is busy, or takes only so much in five minutes | It answers 429 or 503 | Wait for as long as it says, and go on in the same file. |
+| Another program has a file open | Its turn comes | Go on with the next one, and try this one again each minute. |
+| The server finds a request too large | It answers 413 | Send smaller requests. Name the file if even one sample is too large. |
 | The monitor restarts | A minute passes | Send only what the database does not have yet. |
 | A recording has three files, and the card failed between the first and the second | They are here | The second one begins as much later as the board counted. |
 | The database keeps data for a week, and a file is older | The file is sent | Name the file and the reason on the page. Go on with the next one. |

@@ -143,6 +143,44 @@ public sealed class InfluxTests : IAsyncLifetime
         Assert.Equal(files * 7200, _influx.Points.Count);
     }
 
+    [Fact(DisplayName = "INV-134, INV-137: A file that is in use is sent later, and holds up no other file")]
+    public async Task A_file_that_is_in_use_is_sent_later()
+    {
+        await FetchAsync(hoursAgo: 6);
+        await FetchAsync(hoursAgo: 3);
+        await SetUpAsync();
+        var oldest = Library.List()[^1];
+        await using (new FileStream(Library.PathOf(oldest.Name), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await RestartAsync();
+            await TestSetup.Eventually(() => _influx.Points.Count == 7200 && View.Problem is not null);
+            Assert.Contains(oldest.Name, View.Problem);
+            Assert.Equal(1, View.Waiting);
+            Assert.Empty(View.Refused);
+        }
+
+        await RestartAsync();
+        await SentAsync();
+        Assert.Equal(2 * 7200, _influx.Points.Count);
+    }
+
+    [Theory(DisplayName = "INV-134, INV-137: Requests get smaller until the server takes them, and one that is never small enough holds up nothing")]
+    [InlineData(20_000, 7200)]
+    [InlineData(60, 0)]
+    public async Task Requests_get_smaller(int maxRequest, int points)
+    {
+        await FetchAsync(hoursAgo: 6);
+        await FetchAsync(hoursAgo: 3);
+        _influx.MaxRequest = maxRequest;
+        await SetUpAsync();
+        await RestartAsync();
+
+        await SentAsync();
+
+        Assert.Equal(2 * points, _influx.Points.Count);
+        Assert.Equal(points == 0 ? 2 : 0, View.Refused.Count);
+    }
+
     [Fact(DisplayName = "INV-137: A file that the database refuses is named, and the next ones go there")]
     public async Task A_file_that_the_database_refuses_is_named()
     {

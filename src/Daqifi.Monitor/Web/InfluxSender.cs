@@ -29,11 +29,13 @@ public sealed record InfluxView(string? Host, int Waiting, string? Problem, IRea
 public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender> log) : BackgroundService
 {
     /// <summary>InfluxDB asks for about 5,000 lines in a request.</summary>
-    private const int LinesInRequest = 5000;
+    private const int MaxLines = 5000;
 
     private const int MaxTries = 10;
 
     private readonly HttpClient _http = AlertHttp.Create();
+    /// <summary>Fewer, after a server or a proxy before it found a request too large.</summary>
+    private int _linesInRequest = MaxLines;
     private volatile InfluxView _view = new(null, 0, null, []);
 
     public TimeSpan Every { get; init; } = TimeSpan.FromMinutes(1);
@@ -74,31 +76,40 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         }
 
         _view = new InfluxView(new Uri(settings.Address).Authority, 0, null, []);
+        string? lastProblem = null;
         using var timer = new PeriodicTimer(Every);
         do
         {
-            string? problem = null;
+            string? problem;
             try
             {
-                await SendAllAsync(settings, stoppingToken);
+                problem = await SendAllAsync(settings, stoppingToken);
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
-                problem = e is MonitorException ? e.Message : $"InfluxDB can't be reached. {e.Message}";
-
-                // Once, and not each minute of a night without the server.
-                if (_view.Problem is null)
+                problem = e switch
                 {
-                    log.LogWarning("{Problem}", problem);
-                }
+                    MonitorException => e.Message,
+                    HttpRequestException or OperationCanceledException => $"InfluxDB can't be reached. {e.Message}",
+                    _ => $"The sending to InfluxDB failed. {e.Message}",
+                };
             }
+
+            // Once, and not each minute of a night without the server.
+            if (problem is not null && lastProblem is null)
+            {
+                log.LogWarning("{Problem}", problem);
+            }
+
+            lastProblem = problem;
 
             _view = _view with { Problem = problem };
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private async Task SendAllAsync(InfluxSettings settings, CancellationToken ct)
+    /// <summary>Returns what keeps a file back that is not the fault of the database, or null.</summary>
+    private async Task<string?> SendAllAsync(InfluxSettings settings, CancellationToken ct)
     {
         var work = fleet.Stations.Select(s => (Station: s, Sent: ReadSent(s, settings), Files: new Queue<RecordingInfo>())).ToList();
         var unplaced = new List<string>();
@@ -123,9 +134,10 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
             }
         }
 
+        var unread = new List<string>();
         void Show() => _view = _view with
         {
-            Waiting = work.Sum(w => w.Files.Count),
+            Waiting = work.Sum(w => w.Files.Count) + unread.Count,
             Refused = [.. work.SelectMany(w => w.Sent.Files).Where(f => f.Problem is not null).Select(f => $"{f.Name}: {f.Problem}"), .. unplaced],
         };
 
@@ -135,7 +147,18 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
             while (work[i].Files.TryPeek(out var file))
             {
                 var (station, sent, files) = work[i];
-                var problem = await SendAsync(settings, station, file, ct);
+                string? problem;
+                try
+                {
+                    problem = await SendAsync(settings, station, file, ct);
+                }
+                catch (FileBusyException)
+                {
+                    files.Dequeue();
+                    unread.Add(file.Name);
+                    continue;
+                }
+
                 sent = sent with { Files = [.. sent.Files.Where(f => f.Name != file.Name), new SentFile(file.Name, file.Size, file.Crc32, problem)] };
                 PrivateFile.Write(SentPath(station), sent);
                 files.Dequeue();
@@ -144,6 +167,8 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
                 Show();
             }
         }
+
+        return unread.Count == 0 ? null : $"The monitor can't open {string.Join(", ", unread)} now. It tries again each minute.";
     }
 
     /// <summary>A recording goes there after its check, like to the web version. A file of another program has none.</summary>
@@ -194,22 +219,30 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
                         break;
                     }
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException && !IsBroken(e))
+                {
+                    throw new FileBusyException();
+                }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     problem ??= e is InvalidDataException ? e.Message : "It can't be read to its end.";
                     break;
                 }
 
-                if (Write(lines, tags, samples.Current) && ++count == LinesInRequest)
+                if (Write(lines, tags, samples.Current) && ++count >= _linesInRequest)
                 {
-                    problem = await PostAsync(settings, lines, ct) ?? problem;
+                    problem = await PostAsync(settings, lines.ToString(), ct) ?? problem;
+                    lines.Clear();
                     count = 0;
                 }
             }
         }
 
-        return count > 0 ? await PostAsync(settings, lines, ct) ?? problem : problem;
+        return count > 0 ? await PostAsync(settings, lines.ToString(), ct) ?? problem : problem;
     }
+
+    /// <summary>Whether the file itself is broken. Protobuf says so with a kind of IOException.</summary>
+    private static bool IsBroken(Exception e) => e is Google.Protobuf.InvalidProtocolBufferException or EndOfStreamException;
 
     /// <summary>A sample without a value is no line.</summary>
     private static bool Write(StringBuilder lines, string tags, Sample sample)
@@ -237,10 +270,9 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         return true;
     }
 
-    private async Task<string?> PostAsync(InfluxSettings settings, StringBuilder lines, CancellationToken ct)
+    private async Task<string?> PostAsync(InfluxSettings settings, string lines, CancellationToken ct)
     {
         var body = Compress(lines);
-        lines.Clear();
         for (var tries = 1; ; tries++)
         {
             using var request = settings.NewWrite(new ByteArrayContent(body) { Headers = { ContentEncoding = { "gzip" } } });
@@ -257,6 +289,19 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
                 case HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity:
                     return reason;
 
+                // The limit can be that of a proxy, so nobody knows it before.
+                case HttpStatusCode.RequestEntityTooLarge:
+                    var middle = lines.IndexOf('\n', lines.Length / 2) + 1;
+                    middle = middle == lines.Length || middle == 0 ? lines.LastIndexOf('\n', lines.Length / 2) + 1 : middle;
+                    if (middle == 0)
+                    {
+                        return reason;
+                    }
+
+                    _linesInRequest = Math.Max(1, Math.Min(_linesInRequest, lines.AsSpan(0, middle).Count('\n')));
+                    var before = await PostAsync(settings, lines[..middle], ct);
+                    return await PostAsync(settings, lines[middle..], ct) ?? before;
+
                 // InfluxDB Cloud takes only so much in five minutes. A file from its start again would never get through.
                 case HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable when tries < MaxTries:
                     var wait = answer.Headers.RetryAfter?.Delta ?? BusyWait;
@@ -269,12 +314,12 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         }
     }
 
-    private static byte[] Compress(StringBuilder lines)
+    private static byte[] Compress(string lines)
     {
         using var packed = new MemoryStream();
         using (var gzip = new GZipStream(packed, CompressionLevel.Fastest))
         {
-            gzip.Write(Encoding.UTF8.GetBytes(lines.ToString()));
+            gzip.Write(Encoding.UTF8.GetBytes(lines));
         }
 
         return packed.ToArray();
@@ -290,4 +335,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
 
         return escaped.ToString();
     }
+
+    /// <summary>Another program, for example a virus scanner or a backup, has the file open. That passes.</summary>
+    private sealed class FileBusyException : Exception;
 }

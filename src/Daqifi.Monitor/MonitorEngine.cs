@@ -1555,13 +1555,17 @@ public sealed class MonitorEngine : IDisposable
         {
             await Wait(_headStart, ct);
             var askedAt = Now();
+            var asked = _time.GetLocalNow();
             var counters = await board.GetCountersAsync(ct);
+
+            // The board counted at some moment between the question and the answer.
+            var counted = asked + ((_time.GetLocalNow() - asked) / 2);
             file = file with
             {
                 SeenSamples = counters.Samples,
                 Seen = askedAt,
                 // The last sample is half a step old on average.
-                FirstSampleAt = counters.Samples > 0 ? _time.GetLocalNow().AddSeconds(-((counters.Ticks ?? counters.Samples) - 0.5) / file.RateHz) : null,
+                FirstSampleAt = counters.Samples > 0 ? counted.AddSeconds(-((counters.Ticks ?? counters.Samples) - 0.5) / file.RateHz) : null,
             };
             Change(s => s with { Current = file });
             if (await board.GetStreamClockAsync(counters, ct) is { } clock)
