@@ -106,15 +106,17 @@ The monitor never deletes a recording. One input at 10 samples per second needs 
 
 The page shows how much room the recordings of each month take, and how much is free. To make room:
 
-1. Under "All recordings", choose "Save as ZIP" beside a month. Keep the ZIP on another disk. It has the original files of that month.
-2. Open the ZIP once, to see that it is whole. If the browser says that the download failed, save it again.
-3. Delete the files of that month from the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00. Delete all files that begin with this name, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
+1. Connect another disk, and make a folder for the month there.
+2. Open the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00. So the files of that month begin with `log_202601`.
+3. Move them to the other disk, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
+
+Move the files, and don't delete them because you have a ZIP of their month. "Save as ZIP" makes a copy for a backup or for somebody else. A recording that came from the board later is not in it.
 
 You don't have to stop the monitor. The page shows the change within seconds.
 
-To see old recordings on the page again, put the files from the ZIP back into the folder. Without its `.info.json`, a recording is not on the page.
+To see old recordings on the page again, put its files back into the folder, from the other disk or from a ZIP. Without its `.info.json`, a recording is not on the page.
 
-If you use the web version, delete a recording on this computer first and then on the server. In the other order, the monitor sends it to the server again. Files on the SD card stay as they are.
+If you use the web version, take a recording away on this computer first and then on the server. In the other order, the monitor sends it to the server again. Files on the SD card stay as they are.
 
 ## Update or remove it
 

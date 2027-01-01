@@ -780,13 +780,24 @@ public sealed partial class RecordingLibrary
         {
             await using (var file = OpenFile(info))
             {
-                if (file.Length != info.Size)
+                await using var entry = await NewEntry(info.Name).OpenAsync(ct);
+
+                // Of the bytes that went in, because another program can change the file at any moment.
+                var crc = new Crc32();
+                long size = 0;
+                var buffer = new byte[1 << 16];
+                int count;
+                while ((count = await file.ReadAsync(buffer, ct)) > 0)
                 {
-                    throw new InvalidDataException($"{info.Name} is not whole any more.");
+                    size += count;
+                    crc.Append(buffer.AsSpan(0, count));
+                    await entry.WriteAsync(buffer.AsMemory(0, count), ct);
                 }
 
-                await using var entry = await NewEntry(info.Name).OpenAsync(ct);
-                await file.CopyToAsync(entry, ct);
+                if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
+                {
+                    throw new InvalidDataException($"{info.Name} is not as it arrived.");
+                }
             }
 
             await using var about = await NewEntry(info.Name + InfoEnd).OpenAsync(ct);

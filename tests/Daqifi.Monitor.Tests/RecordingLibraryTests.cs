@@ -217,7 +217,7 @@ public sealed class RecordingLibraryTests
     private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";
 
     /// <summary>A file of samples at 10 Hz, after the message about the board that begins each file.</summary>
-    [Fact(DisplayName = "INV-182, INV-184, INV-185: The ZIP of a month has its whole files, and they can go back")]
+    [Fact(DisplayName = "INV-186, INV-184, INV-185: The ZIP of a month has its whole files, and they can go back")]
     public async Task The_zip_of_a_month_has_its_whole_files_and_they_can_go_back()
     {
         await using var setup = new TestSetup();
@@ -277,6 +277,69 @@ public sealed class RecordingLibraryTests
 
         Assert.NotEqual(0, bytes.Length);
         Assert.Throws<InvalidDataException>(() => new ZipArchive(bytes, ZipArchiveMode.Read).Entries.Count);
+    }
+
+    [Theory(DisplayName = "INV-184: A file that changes while the ZIP is made never looks whole")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_that_changes_while_the_zip_is_made_never_looks_whole(bool isShorter)
+    {
+        await using var setup = new TestSetup();
+
+        // More than one read of it. Random bytes stay as long as they are in the ZIP.
+        var content = new byte[1_000_000];
+        new Random(1).NextBytes(content);
+        await setup.Library.ReceiveAsync(
+            new RecordingInfo { Name = "a.bin", CardPath = "a.bin", Size = content.Length, Crc32 = CrcOf(content) }, new MemoryStream(content), default);
+        using var bytes = new ChangingStream(() =>
+        {
+            using var file = new FileStream(setup.Library.PathOf("a.bin"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            if (isShorter)
+            {
+                file.SetLength(500_000);
+            }
+            else
+            {
+                file.Seek(-1, SeekOrigin.End);
+                file.WriteByte((byte)~content[^1]);
+            }
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() => setup.Library.WriteZipAsync(setup.Library.List(), bytes, default));
+
+        Assert.True(bytes.Length > 400_000);
+        Assert.Throws<InvalidDataException>(() => new ZipArchive(bytes, ZipArchiveMode.Read).Entries.Count);
+    }
+
+    /// <summary>Does something after the first bytes of the file are here.</summary>
+    private sealed class ChangingStream(Action change) : MemoryStream
+    {
+        private Action? _change = change;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            base.Write(buffer);
+            Change();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            base.Write(buffer, offset, count);
+            Change();
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            Change();
+        }
+
+        private void Change()
+        {
+            if (Length > 1_000)
+            {
+                Interlocked.Exchange(ref _change, null)?.Invoke();
+            }
+        }
     }
 
     private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000, DateTimeOffset? startedAt = null)

@@ -268,7 +268,7 @@ While the monitor ran, 50 of 200 recordings were deleted and 50 were moved away 
 
 ### Recordings by month
 
-The same year of files, later on 2027-01-01. The page replaces "Show all" with a line for each month (INV-182, INV-183).
+The same year of files, later on 2027-01-01. The page replaces "Show all" with a line for each month (INV-186, INV-183).
 
 - A month with 744 recordings opened in 0.05 seconds.
 - The ZIP of a month had 744 recordings with 400 MB, all of them byte for byte as in the folder. It had 325 MB and took 5 seconds, or 36 on the small computer, with 174 MB of memory.

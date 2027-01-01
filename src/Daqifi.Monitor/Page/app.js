@@ -402,6 +402,13 @@ function list(id, items, key, build) {
 // By the clock where it was recorded, which is in the text of the time. The browser can be in another zone.
 const beganAt = r => r.startedAt ?? r.downloadedAt;
 const monthName = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const wallClock = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+// The time on that clock, if the one of the browser shows another.
+const timeThere = at => {
+  const there = new Date(`${at.slice(0, 19)}Z`);
+  const here = new Date(at);
+  return there.getTime() - Math.floor(here / 1000) * 1000 === -here.getTimezoneOffset() * 60000 ? null : `${wallClock.format(there)} where it was recorded`;
+};
 const sizeOf = recordings => recordings.reduce((sum, r) => sum + r.size, 0);
 const count = recordings => `${recordings.length.toLocaleString()} ${recordings.length === 1 ? 'recording' : 'recordings'}`;
 
@@ -409,8 +416,8 @@ function renderRecordings() {
   const all = state.recordings;
   $('no-recordings').hidden = all.length > 0;
   listRecordings('recordings', all.slice(0, 8));
-  $('earlier').hidden = all.length <= 8;
-  if (all.length <= 8) return;
+  $('earlier').hidden = all.length === 0;
+  if (all.length === 0) return;
 
   $('space').textContent = `${count(all)}, ${bytes(sizeOf(all))}.${state.freeSpace == null ? '' : ` ${bytes(state.freeSpace)} free on ${state.web ? 'the server' : 'this computer'}.`}`;
   const chosen = $('day').value;
@@ -451,7 +458,7 @@ function listRecordings(id, recordings) {
     const place = `${id}/${r.name}`;
     const item = make('li');
     const text = make('p');
-    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
+    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.startedAt && timeThere(r.startedAt), r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
     const [mark, words] = health(r);
     const checked = make('span', mark, { class: `health ${r.health?.state.toLowerCase() ?? ''}` });
     text.append(make('br'), checked, words ? ` ${words}` : '');

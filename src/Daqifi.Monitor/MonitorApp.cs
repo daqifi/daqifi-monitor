@@ -405,6 +405,12 @@ public static class MonitorApp
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
         {
+            if (!context.RequestAborted.IsCancellationRequested)
+            {
+                // The browser says only that the download failed.
+                context.RequestServices.GetRequiredService<ILogger<RecordingLibrary>>().LogWarning("The ZIP of {Month} broke off. {Reason}", month, e.Message);
+            }
+
             context.Abort();
         }
     }
