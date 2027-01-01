@@ -1071,7 +1071,7 @@ public sealed class MonitorEngine : IDisposable
         await live.StopAsync();
         SeeLive(live);
         var fault = live.Fault is { } reason ? $"The connection ended, so data is missing after this file: {reason}" : null;
-        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault) : null;
+        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow) : null;
         lock (_lock)
         {
             _live = null;
@@ -1329,7 +1329,7 @@ public sealed class MonitorEngine : IDisposable
             var path = part < noted.Count ? noted[part].Path : null;
             var name = path is not null ? path[(path.LastIndexOf('/') + 1)..]
                 : part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
-            var first = part == 0 ? started : started with { StartedAt = default };
+            var first = part == 0 ? started : started with { StartedAt = default, FirstSampleAt = null };
             if (name == started.BrokenPart && _library.FindCardName(name) is null)
             {
                 missing = 0;
@@ -1480,7 +1480,10 @@ public sealed class MonitorEngine : IDisposable
             cardPath,
             size,
             started is null ? null : new RecordingOrigin(
-                started.Name, started.RateHz, started.Label, started.StartedAt == default ? null : started.StartedAt, started.Counted, started.Faults),
+                started.Name, started.RateHz, started.Label, started.StartedAt == default ? null : started.StartedAt, started.Counted, started.Faults)
+            {
+                FirstSampleAt = started.FirstSampleAt,
+            },
             status.Configuration,
             _time.GetUtcNow(),
             new ActivityProgress(this, $"Downloading {name}"),
@@ -1553,7 +1556,13 @@ public sealed class MonitorEngine : IDisposable
             await Wait(_headStart, ct);
             var askedAt = Now();
             var counters = await board.GetCountersAsync(ct);
-            file = file with { SeenSamples = counters.Samples, Seen = askedAt };
+            file = file with
+            {
+                SeenSamples = counters.Samples,
+                Seen = askedAt,
+                // The last sample is half a step old on average.
+                FirstSampleAt = counters.Samples > 0 ? _time.GetLocalNow().AddSeconds(-((counters.Ticks ?? counters.Samples) - 0.5) / file.RateHz) : null,
+            };
             Change(s => s with { Current = file });
             if (await board.GetStreamClockAsync(counters, ct) is { } clock)
             {

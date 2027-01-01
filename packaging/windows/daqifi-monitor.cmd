@@ -1,8 +1,10 @@
 @echo off
 rem The program itself runs as a service. This command changes its settings: run it as an administrator.
 rem   daqifi-monitor --alerts
+rem   daqifi-monitor --influx
 rem   daqifi-monitor --link https://monitor.example.com
 if "%~1"=="--alerts" goto settings
+if "%~1"=="--influx" goto settings
 if "%~1"=="--link" goto settings
 "%~dp0program\Daqifi.Monitor.exe" %*
 exit /b %errorlevel%

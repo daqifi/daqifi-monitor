@@ -1,0 +1,93 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO.Compression;
+using System.Net;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+
+namespace Daqifi.Monitor.Tests;
+
+/// <summary>Takes samples like InfluxDB 2.9: the same names and time again replace a point. Its answers are copies of real ones.</summary>
+internal sealed class FakeInflux : IAsyncDisposable
+{
+    public const string Token = "right-token";
+
+    private readonly WebApplication _app;
+
+    private FakeInflux(WebApplication app) => _app = app;
+
+    /// <summary>The fields of each point, by its names and its time.</summary>
+    public ConcurrentDictionary<(string Tags, long At), string> Points { get; } = new();
+
+    /// <summary>The next writes get these answers, and keep nothing.</summary>
+    public ConcurrentQueue<HttpStatusCode> Refuses { get; } = new();
+
+    /// <summary>Points before this time are refused, like those outside of the retention.</summary>
+    public DateTimeOffset KeepsFrom { get; set; } = DateTimeOffset.MinValue;
+
+    public bool IsOff { get; set; }
+
+    private int _writes;
+
+    public int Writes => _writes;
+
+    public string Address => _app.Urls.First();
+
+    public IReadOnlyList<DateTimeOffset> Times => Points.Keys.Select(k => DateTimeOffset.UnixEpoch.AddTicks(k.At / 100)).Order().ToList();
+
+    public static async Task<FakeInflux> StartAsync()
+    {
+        var app = MonitorApp.CreateBuilder(IPAddress.Loopback, 0).Build();
+        var influx = new FakeInflux(app);
+        app.MapPost("/api/v2/write", (Delegate)influx.WriteAsync);
+        await app.StartAsync();
+        return influx;
+    }
+
+    public ValueTask DisposeAsync() => _app.DisposeAsync();
+
+    private async Task<IResult> WriteAsync(HttpContext context)
+    {
+        Interlocked.Increment(ref _writes);
+        static IResult Refuse(HttpStatusCode code, string message) => Results.Json(new { code = "x", message }, statusCode: (int)code);
+        if (IsOff)
+        {
+            context.Abort();
+            return Results.Empty;
+        }
+
+        if (Refuses.TryDequeue(out var code))
+        {
+            context.Response.Headers.RetryAfter = "0";
+            return Refuse(code, "as the test wants it");
+        }
+
+        if (context.Request.Headers.Authorization != $"Token {Token}")
+        {
+            return Refuse(HttpStatusCode.Unauthorized, "unauthorized access");
+        }
+
+        if (context.Request.Query["bucket"] != "boards" || context.Request.Query["precision"] != "ns")
+        {
+            return Refuse(HttpStatusCode.NotFound, "bucket not found");
+        }
+
+        var body = context.Request.Headers.ContentEncoding == "gzip" ? new GZipStream(context.Request.Body, CompressionMode.Decompress) : context.Request.Body;
+        var dropped = 0;
+        foreach (var line in (await new StreamReader(body).ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l[0] != '#'))
+        {
+            var at = line.LastIndexOf(' ');
+            var fields = line.LastIndexOf(' ', at - 1);
+            var time = long.Parse(line[(at + 1)..], CultureInfo.InvariantCulture);
+            if (DateTimeOffset.UnixEpoch.AddTicks(time / 100) < KeepsFrom)
+            {
+                dropped++;
+                continue;
+            }
+
+            Points[(line[..fields], time)] = line[(fields + 1)..at];
+        }
+
+        return dropped == 0 ? Results.NoContent() : Refuse(HttpStatusCode.UnprocessableEntity, $"partial write: dropped {dropped} points outside retention policy");
+    }
+}

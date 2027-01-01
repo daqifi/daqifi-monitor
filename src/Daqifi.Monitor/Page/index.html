@@ -189,6 +189,15 @@
       </div>
       <p id="values-answer" class="notice problem" role="alert" hidden></p>
     </details>
+    <details id="influx-section" class="card" hidden>
+      <summary>InfluxDB <span id="influx-now" class="quiet"></span></summary>
+      <p class="quiet">The samples of each finished recording go to <span id="influx-host"></span>. To change this, run the command <code>--influx</code> on the computer of the monitor. <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/other-programs.md#influxdb" target="_blank" rel="noreferrer">How to do it</a></p>
+      <p id="influx-problem" class="notice problem" hidden></p>
+      <div id="influx-refused" class="notice problem" hidden>
+        <p>These files are not there in full:</p>
+        <ul id="influx-files"></ul>
+      </div>
+    </details>
     <p id="removed" class="notice" role="status" hidden></p>
     <p id="web-end" class="row quiet" hidden><span id="reported"></span> <button id="logout" type="button">Log out</button></p>
   </main>
