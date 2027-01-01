@@ -16,12 +16,15 @@ The monitor calls the server, never the other way around. So nothing in the home
 - INV-048 — Accept data only with the key of the monitor.
 - INV-049 — A server that is out of reach never delays the recording or a collection.
 - INV-050 — Send the state of the board without its serial number.
+- INV-153 — Send the list of the recordings only until the server has all of them, and again when it changed on either side. The list of a year with a file each hour is 1 MB, and there are 1,440 reports a day.
 
 ## Scenarios
 
 | Given | When | Then |
 | --- | --- | --- |
 | The monitor knows the server | A minute is over | Send the state and the names of the recordings here. |
+| The server has all recordings of the list | A minute is over | Send the state without the list. |
+| The server lost a file or started again | It gets a report without the list | Send the list at once. |
 | The server is out of reach | The board is due for a collection | Collect as always. Report again at the next minute. |
 | Someone without the key sends a report | The server gets it | Refuse it and change nothing. |
 

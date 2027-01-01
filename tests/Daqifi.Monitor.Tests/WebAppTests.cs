@@ -99,6 +99,64 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.Equal([name], await sender.ReportAsync(default));
     }
 
+    [Fact(DisplayName = "INV-153: The list of recordings goes to the server only until it has all of them")]
+    public async Task The_list_of_recordings_goes_to_the_server_only_until_it_has_all_of_them()
+    {
+        await RecordAsync();
+        var line = new Listener();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line), TimeSpan.FromHours(1), NullLogger<WebSender>.Instance);
+        var name = Assert.Single(await sender.ReportAsync(default));
+        Assert.Equal([name], await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.Equal([true, true, true], line.HadList);
+
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.False(line.HadList[^1]);
+
+        // The server loses the file, and the same report finds it.
+        File.Delete(Library.PathOf(name));
+        Assert.Equal([name], await sender.ReportAsync(default));
+        Assert.Equal([false, true], line.HadList.TakeLast(2));
+        await sender.SendAsync(name, default);
+        Assert.Empty(await sender.ReportAsync(default));
+
+        await RecordAsync();
+        Assert.Single(await sender.ReportAsync(default));
+    }
+
+    [Fact(DisplayName = "INV-153: A file that goes away while the server compares the lists is asked for again")]
+    public async Task A_file_that_goes_away_while_the_server_compares_the_lists_is_asked_for_again()
+    {
+        await RecordAsync();
+        using var sender = Sender();
+        var name = Assert.Single(await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        var here = Assert.Single(Library.List());
+
+        IEnumerable<OfferedRecording> Offer()
+        {
+            yield return new OfferedRecording(here.Name, here.Size, here.Crc32);
+            File.Delete(Library.PathOf(name));
+        }
+
+        var report = new WebReport(Desk.State.Monitor!, new LateList(Offer()), Mark: "a");
+        Assert.Empty(Desk.Take(report).Missing);
+
+        Assert.Null(Desk.Take(report with { Recordings = [], HasList = false }).Settled);
+        Assert.Equal([name], Desk.Take(report with { Recordings = [new OfferedRecording(here.Name, here.Size, here.Crc32)] }).Missing);
+    }
+
+    /// <summary>Makes its items while the server reads them.</summary>
+    private sealed class LateList(IEnumerable<OfferedRecording> items) : IReadOnlyList<OfferedRecording>
+    {
+        public OfferedRecording this[int index] => throw new NotSupportedException();
+        public int Count => throw new NotSupportedException();
+        public IEnumerator<OfferedRecording> GetEnumerator() => items.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Theory(DisplayName = "INV-051, INV-053: A file that is damaged or has a bad name leaves nothing behind")]
     [InlineData("log_1.bin", 3, "00000000")]
     [InlineData("log_1.bin", 4, "55BC801D")]
@@ -485,6 +543,24 @@ public sealed class WebAppTests : IAsyncLifetime
         {
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
                 await Task.Delay(400, cancellationToken);
+        }
+    }
+
+    /// <summary>Notes which reports had the list of recordings.</summary>
+    private sealed class Listener : DelegatingHandler
+    {
+        public Listener() => InnerHandler = new HttpClientHandler();
+
+        public List<bool> HadList { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                HadList.Add((await request.Content!.ReadAsStringAsync(cancellationToken)).Contains("crc32", StringComparison.Ordinal));
+            }
+
+            return await base.SendAsync(request, cancellationToken);
         }
     }
 

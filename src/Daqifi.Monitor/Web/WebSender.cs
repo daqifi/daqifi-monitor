@@ -22,6 +22,9 @@ public sealed class WebSender(
     private readonly Channel<(long AskedAt, IReadOnlyList<string> Names)> _missing =
         Channel.CreateBounded<(long, IReadOnlyList<string>)>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
 
+    /// <summary>The mark of the list of which the server has all.</summary>
+    private string? _settled;
+
     private bool _wasRefused;
 
     /// <summary>
@@ -35,16 +38,24 @@ public sealed class WebSender(
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(30));
         var view = engine.View();
+        var list = library.Look();
+        var hasList = list.Mark != _settled;
         var report = new WebReport(
             view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
-            // A recording goes there once, with what its check found.
-            library.List().Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList(),
-            fleet?.Invoke());
+            // A recording goes there once, with what its check found. The list of a year is 1 MB, so it goes only when it changed.
+            !hasList ? [] : list.Recordings.Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList(),
+            fleet?.Invoke(),
+            list.Mark,
+            hasList);
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
         answer.EnsureSuccessStatusCode();
-        return (await answer.Content.ReadFromJsonAsync<WebWishes>(limit.Token))?.Missing ?? [];
+        var wishes = await answer.Content.ReadFromJsonAsync<WebWishes>(limit.Token);
+        _settled = wishes?.Settled;
+
+        // The server started again, or lost a file. It gets the list at once.
+        return !hasList && _settled is null ? await ReportAsync(ct) : wishes?.Missing ?? [];
     }
 
     public async Task SendAsync(string name, CancellationToken ct)
