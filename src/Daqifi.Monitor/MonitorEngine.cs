@@ -187,6 +187,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The time since the computer started.</summary>
     internal Func<RunTime?> Run { get; init; } = RunTime.Read;
 
+    /// <summary>Brings all bytes of a recording that came straight here to the disk, at its end.</summary>
+    internal Action<FileStream> ToDisk { get; init; } = file => file.Flush(flushToDisk: true);
+
     /// <summary>Whether the clock of the computer follows a time server.</summary>
     internal Func<bool> IsClockSynced { get; init; } = RunTime.IsClockSynced;
 
@@ -1030,7 +1033,7 @@ public sealed class MonitorEngine : IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ToDisk, ct);
             lock (_lock)
             {
                 _live = live;
