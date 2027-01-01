@@ -52,6 +52,20 @@ public sealed class SampleFilterTests
         }
     }
 
+    [Theory(DisplayName = "INV-076: Damaged bytes neither end the monitor nor hide the next answer")]
+    [InlineData(0x08)]
+    [InlineData(0xFF)]
+    [InlineData(-1)]
+    public void Damaged_bytes_do_not_hide_the_next_answer(int value)
+    {
+        var random = new Random(1);
+        byte[] damaged = [.. Enumerable.Range(0, 1_000_000).Select(_ => (byte)(value < 0 ? random.Next(256) : value))];
+        // More than the longest sample, so that no beginning in the damaged bytes is still open.
+        byte[] samples = [.. Enumerable.Range(0, 200).SelectMany(Sample)];
+
+        Assert.EndsWith(Answer, Read([.. damaged, .. samples, .. Encoding.ASCII.GetBytes(Answer)], 16_384), StringComparison.Ordinal);
+    }
+
     [Fact(DisplayName = "INV-076: Half an answer never looks like a whole one")]
     public void Half_an_answer_is_not_taken_for_a_whole_one()
     {
