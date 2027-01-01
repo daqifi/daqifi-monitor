@@ -269,7 +269,8 @@ test('INV-119, INV-120, INV-122: messages are set up on the page, and an address
   assert.equal(await page.locator('#alerts-now').textContent(), 'off');
 });
 
-test('INV-120: after a save the page never shows the old address, also if the question for the new one fails', async () => {
+for (const [what, broken] of [['fails', { status: 503 }], ['gets half an answer', { contentType: 'application/json', body: '{"host":"new.exa' }]])
+test(`INV-120: after a save the page never shows the old address, also if the question for the new one ${what}`, async () => {
   let host = 'old.example.com';
   let fails = false;
   await page.route('**/api/alerts', async route => {
@@ -278,7 +279,7 @@ test('INV-120: after a save the page never shows the old address, also if the qu
       await route.fulfill({ json: {} });
     } else if (fails) {
       fails = false;
-      await route.fulfill({ status: 503 });
+      await route.fulfill(broken);
     } else {
       await route.fulfill({ json: { host, canChange: true } });
     }

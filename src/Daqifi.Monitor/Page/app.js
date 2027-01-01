@@ -492,8 +492,8 @@ $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 
 
 async function askForAlerts() {
   const answer = await fetch('api/alerts').catch(() => null);
-  // Without an answer the section goes away, and the next refresh asks again.
-  alerts = answer?.ok ? await answer.json() : null;
+  // Without a whole answer the section goes away, and the next refresh asks again.
+  alerts = answer?.ok ? await answer.json().catch(() => null) : null;
 }
 function renderAlerts() {
   $('alerts-section').hidden = !alerts;
