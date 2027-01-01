@@ -244,12 +244,14 @@ No message went to a real phone, and no real sensor was connected.
 
 ## A full disk and broken connections, with a real board
 
-On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of version 0.6.0 before its last correction.
+On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of version 0.6.0.
 
 - Time without a recording after a break, straight to the computer: 0.9 and 1.5 seconds after the WiFi connection was cut, 31 seconds after it went silent, 5 seconds after the USB port was off for 3 seconds, and 43 seconds after it was off for 40. Each time the next file began by itself, and the first one was marked with its gap.
 - With a full disk during a recording to the card, the stop reached the board, and the file came when there was room.
-- With a full disk during a recording straight to the computer, a stop 8 seconds later did not reach the board, twice. The page said that the recording had stopped, and the board streamed until there was room again. Now the monitor asks the board first (INV-032, INV-154). That correction ran only with the simulated board so far.
-- The last sample in the file was 3 to 4 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
+- With a full disk during a recording straight to the computer, a stop 8 seconds later did not reach the board, twice. The page said that the recording had stopped, and the board streamed until there was room again. Now the monitor asks the board first (INV-032, INV-154). With that correction (commit 20093914), the board had stopped at once after the same stop, over USB and over WiFi, while the disk was still full.
+- Without a stop, the recording went on in a new file 14 seconds after the disk had room again.
+- With a disk that was read-only for 12 minutes, a recording of 8 inputs at 1,000 Hz went on on the card. Its file came 67 seconds after the disk took files again, with all 727,964 rows.
+- The last sample in the file was 1 to 5 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
 ## Not known yet
 

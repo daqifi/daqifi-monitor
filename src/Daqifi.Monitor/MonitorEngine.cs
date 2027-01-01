@@ -179,6 +179,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the time for the next file has come, but this computer can't save anything.</summary>
     private bool _takesNoFile;
 
+    /// <summary>The recordings whose check waits, because its result could not be saved. The log has them already.</summary>
+    private readonly HashSet<string> _waitingChecks = [];
+
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
 
@@ -188,6 +191,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
     private bool _isStopCertain;
+
+    /// <summary>Whether the owner has heard that the last stop did not reach the board, and not yet that it stopped.</summary>
+    private bool _owesStop;
     private volatile bool _isRetired;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
@@ -442,6 +448,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             Change(s => s with { Current = null, ToCollect = left.IsLive ? s.ToCollect : [.. s.ToCollect, left] });
             Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
         }
+        else if (_owesStop && status.Serial != _saved.Serial)
+        {
+            // Its file is finished, but this board can't tell whether the earlier one has stopped.
+            Note("The last stop did not reach the earlier board, so that one can still record.", isProblem: true);
+        }
 
         if (_saved.Sensors.Count > 0 && _saved.Serial is not null && status.Serial != _saved.Serial)
         {
@@ -449,6 +460,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         // The files stay on the card of their board, and no other board is asked for them.
+        var owesStop = _owesStop && status.Serial == _saved.Serial;
         var leftThere = status.Serial == _saved.Serial ? 0 : _saved.ToCollect.Count(_copier.IsHere);
         SaveFirst(s => s with
         {
@@ -459,6 +471,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             CardFolder = status.Serial == s.Serial ? s.CardFolder : 0,
             ToCollect = s.ToCollect.Select(f => f.Serial is null && s.Serial != status.Serial ? f with { Serial = s.Serial } : f).ToList(),
         });
+        _owesStop = owesStop;
         Note(IsUsb ? $"Connected to the board on the USB cable, {host}." : $"Connected to the board at {host}.");
         if (leftThere > 0)
         {
@@ -845,9 +858,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             catch (MonitorException)
             {
                 _isStopCertain = false;
-                if (_live is { IsBoardStopped: false } live)
+                if (_live is { IsBoardStopped: false })
                 {
-                    live.OwesStop |= isRunning;
+                    _owesStop |= isRunning;
                     if (isRunning && _saved.Current is not { IsInDoubt: true })
                     {
                         Note(StopNotReached, isProblem: true);
@@ -886,6 +899,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             catch (Exception e) when (isRunning && IsExpected(e))
             {
                 // A recording that came straight here has ended without the board.
+                _owesStop = _saved.Current is not null;
                 Note(_saved.Current is null ? Stopped : StopNotReached,
                     isProblem: _saved.Current is not null);
                 throw;
@@ -987,6 +1001,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             if (_saved.Plan is null)
             {
+                if (!status.Recording)
+                {
+                    NoteLateStop();
+                }
+
                 // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
                 if (current is not null
                     || (!status.Recording && _saved.ToCollect.Any(_copier.IsDue)))
@@ -995,6 +1014,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     {
                         await EndFileAsync(board, ct);
                         Note(Stopped);
+                        _owesStop = false;
                     }
 
                     await CollectAsync(board, retryBroken: false, ct);
@@ -1511,8 +1531,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             _log.LogWarning("The stop did not reach the board: {Message}", OneLine(e.Message));
         }
 
-        if (live is { IsBoardStopped: true, OwesStop: true })
+        if (live.IsBoardStopped)
         {
+            NoteLateStop();
+        }
+    }
+
+    private void NoteLateStop()
+    {
+        if (_owesStop)
+        {
+            _owesStop = false;
             Note(Stopped);
         }
     }
@@ -1562,7 +1591,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             .Distinct();
         foreach (var recording in waiting.ToList())
         {
-            var health = await _library.CheckAsync(recording, isWhole: _saved.ToCollect.All(f => f.Name != recording), ct);
+            RecordingHealth health;
+            try
+            {
+                health = await _library.CheckAsync(recording, isWhole: _saved.ToCollect.All(f => f.Name != recording), ct);
+                _waitingChecks.Remove(recording);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The page shows that the recording is not checked yet. The next look tries again. It can be this file only.
+                if (_waitingChecks.Add(recording))
+                {
+                    _log.LogWarning("The check of {Recording} has to wait, because its result can't be saved: {Message}", recording, OneLine(e.Message));
+                }
+
+                continue;
+            }
+
             var note = $"{recording} has gaps. {health.Text}";
             if (health.State == HealthState.Gaps && _saved.Events.All(e => e.Text != note))
             {
@@ -1746,6 +1791,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         Change(s => s with { Plan = null });
+        _owesStop = false;
         return true;
     }
 
@@ -2296,6 +2342,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     void ICopyHost.Change(Func<SavedState, SavedState> change) => Change(change);
 
     void ICopyHost.Note(string text, bool isProblem) => Note(text, isProblem);
+
+    void ICopyHost.Log(string text) => _log.LogWarning("{Message}", OneLine(text));
 
     void ICopyHost.Show(string text, long done, long total) => Show(text, done, total);
 

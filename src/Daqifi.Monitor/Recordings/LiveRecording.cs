@@ -69,9 +69,6 @@ public sealed class LiveRecording
     /// <summary>Whether the board itself has said that it streams no more. Only then may the owner hear that it stopped.</summary>
     public bool IsBoardStopped { get; set; }
 
-    /// <summary>The owner has heard that the stop did not reach the board, so the end of the stream is news.</summary>
-    public bool OwesStop { get; set; }
-
     /// <summary>How long the last samples may take to arrive after the stop.</summary>
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
