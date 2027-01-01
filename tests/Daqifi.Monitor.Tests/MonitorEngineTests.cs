@@ -241,10 +241,34 @@ public sealed class MonitorEngineTests
 
         Assert.True(setup.Board.Streaming);
         Assert.Empty(setup.Library.List());
-        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal));
+        var said = Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal)).Text;
+        Assert.DoesNotContain(setup.Library.Folder, said);
+        Assert.Contains(setup.Log.Lines, l => l.Contains(inTheWay, StringComparison.Ordinal));
         Directory.Delete(inTheWay);
         await setup.PassAsync(_hour);
         Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-022, INV-150: The check of a recording waits while the disk can't keep its result, and the log says so once")]
+    public async Task The_check_waits_while_the_disk_can_not_keep_its_result()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_hour);
+        var name = Assert.Single(setup.Library.List()).Name;
+        setup.Library.ForgetHealth(name);
+        var inTheWay = setup.Library.PathOf(name) + ".info.json.new";
+        Directory.CreateDirectory(inTheWay);
+
+        await setup.PassMinutesAsync(3);
+        Assert.Null(Assert.Single(setup.Library.List()).Health);
+        Assert.Single(setup.Log.Lines, l => l.Contains("check", StringComparison.Ordinal) && l.Contains(name, StringComparison.Ordinal));
+        Assert.True(setup.Board.Streaming);
+
+        Directory.Delete(inTheWay);
+        await setup.PassMinutesAsync(1);
+        Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
     }
 
     [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]

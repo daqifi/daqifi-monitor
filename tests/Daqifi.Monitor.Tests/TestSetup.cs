@@ -1,8 +1,9 @@
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace Daqifi.Monitor.Tests;
 
@@ -77,6 +78,21 @@ internal sealed class ListFinder : IBoardFinder
 }
 
 /// <summary>A monitor with a simulated board, in a folder of its own. Time stands still until the test lets it pass.</summary>
+internal sealed class ListLog : ILogger<MonitorEngine>
+{
+    private readonly ConcurrentQueue<string> _lines = [];
+
+    public IReadOnlyList<string> Lines => [.. _lines];
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        _lines.Enqueue(formatter(state, exception));
+}
+
 internal sealed class TestSetup : IAsyncDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-test-").FullName;
@@ -103,6 +119,9 @@ internal sealed class TestSetup : IAsyncDisposable
 
     /// <summary>Brings a recording that came straight here to the disk.</summary>
     public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
+
+    /// <summary>What the monitor writes into its log.</summary>
+    public ListLog Log { get; } = new();
 
     /// <summary>Runs before each new connection.</summary>
     public Action Opening { get; set; } = () => { };
@@ -205,7 +224,7 @@ internal sealed class TestSetup : IAsyncDisposable
     {
         var library = new RecordingLibrary(Path.Combine(_folder, "recordings"));
         return (library, new MonitorEngine(
-            new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
+            new StateStore(StatePath), library, Finder, Time, Log)
         {
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
