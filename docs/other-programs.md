@@ -64,7 +64,7 @@ To get an alert from Grafana when a board should record and does not, use this r
 
 ## InfluxDB
 
-[InfluxDB](https://www.influxdata.com) is a database for values over time. The monitor sends every sample of a recording there after its file is on your computer and checked. So a recording to the SD card arrives as often as you collect it, at the earliest every 5 minutes, and a recording to this computer arrives after its end. Each sample has the time at which the board measured it. A break of the network loses nothing: the monitor tries again every minute.
+[InfluxDB](https://www.influxdata.com) is a database for values over time. The monitor sends every sample of a recording there after its file is on your computer and checked. So a recording to the SD card arrives as often as you collect it, at the earliest every 5 minutes, and a recording to this computer arrives after its end. Each sample has the time at which the board measured it. With firmware 3.10.0, these times can slowly fall behind in a fast recording over WiFi: 4.4 ms in 18 seconds at 1,000 samples a second. A break of the network loses nothing: the monitor tries again every minute.
 
 You need the address of InfluxDB, an organization, a bucket, and an API token that may write to this bucket. The token needs no other right.
 

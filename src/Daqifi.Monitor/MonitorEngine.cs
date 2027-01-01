@@ -31,6 +31,9 @@ public sealed record MonitorView(
 
     public CardTrouble? CardTrouble { get; init; }
 
+    /// <summary>The disk of this computer is nearly full, for the owner. Null: it has room for another day.</summary>
+    public string? RoomTrouble { get; init; }
+
     /// <summary>The samples of a recording that comes straight to this computer.</summary>
     public long? LiveRows { get; init; }
 
@@ -84,21 +87,12 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>After this time without a sample, the last one is no value of this moment.</summary>
     private static readonly TimeSpan _valuesLast = TimeSpan.FromSeconds(10);
 
-    private const int UsbInterface = 0;
-    private const int WifiInterface = 1;
-    private const int CardInterface = 2;
-
     private const string Stopped = "Recording stopped.";
     private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
+    private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
         + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
-
-    /// <summary>
-    /// How much the clocks of the board and of the computer may differ. Up to 1,000 Hz, the timer of the board adds less
-    /// than 0.0001: it counts at 10.5 MHz.
-    /// </summary>
-    private const double ClockError = 0.0005;
 
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
     private const long EnoughToWrite = 4096;
@@ -106,14 +100,11 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>For so long the card has to take all data until its trouble is over.</summary>
     private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
 
-    /// <summary>How late the answer with the samples of a stream may come. The greeting over USB can take some seconds.</summary>
-    private static readonly TimeSpan _slack = TimeSpan.FromSeconds(10);
-
-    /// <summary>A clock that Linux calls synchronized is off by less than this.</summary>
-    private static readonly TimeSpan _syncedWithin = TimeSpan.FromSeconds(16);
-
     /// <summary>For so long a start keeps its connection, until the recording is older than each later stream can be.</summary>
     private static readonly TimeSpan _headStart = TimeSpan.FromSeconds(5);
+
+    /// <summary>What stays free on the disk of this computer, so that the monitor can keep its settings and end a file well.</summary>
+    private const long RoomToWork = 20_000_000;
 
     private static readonly TimeSpan _longestWait = TimeSpan.FromHours(8);
 
@@ -140,6 +131,8 @@ public sealed class MonitorEngine : IDisposable
     private int _endsWithCardOff;
     private LiveRecording? _live;
     private bool _isCopying;
+    private string? _roomTrouble;
+    private bool _hasNoRoom;
 
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
@@ -150,6 +143,8 @@ public sealed class MonitorEngine : IDisposable
     {
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
         _saved = store.Load();
+        FreeSpace = library.FreeSpace;
+
         if (store.WasUnreadable)
         {
             _log.LogError("{Event}", Unreadable);
@@ -187,6 +182,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The time since the computer started.</summary>
     internal Func<RunTime?> Run { get; init; } = RunTime.Read;
 
+    /// <summary>How many bytes are free where the recordings are.</summary>
+    internal Func<long> FreeSpace { get; init; }
+
     /// <summary>Brings all bytes of a recording that came straight here to the disk, at its end.</summary>
     internal Action<FileStream> ToDisk { get; init; } = file => file.Flush(flushToDisk: true);
 
@@ -196,6 +194,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Whether the computer still has this USB port.</summary>
     internal Func<string, bool> PortIsThere { get; init; } =
         port => port.StartsWith('/') ? File.Exists(port) : SerialPort.GetPortNames().Contains(port, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether nothing more comes from the recording straight to the computer.</summary>
+    internal bool LiveHasEnded => _live is null or { HasEnded: true };
 
     public MonitorView View()
     {
@@ -219,6 +220,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 IsUsb = IsUsb,
                 CardTrouble = _saved.CardTrouble,
+                RoomTrouble = _roomTrouble,
                 LiveRows = _live?.Rows,
                 HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
                 Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
@@ -266,6 +268,7 @@ public sealed class MonitorEngine : IDisposable
                 return;
             }
 
+            LookAtRoom();
             try
             {
                 if (!await IsLiveGoodAsync())
@@ -515,6 +518,12 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>Collects the files now. A recording goes on in a new file.</summary>
     public Task CollectNowAsync(CancellationToken ct) => WithBoardAsync(async () =>
     {
+        LookAtRoom();
+        if (_hasNoRoom)
+        {
+            throw new MonitorException(NoRoom);
+        }
+
         await EndLiveAsync();
         await UseBoardAsync(async board =>
         {
@@ -631,7 +640,7 @@ public sealed class MonitorEngine : IDisposable
             {
                 // The counters of the board rise also for writes that failed, so only the file proves what the card has.
                 NoteReturn("The board is back and still streams this recording. When its file is here, the check shows if the card took everything.");
-                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next)
+                if (NextCollectionAt() is { } next && _time.GetUtcNow() >= next && !_hasNoRoom)
                 {
                     await CollectAndGoOnAsync(board, retryBroken: false, ct);
                 }
@@ -689,10 +698,8 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>
-    /// The one decision whether a stream is the recording that the monitor started last. The board does not tell the name
-    /// of its file during a stream. So the board has to be the same one, the stream has to go where ours went, the mark and
-    /// the rate of our start have to be on the board. Then either the stream began at the same place on the counter of the board,
-    /// or it has more samples than a stream could have that began after the monitor last saw ours. In all other cases the owner decides.
+    /// The one place that decides whether a stream is the recording that the monitor started last, and keeps what it saw of it.
+    /// The proof is in <see cref="StreamProof"/>.
     /// </summary>
     /// <param name="askedAt">When the question for the samples went out, or before that.</param>
     private bool Owns(StreamFacts facts, Moment askedAt)
@@ -713,69 +720,21 @@ public sealed class MonitorEngine : IDisposable
             return true;
         }
 
-        if (current.Mark is null || facts is not { Mark: { } mark, RateHz: { } rate, Interface: { } target, Counters: { } counters })
+        var verdict = StreamProof.Judge(current, facts, Now());
+        if (verdict.Doubt is { } doubt)
         {
-            return IsUnproven(
-                current.Mark is null ? "a later stream has replaced it"
-                : $"the board did not tell {(facts.Interface is null ? "where it streams" : facts.Mark is null ? "the largest file" : facts.RateHz is null ? "the rate" : "the counters")}. {facts.Refusal}");
-        }
-
-        // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
-        var isAround = target == UsbInterface && current.Interface == CardInterface && counters is not { WrittenBytes: <= 0, WriteErrors: <= 0 };
-        // The samples that came here can be one more than the board counts.
-        if (mark != current.Mark || rate != current.RateHz || (target != current.Interface && !isAround) || counters.Samples + 1 < current.SeenSamples)
-        {
-            return IsReplaced(string.Create(
-                CultureInfo.InvariantCulture,
-                $"mark {mark} for {current.Mark}, rate {rate} for {current.RateHz}, target {target} for {current.Interface}, {counters.Samples} samples after {current.SeenSamples}"));
-        }
-
-        if (current is not { SeenSamples: { } seen, Seen: { } seenAt })
-        {
-            return IsUnproven("its samples were not seen after the start");
-        }
-
-        // A program that sets no largest file leaves our mark there. So the stream has to have begun where ours did, or it must
-        // have more samples than one that began after the last look. Lost samples don't count here: the board can count one in two places.
-        var clock = SameStart(current, facts.Clock, seenAt);
-        if (Now().Since(seenAt) is var (least, most))
-        {
-            var numbers = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{counters.Samples} samples and {counters.LostSamples} lost, after {seen} samples {least.TotalSeconds:0.0} to {most.TotalSeconds:0.0} seconds before");
-            double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
-            var error = Samples(most) * ClockError;
-            var slack = Samples(_slack) + error;
-            var isAhead = counters.Samples - seen - Samples(most) > slack;
-            var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
-            if (isAhead || isBehind)
+            IsUnproven(doubt);
+            if (verdict.IsReplaced)
             {
-                return IsReplaced(numbers);
+                // Later its samples could fit by chance.
+                Change(s => s with { Current = s.Current! with { Mark = null } });
             }
 
-            if (clock is null && counters.Samples <= MostSamples(most, current.RateHz))
-            {
-                return IsUnproven(numbers);
-            }
-        }
-        else if (clock is null)
-        {
-            // After a restart of the computer, only its clock tells how long that took. A wrong one can be right at a later look.
-            return IsUnproven(!current.GoesOnAfterRestart
-                ? "the computer restarted, and the owner has not allowed to go on alone then"
-                : "the computer restarted, and the starting stamp does not prove it together with a clock that follows a time server");
-        }
-
-        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock } });
-        return true;
-
-        // Another stream, so ours has ended. Later its samples could fit by chance.
-        bool IsReplaced(string reason)
-        {
-            IsUnproven(reason);
-            Change(s => s with { Current = s.Current! with { Mark = null } });
             return false;
         }
+
+        Change(s => s with { Current = s.Current! with { SeenSamples = facts.Counters!.Samples, Seen = askedAt, Clock = verdict.Clock } });
+        return true;
 
         // Once for each doubt, so that it does not fill the log.
         bool IsUnproven(string reason)
@@ -787,38 +746,6 @@ public sealed class MonitorEngine : IDisposable
 
             return false;
         }
-    }
-
-    /// <summary>
-    /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
-    /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
-    /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when the owner allowed it, and when it
-    /// followed a time server at both looks. Then that time is off by 32 s at most.
-    /// </summary>
-    private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
-    {
-        if (file.Clock is not { } earlier || now?.After(earlier) is not { } clock)
-        {
-            return null;
-        }
-
-        var moment = Now();
-        var clocks = TimeSpan.Zero;
-        if (moment.Since(seenAt)?.Most is not { } passed)
-        {
-            clocks = 2 * _syncedWithin;
-            if (!file.GoesOnAfterRestart || !moment.IsSynced || !seenAt.IsSynced)
-            {
-                return null;
-            }
-
-            passed = moment.At - seenAt.At;
-        }
-
-        // All errors can come together and make the other stream look right. So they count twice: in what we accept, and in what it shows.
-        var error = _slack + (passed * ClockError);
-        var canBeOff = (2 * error) + clocks + TimeSpan.FromSeconds(StreamClock.MostSeconds);
-        return passed >= TimeSpan.Zero && canBeOff < clock.Turn && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
     }
 
     /// <summary>The counters of a stream in doubt can be those of another program, so they tell nothing about our file.</summary>
@@ -870,20 +797,14 @@ public sealed class MonitorEngine : IDisposable
     /// </summary>
     private async Task<StreamCounters?> OwnCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
-        if (file is not { Mark: { } mark, SeenSamples: { } seen, Seen: { } seenAt })
+        if (file is not { Mark: not null, SeenSamples: not null, Seen: not null })
         {
             return null;
         }
 
         var facts = await board.GetStreamFactsAsync(null, ct);
-        return facts.Mark == mark && facts.RateHz == file.RateHz && facts.Counters is { } counters && counters.Samples + 1 >= seen
-            && Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)
-            ? counters
-            : null;
+        return StreamProof.CountsAreOf(file, facts, Now()) ? facts.Counters : null;
     }
-
-    /// <summary>What a stream can have at most that began after the last look at ours.</summary>
-    private static double MostSamples(TimeSpan time, int rate) => (time.TotalSeconds * rate * (1 + ClockError)) + 1;
 
     /// <summary>
     /// Compares the counters with those of the last look. The board goes on sampling when its card takes nothing, so
@@ -1023,7 +944,7 @@ public sealed class MonitorEngine : IDisposable
             // Before the start, so that a stream without its reader is known as ours.
             var file = new StartedFile(name, now, plan.Label)
             {
-                RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? UsbInterface : WifiInterface,
+                RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? StreamTarget.Usb : StreamTarget.Wifi,
             };
             string path;
             try
@@ -1276,6 +1197,12 @@ public sealed class MonitorEngine : IDisposable
                 // The card can't give this file. The connection is good, so the next one can still come.
                 Note(IsUsb ? e.Message : $"{e.Message}. {CableHelps}", isProblem: true);
                 continue;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The disk of this computer. The board must not wait for it without a recording.
+                Note($"{started.Name} can't be saved here. {e.Message}", isProblem: true);
+                break;
             }
             catch (BoardUnreachableException) when (!IsUsb && started.BrokenDownloads + 1 == MaxBrokenDownloads)
             {
@@ -1535,7 +1462,7 @@ public sealed class MonitorEngine : IDisposable
         // Before the start: if the connection ends right after it, the file is still known.
         var file = new StartedFile(name, now, plan.Label)
         {
-            RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = CardInterface, GoesOnAfterRestart = plan.GoesOnAfterRestart,
+            RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
         };
         Change(s => s with { Current = file });
         try
@@ -1857,6 +1784,47 @@ public sealed class MonitorEngine : IDisposable
         }
 
         return status;
+    }
+
+    /// <summary>
+    /// A file that finds no room here would only cost the samples of the pause. So the board goes on then, and the owner
+    /// hears of a full disk a day before.
+    /// </summary>
+    private void LookAtRoom()
+    {
+        long free;
+        try
+        {
+            free = FreeSpace();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning("The free space is not known: {Message}", OneLine(e.Message));
+            return;
+        }
+
+        var (waits, perDay) = (0d, 0d);
+        if (_saved.Plan is { } plan)
+        {
+            // A row has about 10 bytes, and each input up to 2 more.
+            perDay = TimeSpan.FromDays(1).TotalSeconds * plan.RateHz * (10 + (2 * plan.Channels.Count));
+            waits = _saved.Current is { IsLive: false } current ? perDay * Math.Max(0, (_time.GetUtcNow() - current.StartedAt).TotalDays) : 0;
+        }
+
+        var hadNoRoom = _hasNoRoom;
+        _hasNoRoom = _saved.Plan is not null && free < RoomToWork + waits;
+        var trouble = _hasNoRoom ? NoRoom
+            : _saved.Plan is not null && free < RoomToWork + waits + perDay
+                ? $"The disk of the computer has only {Bytes(free)} free. This recording needs up to {Bytes((long)perDay)} a day." : null;
+        lock (_lock)
+        {
+            _roomTrouble = trouble;
+        }
+
+        if (_hasNoRoom != hadNoRoom && _saved.Plan is not null)
+        {
+            Note(_hasNoRoom ? NoRoom : "The disk of the computer has room again.", isProblem: _hasNoRoom);
+        }
     }
 
     private DateTimeOffset? NextCollectionAt() =>

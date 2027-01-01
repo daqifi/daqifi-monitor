@@ -110,6 +110,14 @@ public sealed record RecordingRequest(IReadOnlyList<int> Channels, bool Digital,
     public long Mark { get; init; } = Board.MaxFileSize;
 }
 
+/// <summary>Where a board streams to, as it tells it.</summary>
+internal static class StreamTarget
+{
+    internal const int Usb = 0;
+    internal const int Wifi = 1;
+    internal const int Card = 2;
+}
+
 /// <summary>
 /// What a board tells about a stream while it runs. It does not tell the name of the file then. The mark is the largest
 /// file size that was set last. Null: the board did not tell it.

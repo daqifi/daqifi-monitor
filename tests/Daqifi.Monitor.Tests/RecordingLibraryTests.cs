@@ -109,6 +109,62 @@ public sealed class RecordingLibraryTests
         Assert.DoesNotContain(Directory.EnumerateFiles(library.Folder), f => f.EndsWith(".part", StringComparison.Ordinal) || f.EndsWith(".new", StringComparison.Ordinal));
     }
 
+    [Fact(DisplayName = "INV-152: The list has each change, and reads only what changed")]
+    public async Task The_list_has_each_change_and_reads_only_what_changed()
+    {
+        await using var setup = new TestSetup();
+        var library = setup.Library;
+        var writes = 0;
+        await AddAsync("a.bin", 1);
+        await AddAsync("b.bin", 2);
+        var first = library.Look();
+        Assert.Equal(["b.bin", "a.bin"], first.Recordings.Select(r => r.Name));
+        Assert.Equal(first.Mark, library.Look().Mark);
+
+        await AddAsync("c.bin", 3);
+        var second = library.Look();
+        Assert.Equal(["c.bin", "b.bin", "a.bin"], second.Recordings.Select(r => r.Name));
+        Assert.Same(first.Recordings[1], second.Recordings[2]);
+        Assert.NotEqual(first.Mark, second.Mark);
+
+        library.TakeHealth("a.bin", 1, CrcOf([1]), new RecordingHealth(HealthState.Gaps, "12 samples are missing."));
+        Age("a.bin");
+        var third = library.Look();
+        Assert.Equal("12 samples are missing.", third.Recordings[2].Health!.Text);
+
+        // As many bytes as before.
+        library.TakeHealth("a.bin", 1, CrcOf([1]), new RecordingHealth(HealthState.Gaps, "13 samples are missing."));
+        Assert.Equal("13 samples are missing.", library.Look().Recordings[2].Health!.Text);
+        Assert.NotEqual(third.Mark, library.Look().Mark);
+
+        // Another program holds a file for a moment. On Linux and Mac nothing can lock it, so its text is cut off instead.
+        var info = library.PathOf("c.bin") + ".info.json";
+        var text = File.ReadAllText(info);
+        File.WriteAllText(info, text[..10]);
+        Age("c.bin");
+        var partial = library.Look();
+        Assert.Equal(["b.bin", "a.bin"], partial.Recordings.Select(r => r.Name));
+        Assert.Equal(partial.Mark, library.Look().Mark);
+        File.WriteAllText(info, text);
+        File.SetLastWriteTimeUtc(info, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(writes - 1));
+        Assert.Equal(3, library.Look().Recordings.Count);
+        Assert.NotEqual(partial.Mark, library.Look().Mark);
+
+        // The owner deletes a file by hand.
+        File.Delete(library.PathOf("b.bin"));
+        Assert.Equal(["c.bin", "a.bin"], library.Look().Recordings.Select(r => r.Name));
+
+        async Task AddAsync(string name, byte content)
+        {
+            var info = new RecordingInfo { Name = name, CardPath = name, Size = 1, Crc32 = CrcOf([content]), DownloadedAt = new DateTimeOffset(2026, 1, content, 0, 0, 0, TimeSpan.Zero) };
+            await library.ReceiveAsync(info, new MemoryStream([content]), default);
+            Age(name);
+        }
+
+        // Each write has a time of its own, long ago.
+        void Age(string name) => File.SetLastWriteTimeUtc(library.PathOf(name) + ".info.json", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(writes++));
+    }
+
     private static string CrcOf(byte[] bytes) =>
         System.IO.Hashing.Crc32.HashToUInt32(bytes).ToString("X8", CultureInfo.InvariantCulture);
 }

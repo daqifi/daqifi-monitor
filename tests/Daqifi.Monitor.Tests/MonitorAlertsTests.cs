@@ -43,8 +43,7 @@ public sealed class MonitorAlertsTests
         // The file can't come to its place, as on a full disk.
         var inTheWay = setup.Library.PathOf(setup.Engine.View().Current!.Name);
         Directory.CreateDirectory(inTheWay);
-        setup.Board.CutConnection();
-        await Task.Delay(100);
+        await setup.CutConnectionAsync();
         await PassAsync(2);
         Assert.NotNull(setup.Engine.View().Problem);
         Assert.Empty(messages.Sent);
@@ -56,6 +55,34 @@ public sealed class MonitorAlertsTests
         Assert.Null(setup.Engine.View().Problem);
         Assert.Contains("all is well", messages.Sent[1]);
         Assert.Single(setup.Library.List());
+        folder.Delete(recursive: true);
+    }
+
+    [Fact(DisplayName = "INV-151: A disk with less room than the recording needs for a day is reported at once, and when it has room again")]
+    public async Task A_disk_that_is_nearly_full_is_reported_a_day_before()
+    {
+        await using var setup = new TestSetup();
+        var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
+        var messages = new Messages();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        var alerts = new MonitorAlerts(Path.Combine(folder.FullName, "alarms.json"), setup.Engine, messages, setup.Time);
+        async Task LookAsync(long free)
+        {
+            setup.FreeSpace = free;
+            await setup.PassAsync(TimeSpan.FromMinutes(1));
+            await alerts.WatchAsync(default);
+        }
+
+        // 2 inputs at 10 Hz need up to 12.1 MB a day, and 20 MB stay free.
+        await LookAsync(34_000_000);
+        Assert.Empty(messages.Sent);
+        await LookAsync(31_000_000);
+        await LookAsync(30_000_000);
+        Assert.Contains("31.0 MB free. This recording needs up to 12.1 MB a day", Assert.Single(messages.Sent));
+        await LookAsync(500_000_000);
+        Assert.Contains("room again", messages.Sent[1]);
+        Assert.Equal(2, messages.Sent.Count);
         folder.Delete(recursive: true);
     }
 

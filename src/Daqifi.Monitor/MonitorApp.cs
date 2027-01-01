@@ -27,11 +27,11 @@ public sealed record ValuesOffer(bool IsOn, int? Port, bool ForOthers);
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
     int Id, string Name, string? GivenName, string? Host, string? Problem, DateTimeOffset? LastSeenAt, RecordingPlan? Plan,
-    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent)
+    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent, string? RoomTrouble)
 {
     public static BoardLine Of(int id, string name, string? givenName, MonitorView? view, bool isSilent = false) => new(
         id, name, givenName, view?.Host, view?.Problem, view?.LastSeenAt, view?.Plan, view?.Activity, view?.CardTrouble,
-        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent);
+        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent, view?.RoomTrouble);
 }
 
 /// <summary>
@@ -301,14 +301,25 @@ public static class MonitorApp
         }
     }
 
+    /// <summary>
+    /// Whether the page that asks has this list already. The list of a year is 2 MB, and a page asks every 5 seconds. A
+    /// program that sends no mark always gets the list.
+    /// </summary>
+    internal static bool HasList(HttpContext context, RecordingList list) => context.Request.Headers["X-DAQiFi-Recordings"] == list.Mark;
+
     /// <param name="running">Not the token of the request: a phone that goes to sleep must not break off a stop or a download.</param>
     private static void MapApi(IEndpointRouteBuilder app, CancellationToken running)
     {
-        app.MapGet("/api/state", (Station station) => Results.Ok(new
+        app.MapGet("/api/state", (Station station, HttpContext context) =>
         {
-            Monitor = station.Engine.View(),
-            Recordings = station.Library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
-        }));
+            var list = station.Library.Look();
+            return Results.Ok(new
+            {
+                Monitor = station.Engine.View(),
+                RecordingsMark = list.Mark,
+                Recordings = HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
+            });
+        });
         app.MapPost("/api/board", (BoardAddress address, Station station, Fleet fleet) => DoAsync(() =>
             fleet.ConnectAsync(station, Checked(address.Host, address.Port), address.Port ?? BoardSession.DefaultPort, running)));
         app.MapPost("/api/start", (RecordingPlan plan, Station station) => DoAsync(() => station.Engine.StartAsync(plan, running)));

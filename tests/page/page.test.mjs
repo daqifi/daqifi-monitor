@@ -112,6 +112,16 @@ test('INV-080: the page says that the card failed and where the samples go', asy
   assert.match(await page.locator('#card-problem').textContent(), /No data reaches the SD card\. The samples come straight to the computer\. .*Data is missing\.$/);
 });
 
+test('INV-151: the page says that the disk of the computer is nearly full', async () => {
+  const text = 'The disk of the computer has only 31.0 MB free. This recording needs up to 12.1 MB a day.';
+  await change(m => {
+    m.plan = { channels: [0], rateHz: 10, collectEveryMinutes: 60 };
+    m.roomTrouble = text;
+  });
+  await page.goto(address);
+  await page.getByText(text).waitFor();
+});
+
 test('INV-100: a stream in doubt can be stopped only after a question', async () => {
   await change(() => {}, state => {
     const at = new Date().toISOString();
@@ -177,6 +187,18 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   await page.locator('#recordings li').last().getByRole('button', { name: 'View' }).click();
   await page.locator('.chart').nth(2).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test('INV-152: the page keeps its recordings when the monitor does not send them again', async () => {
+  await page.goto(address);
+  const shown = page.locator('#recordings li');
+  await shown.first().waitFor();
+  const count = await shown.count();
+  const next = page.waitForResponse('**/api/state');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal((await (await next).json()).recordings, null);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await shown.count(), count);
 });
 
 test('INV-110, INV-111: several boards are in a list, and a stop names its board', async () => {

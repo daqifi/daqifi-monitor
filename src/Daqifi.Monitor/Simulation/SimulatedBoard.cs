@@ -27,7 +27,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private readonly SortedDictionary<string, byte[]> _files = new(StringComparer.Ordinal);
     private readonly Queue<string> _errors = new();
     private readonly List<string> _commands = [];
-    private TcpListener _listener;
+    private Socket _listener;
     private Task _serving;
     private TcpClient? _client;
 
@@ -53,9 +53,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     {
         _time = time ?? TimeProvider.System;
         _bootedAt = _time.GetUtcNow() - TimeSpan.FromHours(1);
-        _listener = new TcpListener(IPAddress.Loopback, port);
-        _listener.Start();
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _listener = Bind(port);
+        _listener.Listen();
+        Port = ((IPEndPoint)_listener.LocalEndPoint!).Port;
         _serving = ServeAsync(_listener);
     }
 
@@ -295,29 +295,41 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The connection ends, and the board does not see it at once.</summary>
     public void CutConnection() => _client?.Dispose();
 
-    /// <summary>The board leaves the network.</summary>
+    /// <summary>The board leaves the network. It keeps its port, or another program could take it before the board comes back.</summary>
     public async Task GoOfflineAsync()
     {
-        _listener.Stop();
-        _client?.Dispose();
-        await _serving;
+        await StopServingAsync();
+        _listener = Bind(Port);
     }
 
     public void ComeBack()
     {
-        _listener = new TcpListener(IPAddress.Loopback, Port);
-        _listener.Start();
+        _listener.Listen();
         _serving = ServeAsync(_listener);
     }
 
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
-        await GoOfflineAsync();
+        await StopServingAsync();
         _stop.Dispose();
     }
 
-    private async Task ServeAsync(TcpListener listener)
+    private static Socket Bind(int port)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+        return socket;
+    }
+
+    private async Task StopServingAsync()
+    {
+        _listener.Dispose();
+        _client?.Dispose();
+        await _serving;
+    }
+
+    private async Task ServeAsync(Socket listener)
     {
         var clients = new List<Task>();
         while (true)
@@ -325,7 +337,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             TcpClient client;
             try
             {
-                client = await listener.AcceptTcpClientAsync(_stop.Token);
+                client = new TcpClient { Client = await listener.AcceptAsync(_stop.Token) };
             }
             catch (Exception e) when (e is SocketException or OperationCanceledException or InvalidOperationException)
             {

@@ -65,7 +65,8 @@ async function refresh() {
     let answer = await fetch('api/fleet');
     const boards = answer.ok ? await answer.json() : [];
     const board = Number(address ?? shown ?? boards[0]?.id);
-    if (answer.ok) answer = await fetch(`at/${board}/api/state`);
+    const before = shown === board ? state : null;
+    if (answer.ok) answer = await fetch(`at/${board}/api/state`, { headers: before?.recordingsMark ? { 'X-DAQiFi-Recordings': before.recordingsMark } : {} });
     if (answer.status === 404) {
       // Another page has removed this board. The next one must not take its place without a word.
       if (address !== chosenBoard()) return;
@@ -87,6 +88,8 @@ async function refresh() {
     }
     if (!answer.ok) throw new Error();
     const news = await answer.json();
+    // The monitor leaves out a list that the page has already.
+    news.recordings ??= before.recordings;
     // The owner can have chosen another board since the question.
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
@@ -138,10 +141,11 @@ function render() {
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button, #opcua-section button')) button.disabled = busy > 0 || lost;
 }
 
-const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
+const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && (b.cardTrouble || b.roomTrouble)));
 const doing = b => b.isSilent ? 'The monitor is silent' : b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
   : b.isInDoubt ? 'In use, perhaps by another program'
     : b.plan && b.cardTrouble ? 'The SD card is in trouble'
+    : b.plan && b.roomTrouble ? 'The disk of the computer is nearly full'
       : b.activity ? b.activity.text
         : b.plan ? ['Recording', b.plan.label].filter(Boolean).join(' · ')
           : b.isRecording ? 'Recording, started by another program' : b.streamsElsewhere ? 'In use by another program'
@@ -199,17 +203,49 @@ function renderWeb() {
   renderShares();
 }
 
+// What the board does at this moment, in the order of what matters most.
+function headline({ board, plan, current, activity, isUsb }) {
+  if (current?.isInDoubt) return 'In use, perhaps by another program';
+  if (plan && current?.isLive) return `Recording straight to the computer, over ${isUsb ? 'USB' : 'WiFi'}`;
+  if (plan && current) return 'Recording';
+  if (board?.recording) return 'Recording, started by another program';
+  if (board?.streamsElsewhere) return 'In use by another program';
+  if (plan) return 'Between two files';
+  if (activity) return 'Working';
+  return board ? 'Ready' : 'No contact yet';
+}
+
+function subline({ board, plan }) {
+  if (plan) {
+    const inputs = plan.channels.map(c => `AI${c}`).join(', ');
+    return [plan.label, `${inputs}${plan.digital ? ' and digital' : ''} at ${plan.rateHz} Hz`].filter(Boolean).join(' · ');
+  }
+  if (!board) return '';
+  return board.firmware ? `${board.model} with firmware ${board.firmware}` : board.model;
+}
+
+function boardFacts(m) {
+  const { board, plan, current } = m;
+  const live = !!current?.isLive;
+  const facts = [];
+  if (plan && current) facts.push(['This file since', when(current.startedAt)]);
+  if (live && m.liveRows != null) facts.push(['Samples in this file', m.liveRows.toLocaleString()]);
+  if (plan) facts.push([live ? 'Next file' : 'Next collection', m.nextCollectionAt ? when(m.nextCollectionAt) : 'when you ask']);
+  if (m.lastCollectedAt) facts.push(['Last collection', when(m.lastCollectedAt)]);
+  if (board && !board.isOld) facts.push(['Battery', `${board.batteryPercent} %`]);
+  if (m.space && !live) {
+    const left = plan ? m.space.free / (rowSize(plan.channels.length, plan.digital) * plan.rateHz) : null;
+    facts.push(['Free on the card', bytes(m.space.free) + (left && left < 30 * 86400 ? `, about ${length(left)}` : '')]);
+  }
+  return facts;
+}
+
 function renderBoard(m) {
-  const b = m.board;
-  const recording = !!(b?.recording || (m.plan && m.current && !m.current.isInDoubt));
-  const live = !!m.current?.isLive;
   const doubt = !!m.current?.isInDoubt;
-  $('headline').textContent = doubt ? 'In use, perhaps by another program' : m.plan && live ? `Recording straight to the computer, over ${m.isUsb ? 'USB' : 'WiFi'}` : m.plan && m.current ? 'Recording' : b?.recording ? 'Recording, started by another program'
-    : b?.streamsElsewhere ? 'In use by another program' : m.plan ? 'Between two files' : m.activity ? 'Working' : b ? 'Ready' : 'No contact yet';
-  const plan = m.plan;
-  $('subline').textContent = plan
-    ? [plan.label, `${plan.channels.map(c => `AI${c}`).join(', ')}${plan.digital ? ' and digital' : ''} at ${plan.rateHz} Hz`].filter(Boolean).join(' · ')
-    : b ? b.firmware ? `${b.model} with firmware ${b.firmware}` : b.model : '';
+  const live = !!m.current?.isLive;
+  const recording = !!(m.board?.recording || (m.plan && m.current && !doubt));
+  $('headline').textContent = headline(m);
+  $('subline').textContent = subline(m);
   say('problem', m.problem
     ? `${m.problem}${m.lastSeenAt ? ` Last contact ${when(m.lastSeenAt)}.` : ''}${recording && !live ? ' The board goes on recording to its card without the monitor.' : ''}`
     : null);
@@ -223,32 +259,25 @@ function renderBoard(m) {
       ? `The samples come straight to the computer. The card gets its next try ${when(trouble.detourUntil)}.`
       : 'The monitor started a new file on the card.'} Data is missing.`
     : null);
+  say('room-problem', m.plan && m.roomTrouble);
 
-  $('activity').hidden = !m.activity;
-  if (m.activity) {
-    const { text, done, total } = m.activity;
-    $('activity-text').textContent = total ? `${text}, ${bytes(done)} of ${bytes(total)}` : `${text}…`;
-    if (total) $('activity-bar').value = done / total;
-    else $('activity-bar').removeAttribute('value');
-  }
-
-  const facts = [];
-  if (plan && m.current) facts.push(['This file since', when(m.current.startedAt)]);
-  if (live && m.liveRows != null) facts.push(['Samples in this file', m.liveRows.toLocaleString()]);
-  if (plan) facts.push([live ? 'Next file' : 'Next collection', m.nextCollectionAt ? when(m.nextCollectionAt) : 'when you ask']);
-  if (m.lastCollectedAt) facts.push(['Last collection', when(m.lastCollectedAt)]);
-  if (b && !b.isOld) facts.push(['Battery', `${b.batteryPercent} %`]);
-  if (m.space && !live) {
-    const left = plan ? m.space.free / (rowSize(plan.channels.length, plan.digital) * plan.rateHz) : null;
-    facts.push(['Free on the card', bytes(m.space.free) + (left && left < 30 * 86400 ? `, about ${length(left)}` : '')]);
-  }
-  $('facts').replaceChildren(...facts.map(([name, value]) => {
+  renderActivity(m.activity);
+  $('facts').replaceChildren(...boardFacts(m).map(([name, value]) => {
     const pair = make('div');
     pair.append(make('dt', name), make('dd', value));
     return pair;
   }));
-  $('collect').hidden = !plan;
-  $('stop').hidden = !recording && !plan;
+  $('collect').hidden = !m.plan;
+  $('stop').hidden = !recording && !m.plan;
+}
+
+function renderActivity(activity) {
+  $('activity').hidden = !activity;
+  if (!activity) return;
+  const { text, done, total } = activity;
+  $('activity-text').textContent = total ? `${text}, ${bytes(done)} of ${bytes(total)}` : `${text}…`;
+  if (total) $('activity-bar').value = done / total;
+  else $('activity-bar').removeAttribute('value');
 }
 
 function renderInputs(count) {
