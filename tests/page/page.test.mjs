@@ -369,6 +369,26 @@ test('INV-137: the page names the files that InfluxDB refuses, and shows nothing
   assert.equal(await section.locator('#influx-refused').isVisible(), false);
 });
 
+test('INV-143: the page shows the MQTT broker and its trouble, and nothing without a broker', async () => {
+  const section = page.locator('#mqtt-section');
+  await page.goto(address);
+  await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
+  assert.equal(await section.isVisible(), false);
+
+  let mqtt = { host: 'broker.example.com:1883', isConnected: true, problem: null };
+  await page.route('**/api/mqtt', route => route.fulfill({ json: mqtt }));
+  await page.reload();
+  await section.getByText('connected', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  await section.getByText('broker.example.com:1883').waitFor();
+
+  mqtt = { ...mqtt, isConnected: false, problem: 'The broker does not accept the name and the password.' };
+  await page.reload();
+  await section.getByText('problem', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  await section.getByText('does not accept the name').waitFor();
+});
+
 test('INV-126: on another device the page shows that the values are on, and no button', async () => {
   await page.route('**/api/values', route => route.fulfill({ json: { isOn: true, port: 8789, forOthers: true, problem: null, canChange: false } }));
   await page.goto(address);

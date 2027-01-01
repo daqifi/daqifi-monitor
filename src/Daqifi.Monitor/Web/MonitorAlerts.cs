@@ -29,6 +29,9 @@ public sealed class MonitorAlerts
         _alarms = new Alarms(alerts, time, name ?? (() => null), () => _states, s => PrivateFile.Write(statePath, _states = s));
     }
 
+    /// <summary>The trouble that the owner was told of and that is not over, or null.</summary>
+    public string? Told => _states.Recording.Alerted ?? _states.Card.Alerted;
+
     public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "alerts.json");
 
     public Task WatchAsync(CancellationToken ct)

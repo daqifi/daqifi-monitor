@@ -13,6 +13,8 @@ public sealed record MonitorOptions
           --alerts           Ask for a webhook address, for example of Slack, and send a message there when
                              a recording is in trouble
           --influx           Ask for an InfluxDB, and send the samples of each finished recording there
+          --mqtt             Ask for an MQTT broker, for example of Home Assistant, and send the state of the
+                             boards there
           --demo             Use a simulated board and a folder of its own
 
         The web version, on a server:
@@ -36,6 +38,7 @@ public sealed record MonitorOptions
     public bool Demo { get; init; }
     public bool AlertSetup { get; init; }
     public bool InfluxSetup { get; init; }
+    public bool MqttSetup { get; init; }
     public bool Web { get; init; }
     public bool WebSetup { get; init; }
     public string? PublicName { get; init; }
@@ -72,6 +75,9 @@ public sealed record MonitorOptions
                     break;
                 case "--influx":
                     options = options with { InfluxSetup = true };
+                    break;
+                case "--mqtt":
+                    options = options with { MqttSetup = true };
                     break;
                 case "--web":
                     options = options with { Web = true };

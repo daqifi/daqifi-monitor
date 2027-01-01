@@ -1,0 +1,162 @@
+using System.Globalization;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
+using MQTTnet;
+using MQTTnet.Exceptions;
+using MQTTnet.Formatter;
+using MQTTnet.Protocol;
+
+namespace Daqifi.Monitor.Web;
+
+/// <summary>The broker that gets the state of the boards.</summary>
+/// <param name="Id">Tells this monitor from another one at the same broker. It stays the same for the same broker.</param>
+/// <param name="IsLeaving">The owner wants no MQTT any more, and the broker still has the boards.</param>
+public sealed record MqttSettings(string Address, string? User, string? Password, string Id, bool IsLeaving = false)
+{
+    public const string HomeAssistant = "homeassistant";
+
+    /// <summary>False for a file that somebody changed by hand, or that is broken. It must not end the monitor.</summary>
+    [JsonIgnore]
+    public bool IsUsable => IsAddress(Address) && !string.IsNullOrEmpty(Id) && Id.All(char.IsAsciiLetterOrDigit);
+
+    [JsonIgnore]
+    public string Topic => $"daqifi-monitor/{Id}";
+
+    /// <summary>Whether the monitor runs. The broker itself changes it when the connection is lost.</summary>
+    [JsonIgnore]
+    public string StatusTopic => $"{Topic}/status";
+
+    private bool IsSecure => new Uri(Address).Scheme == "mqtts";
+
+    public static bool IsAddress(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "mqtt" or "mqtts"
+        && uri.Host.Length > 0 && uri.UserInfo.Length == 0 && uri.PathAndQuery is "" or "/";
+
+    [JsonIgnore]
+    public string Host => string.Create(CultureInfo.InvariantCulture, $"{new Uri(Address).Host}:{Port}");
+
+    private int Port => new Uri(Address) is { Port: > 0 and var port } ? port : IsSecure ? 8883 : 1883;
+
+    public string BoardTopic(int board) => string.Create(CultureInfo.InvariantCulture, $"{Topic}/board/{board}");
+
+    public string DiscoveryTopic(int board) => string.Create(CultureInfo.InvariantCulture, $"{HomeAssistant}/device/daqifi_{Id}_{board}/config");
+
+    /// <param name="isTry">A short visit of the setup, beside a monitor that runs. A second client of the same name would end its connection.</param>
+    public MqttClientOptions ToOptions(bool isTry)
+    {
+        var options = new MqttClientOptionsBuilder()
+            .WithTcpServer(new Uri(Address).Host, Port)
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId($"daqifi-monitor-{Id}{(isTry ? "-setup" : "")}")
+            .WithCleanSession()
+            .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
+            .WithTimeout(TimeSpan.FromSeconds(10))
+            .WithTlsOptions(o => o.UseTls(IsSecure));
+        if (!string.IsNullOrEmpty(User))
+        {
+            options.WithCredentials(User, Password ?? "");
+        }
+
+        if (!isTry)
+        {
+            options.WithWillTopic(StatusTopic).WithWillPayload("offline").WithWillRetain().WithWillQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
+        }
+
+        return options.Build();
+    }
+
+    /// <summary>Connects, or says why not in words for the owner.</summary>
+    public async Task ConnectAsync(IMqttClient client, bool isTry, CancellationToken ct)
+    {
+        MqttClientConnectResult? answer;
+        try
+        {
+            answer = await client.ConnectAsync(ToOptions(isTry), ct);
+        }
+        catch (Exception e) when (e is MqttCommunicationException or OperationCanceledException or AuthenticationException && !ct.IsCancellationRequested)
+        {
+            throw new MonitorException($"{Host} can't be reached. {(e.InnerException ?? e).Message}");
+        }
+
+        if (answer.ResultCode != MqttClientConnectResultCode.Success)
+        {
+            throw new MonitorException(answer.ResultCode is MqttClientConnectResultCode.NotAuthorized or MqttClientConnectResultCode.BadUserNameOrPassword
+                ? "The broker does not accept the name and the password."
+                : $"The broker refused the connection: {answer.ResultCode}.");
+        }
+    }
+}
+
+/// <summary>Asks for the broker on the command line, like for InfluxDB.</summary>
+public static class MqttSetup
+{
+    public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "mqtt.json");
+
+    public static async Task RunAsync(MonitorOptions options, TextReader input, TextWriter output)
+    {
+        string Ask(string question)
+        {
+            output.Write(question);
+            return input.ReadLine()?.Trim() ?? "";
+        }
+
+        MqttSettings? before = null;
+        try
+        {
+            before = PrivateFile.Read<MqttSettings>(SettingsPath(options)) is { IsUsable: true } saved ? saved : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // The new settings take its place.
+        }
+
+        var address = Ask("Address of the MQTT broker, for example mqtt://homeassistant.local:1883, or mqtts:// with TLS (empty to send nothing): ");
+        if (address.Length == 0)
+        {
+            if (before is null)
+            {
+                File.Delete(SettingsPath(options));
+            }
+            else
+            {
+                PrivateFile.Write(SettingsPath(options), before with { IsLeaving = true });
+            }
+
+            output.WriteLine("\nAt its next start, the monitor takes its boards out of the broker and of Home Assistant. Then it sends nothing there.");
+            return;
+        }
+
+        if (!MqttSettings.IsAddress(address))
+        {
+            throw new MonitorException("The address has to look like mqtt://name:1883 or mqtts://name:8883, without a user name in it.");
+        }
+
+        var uri = new Uri(address);
+        if (uri.Scheme == "mqtt" && !uri.IsLoopback)
+        {
+            output.WriteLine("This address has no TLS. The password and the values cross the network without encryption.");
+        }
+
+        var user = Ask("User name (empty for none): ");
+        var password = user.Length == 0 ? null : Ask("Password: ");
+        var settings = new MqttSettings(
+            address,
+            user.Length == 0 ? null : user,
+            password,
+            before is not null && before.Address == address ? before.Id : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4)));
+        using var client = new MqttClientFactory().CreateMqttClient();
+        try
+        {
+            await settings.ConnectAsync(client, isTry: true, default);
+        }
+        catch (MonitorException e)
+        {
+            throw new MonitorException($"{e.Message} Nothing was changed.");
+        }
+
+        await client.DisconnectAsync();
+        PrivateFile.Write(SettingsPath(options), settings);
+        output.WriteLine($"\nThe broker accepts the monitor. From its next start, it sends the state of the boards there, under {settings.Topic}.");
+    }
+}

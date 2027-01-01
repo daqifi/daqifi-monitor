@@ -85,6 +85,9 @@ public sealed class Fleet : BackgroundService
     /// <summary>In the order in which they were added. There is always at least one.</summary>
     public IReadOnlyList<Station> Stations => _stations;
 
+    /// <summary>The numbers of the boards that the owner removed.</summary>
+    public IReadOnlyList<int> Removed => _saved.Boards.Where(s => s.IsRemoved).Select(s => s.Id).ToList();
+
     /// <summary>For the server.</summary>
     public NamedFleet Named => _saved.Named();
 

@@ -559,4 +559,49 @@ storyline "Show the values in other programs" after "Go on when the card fails" 
   slice "Unsent Files after a sending" {
     view Unsent Files again from "Samples Sent"
   }
+
+  slice "Set Up MQTT" {
+    ui Command Line @Owner
+    command Set Up MQTT note "slices/set-up-mqtt.md" {
+      "address of the broker"?
+      "name and password"?
+    }
+    event MQTT Set Up @Recording {
+      "address of the broker"?
+    }
+  }
+
+  slice "Show Broker" {
+    view Broker from "MQTT Set Up" note "slices/set-up-mqtt.md" {
+      "address of the broker"
+    }
+    ui Monitor Page @Owner
+  }
+
+  slice "Find News" {
+    view News from "MQTT Set Up", "Board Seen", "Recording Started", "Recording without Card Started" note "slices/send-values.md" {
+      "is recording"
+      "battery level"
+      file
+    }
+  }
+
+  slice "Send Values" {
+    processor Value Sender from "News"
+    command Send Values note "slices/send-values.md" {
+      "is recording"
+      "battery level"
+      file
+    }
+    event Values Sent @Recording {
+      "is recording"
+      "battery level"
+      file
+      time assigned
+    }
+  }
+
+  slice "News after a message" {
+    view News again from "Values Sent"
+  }
 }

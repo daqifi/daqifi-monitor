@@ -1,0 +1,265 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
+using Daqifi.Monitor.Simulation;
+using Daqifi.Monitor.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using MQTTnet;
+using MQTTnet.Protocol;
+using MQTTnet.Server;
+
+namespace Daqifi.Monitor.Tests;
+
+/// <summary>A monitor with a simulated board, and a broker with a password.</summary>
+public sealed class MqttTests : IAsyncLifetime
+{
+    private const string Password = "right-password";
+
+    private readonly string _folder = Directory.CreateTempSubdirectory("monitor-mqtt-").FullName;
+    private readonly SimulatedBoard _board = new();
+    private readonly int _port = ValuesTests.FreePort();
+    private readonly ConcurrentQueue<(string Topic, string Text, bool IsKept)> _messages = new();
+    private readonly ConcurrentQueue<string> _subscriptions = new();
+    private MqttServer _broker = null!;
+    private WebApplication _app = null!;
+
+    private Fleet Fleet => _app.Services.GetRequiredService<Fleet>();
+
+    private MonitorEngine Engine => Fleet.Stations[0].Engine;
+
+    private MqttView View => _app.Services.GetRequiredService<MqttSender>().View;
+
+    private string SettingsPath => Path.Combine(_folder, "mqtt.json");
+
+    private MqttSettings Settings => PrivateFile.Read<MqttSettings>(SettingsPath)!;
+
+    public async Task InitializeAsync()
+    {
+        await StartBrokerAsync();
+        await StartAsync();
+        await Fleet.ConnectAsync(Fleet.Stations[0], "127.0.0.1", _board.Port, default);
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _app.DisposeAsync();
+        await _board.DisposeAsync();
+        _broker.Dispose();
+        Directory.Delete(_folder, recursive: true);
+    }
+
+    [Theory(DisplayName = "INV-138: A setup that does not work says why, and keeps the earlier one")]
+    [InlineData("mqtt://localhost:1", Password, "can't be reached")]
+    [InlineData(null, "wrong", "does not accept the name")]
+    [InlineData("localhost:1883", Password, "has to look like")]
+    [InlineData("mqtt://me:secret@localhost", Password, "without a user name")]
+    public async Task A_setup_that_does_not_work_says_why(string? address, string password, string reason)
+    {
+        await SetUpAsync();
+        var before = await File.ReadAllTextAsync(SettingsPath);
+
+        var fault = await Assert.ThrowsAsync<MonitorException>(() => SetUpAsync(address, password));
+
+        Assert.Contains(reason, fault.Message);
+        Assert.Equal(before, await File.ReadAllTextAsync(SettingsPath));
+    }
+
+    [Fact(DisplayName = "INV-139, INV-140, INV-141: With the card, the state is there without voltages, and the monitor subscribes to nothing")]
+    public async Task With_the_card_the_state_is_there_without_voltages()
+    {
+        await ConnectAsync();
+        await Engine.StartAsync(TestSetup.Plan(), default);
+
+        await TestSetup.Eventually(() => State().GetProperty("recording").ValueKind == JsonValueKind.True);
+
+        var state = State();
+        Assert.True(state.GetProperty("online").GetBoolean());
+        Assert.True(state.GetProperty("wanted").GetBoolean());
+        Assert.False(state.GetProperty("live").GetBoolean());
+        Assert.Equal(87, state.GetProperty("battery").GetInt32());
+        Assert.Equal("online", Kept(Settings.StatusTopic));
+        Assert.DoesNotContain(_messages, m => m.Topic.EndsWith("/values", StringComparison.Ordinal));
+        Assert.DoesNotContain(_messages, m => m.Text.Contains(_board.SerialNumber.ToString("X16"), StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(_subscriptions);
+    }
+
+    [Fact(DisplayName = "INV-141, INV-142: Live samples bring the inputs to Home Assistant, and other inputs replace them")]
+    public async Task Live_samples_bring_the_inputs_to_home_assistant()
+    {
+        await ConnectAsync();
+        await Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true, Channels = [5, 0], Digital = true }, default);
+        await TestSetup.Eventually(() => Values() is not null);
+
+        var values = Values()!.Value;
+        Assert.Equal(["AI0", "AI5", "DIO0"], values.EnumerateObject().Select(v => v.Name).Take(3));
+        Assert.Equal(18, values.EnumerateObject().Count());
+        Assert.InRange(values.GetProperty("AI5").GetDouble(), 0.1, 5);
+        Assert.Null(Kept(Settings.BoardTopic(1) + "/values"));
+        Assert.Equal(["AI0", "AI5"], Inputs("sensor", "ai"));
+        Assert.Equal(16, Inputs("binary_sensor", "dio").Count);
+
+        // Without a recording, the last inputs stay there, and are not available.
+        await Engine.StopAsync(default);
+        await TestSetup.Eventually(() => !State().GetProperty("live").GetBoolean());
+        await RestartAsync();
+        Assert.Equal(["AI0", "AI5"], Inputs("sensor", "ai"));
+
+        await Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true, Channels = [3] }, default);
+        await TestSetup.Eventually(() => Inputs("sensor", "ai") is ["AI3"]);
+        Assert.Empty(Inputs("binary_sensor", "dio"));
+    }
+
+    [Fact(DisplayName = "INV-142: A new name does not make a second board, and a board that is removed goes")]
+    public async Task A_board_that_is_removed_goes()
+    {
+        await ConnectAsync();
+        await Fleet.RenameAsync(Fleet.Stations[0], "Wet \"lab\"", default);
+
+        await TestSetup.Eventually(() => Device().GetProperty("device").GetProperty("name").GetString() == "Wet \"lab\"");
+        Assert.Equal($"daqifi_{Settings.Id}_1", Device().GetProperty("device").GetProperty("identifiers")[0].GetString());
+        Assert.Single(_messages.Select(m => m.Topic).Where(t => t.StartsWith("homeassistant/", StringComparison.Ordinal)).Distinct());
+
+        await using var other = new SimulatedBoard { SerialNumber = 99 };
+        var added = await Fleet.AddAsync("127.0.0.1", other.Port, "Other", default);
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is not null);
+        await Fleet.RemoveAsync(added, default);
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is null && Kept(Settings.BoardTopic(added.Id)) is null);
+        Assert.NotNull(Kept(Settings.DiscoveryTopic(1)));
+    }
+
+    [Fact(DisplayName = "INV-140: The broker says that the monitor is offline, after an end and after a broken connection")]
+    public async Task The_broker_says_that_the_monitor_is_offline()
+    {
+        await ConnectAsync();
+        var status = Settings.StatusTopic;
+
+        // The connection breaks without a goodbye. The monitor connects again by itself.
+        await _broker.DisconnectClientAsync($"daqifi-monitor-{Settings.Id}", new MqttServerClientDisconnectOptions { ReasonCode = MqttDisconnectReasonCode.UnspecifiedError });
+        await TestSetup.Eventually(() => _messages.Any(m => m == (status, "offline", true)));
+        await TestSetup.Eventually(() => Kept(status) == "online");
+
+        await _app.StopAsync();
+        Assert.Equal("offline", Kept(status));
+    }
+
+    [Fact(DisplayName = "INV-143: A broker that is gone holds up nothing, and gets everything again")]
+    public async Task A_broker_that_is_gone_holds_up_nothing()
+    {
+        await ConnectAsync();
+        await _broker.StopAsync();
+        _broker.Dispose();
+        await TestSetup.Eventually(() => View is { IsConnected: false, Problem: not null });
+
+        await Engine.StartAsync(TestSetup.Plan(), default);
+        Assert.True(Engine.View().Online);
+
+        await StartBrokerAsync();
+        await TestSetup.Eventually(() => View.IsConnected);
+        Assert.Equal("online", Kept(Settings.StatusTopic));
+        Assert.True(State().GetProperty("recording").GetBoolean());
+        Assert.NotNull(Kept(Settings.DiscoveryTopic(1)));
+    }
+
+    [Fact(DisplayName = "INV-138: An empty address takes the boards out of the broker, and then forgets it")]
+    public async Task An_empty_address_takes_the_boards_out()
+    {
+        await ConnectAsync();
+        await MqttSetup.RunAsync(new MonitorOptions { DataFolder = _folder }, new StringReader("\n"), new StringWriter());
+
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        await StartAsync();
+
+        await TestSetup.Eventually(() => !File.Exists(SettingsPath));
+        Assert.Empty(await _broker.GetRetainedMessagesAsync());
+        Assert.Null(View.Host);
+    }
+
+    [Theory(DisplayName = "INV-143: Broken settings do not end the monitor")]
+    [InlineData("{")]
+    [InlineData("{}")]
+    [InlineData("""{"address":"mqtt://localhost:99999","id":"a"}""")]
+    [InlineData("""{"address":"mqtt://localhost","id":"a/#"}""")]
+    public async Task Broken_settings_do_not_end_the_monitor(string content)
+    {
+        await File.WriteAllTextAsync(SettingsPath, content);
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        await StartAsync();
+
+        await TestSetup.Eventually(() => View.Problem is not null);
+
+        Assert.Contains("--mqtt", View.Problem);
+        await Task.Delay(200);
+        Assert.False(_app.Lifetime.ApplicationStopping.IsCancellationRequested);
+    }
+
+    private string? Kept(string topic) =>
+        _broker.GetRetainedMessagesAsync().GetAwaiter().GetResult().FirstOrDefault(m => m.Topic == topic)?.ConvertPayloadToString();
+
+    private JsonElement State() => JsonDocument.Parse(Kept(Settings.BoardTopic(1)) ?? "{}").RootElement;
+
+    private JsonElement Device() => JsonDocument.Parse(Kept(Settings.DiscoveryTopic(1))!).RootElement;
+
+    private JsonElement? Values() => _messages.LastOrDefault(m => m.Topic == Settings.BoardTopic(1) + "/values") is { Text: { } text } ? JsonDocument.Parse(text).RootElement : null;
+
+    /// <summary>The inputs that Home Assistant shows. One with nothing but a platform is taken out.</summary>
+    private List<string> Inputs(string platform, string start) => Device().GetProperty("components").EnumerateObject()
+        .Where(c => c.Name.StartsWith(start, StringComparison.Ordinal) && c.Value.GetProperty("platform").GetString() == platform && c.Value.TryGetProperty("name", out _))
+        .Select(c => c.Value.GetProperty("name").GetString()!)
+        .ToList();
+
+    private async Task ConnectAsync()
+    {
+        Assert.Contains("accepts the monitor", await SetUpAsync());
+        await RestartAsync();
+    }
+
+    private async Task RestartAsync()
+    {
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        _messages.Clear();
+        await StartAsync();
+        await TestSetup.Eventually(() => View.IsConnected && Engine.View().Online && State().GetProperty("online").GetBoolean());
+    }
+
+    private async Task<string> SetUpAsync(string? address = null, string password = Password)
+    {
+        var output = new StringWriter();
+        await MqttSetup.RunAsync(
+            new MonitorOptions { DataFolder = _folder }, new StringReader($"{address ?? $"mqtt://127.0.0.1:{_port}"}\nmonitor\n{password}\n"), output);
+        return output.ToString();
+    }
+
+    private async Task StartBrokerAsync()
+    {
+        var factory = new MqttServerFactory();
+        _broker = factory.CreateMqttServer(factory.CreateServerOptionsBuilder()
+            .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointBoundIPV6Address(IPAddress.None).WithDefaultEndpointPort(_port).Build());
+        _broker.ValidatingConnectionAsync += c =>
+        {
+            c.ReasonCode = c is { UserName: "monitor", Password: Password } ? MqttConnectReasonCode.Success : MqttConnectReasonCode.BadUserNameOrPassword;
+            return Task.CompletedTask;
+        };
+        _broker.InterceptingPublishAsync += p =>
+        {
+            _messages.Enqueue((p.ApplicationMessage.Topic, p.ApplicationMessage.ConvertPayloadToString() ?? "", p.ApplicationMessage.Retain));
+            return Task.CompletedTask;
+        };
+        _broker.ClientSubscribedTopicAsync += s =>
+        {
+            _subscriptions.Enqueue(s.TopicFilter.Topic);
+            return Task.CompletedTask;
+        };
+        await _broker.StartAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        _app = await MonitorApp.CreateAsync(
+            new MonitorOptions { Port = 0, DataFolder = _folder }, new ListFinder(), lookEvery: TimeSpan.FromMilliseconds(100), valuesEvery: TimeSpan.FromMilliseconds(50));
+        await _app.StartAsync();
+    }
+}

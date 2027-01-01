@@ -5,9 +5,10 @@ The monitor can give the state of your boards and their values to other programs
 | You want | Use |
 | --- | --- |
 | See how your boards are now, and get an alert | [Prometheus](#grafana-and-prometheus) |
+| See your boards in Home Assistant, Node-RED or another program with MQTT | [MQTT](#home-assistant-and-mqtt) |
 | Keep every sample in a database and draw it, also from the SD card | [InfluxDB](#influxdb) |
 
-You can use both at once.
+You can use all of them at once.
 
 ## Which values come when
 
@@ -90,3 +91,36 @@ If two monitors send to one bucket, give their boards different names. Otherwise
 A day of 16 inputs at 100 samples a second is 138 million values. Look at the limits of your InfluxDB before you send a fast recording. InfluxDB Cloud takes only so much in five minutes, and the monitor then waits as long as it is told.
 
 This was tested with InfluxDB 2. InfluxDB 3 has the same way to write, but the dashboard needs Flux, which InfluxDB 3 Core does not have.
+
+## Home Assistant and MQTT
+
+The monitor can send the state of your boards to an MQTT broker. Home Assistant then shows each board by itself, and other programs can read the same messages. The monitor only sends. No message to the broker can change anything on a board.
+
+![A board in Home Assistant, with its state and the voltages of three inputs](../.github/images/home-assistant.webp)
+
+1. You need an MQTT broker. In Home Assistant, install the app "Mosquitto broker", add the MQTT integration, and make a user for the monitor.
+2. On the computer of the monitor, run the [command for your computer](getting-started.md#5-get-a-message-when-something-is-wrong), but with `--mqtt` in place of `--alerts`.
+3. Enter the address, for example `mqtt://homeassistant.local:1883`, and the name and password of that user. The monitor tries them at once, and keeps nothing if they don't work. With `mqtts://`, the connection is encrypted, and the broker needs a certificate that this computer trusts.
+
+The boards are then in Home Assistant under "Settings", "Devices & services", "MQTT". You need Home Assistant 2024.11 or newer.
+
+Each board has its contact, its recording, its battery, the free space on its card, the time of the next collection, and "Trouble". That one is on for as long as the trouble lasts for which the monitor [sends you a message](getting-started.md#5-get-a-message-when-something-is-wrong), so you can use it in an automation. The voltages and digital inputs appear with your first recording to this computer, without the SD card. They are the newest sample every 10 seconds. While the board records to its card, they are not available.
+
+When the monitor stops or its computer loses power, all values become "unavailable". With a loss of power, that takes up to a minute.
+
+To stop, run the command again and leave the address empty. At its next start, the monitor takes its boards out of Home Assistant. Do the same before you change to another broker.
+
+### The topics
+
+`<monitor>` is a name of 8 characters, which the command shows, and `<board>` is the number of the board.
+
+| Topic | What it has |
+| --- | --- |
+| `daqifi-monitor/<monitor>/status` | `online` or `offline` |
+| `daqifi-monitor/<monitor>/board/<board>` | The state in JSON, at each change and at least once a minute. What the monitor does not know is `null`. |
+| `daqifi-monitor/<monitor>/board/<board>/values` | `{"AI0":1.25,"DIO0":true}`, every 10 seconds while the samples come straight to this computer |
+| `homeassistant/device/daqifi_<monitor>_<board>/config` | The description for Home Assistant |
+
+The broker keeps the newest message of each of these topics, except the values. Everyone who can write to the broker can send false messages in the name of the monitor, so give it a password.
+
+If your broker has rules for each user, the one of the monitor must be allowed to write to `daqifi-monitor/#` and `homeassistant/device/#`. It needs no right to read.
