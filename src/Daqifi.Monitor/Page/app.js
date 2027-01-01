@@ -40,7 +40,7 @@ async function ask(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw new Error(result.message ?? 'The monitor could not do that.');
+  if (!answer.ok) throw Object.assign(new Error(result.message ?? 'The monitor could not do that.'), { result });
   return result;
 }
 
@@ -326,7 +326,7 @@ function renderSensors(m) {
     const change = make('button', 'Change', { type: 'button', 'aria-label': `Change ${s.name}` });
     change.addEventListener('click', () => {
       fillSensor(s);
-      changing = s.input;
+      changing = s;
       $('sensor-name').focus();
     });
     const remove = make('button', 'Remove', { type: 'button', 'aria-label': `Remove ${s.name}` });
@@ -340,7 +340,7 @@ function renderSensors(m) {
   });
 }
 
-let changing = null; // The input whose sensor the owner has in the form, to change it.
+let changing = null; // The sensor that the owner has in the form, to change it.
 
 // Writes a sensor into the form, or an empty one of its kind.
 function fillSensor({ input, name = '', unit, kind, calibratedOn, ...numbers }) {
@@ -551,23 +551,34 @@ $('sensor-kind').addEventListener('change', () => {
   fillSensor({ name: $('sensor-name').value, kind, unit: sensorKinds[kind].unit ?? (unit === 'V' ? '' : unit), calibratedOn: $('sensor-date').value });
 });
 fillSensor({ kind: 'twoPoints' });
+// The monitor saves it only if the input still has the sensor "before", or none. Another page may have set one up.
+async function saveSensor(sensor, before) {
+  try {
+    await ask(at('api/sensors'), { sensor, before });
+    return true;
+  } catch (e) {
+    if (!e.result?.isSensorChanged) throw e;
+    const { now } = e.result;
+    const question = now ? `AI${sensor.input} has the sensor ${now.name} (${now.unit}). Replace it with ${sensor.name} (${sensor.unit})?`
+      : `AI${sensor.input} has no sensor any more. Set up ${sensor.name} (${sensor.unit})?`;
+    return window.confirm(question) && saveSensor(sensor, now);
+  }
+}
 $('sensor-form').addEventListener('submit', e => {
   e.preventDefault();
-  const sensors = state.monitor.sensors ?? [];
-  const [input, name] = [Number($('sensor-input').value), $('sensor-name').value.trim()];
-  const before = sensors.find(s => s.input === input);
-  if (before && before.name !== name && changing !== input && !window.confirm(`AI${input} has the sensor ${before.name}. Replace it with ${name}?`)) return;
+  const input = Number($('sensor-input').value);
   act('sensors-answer', async () => {
-    await ask(at('api/sensors'), {
+    const isSaved = await saveSensor({
       input,
-      name,
+      name: $('sensor-name').value.trim(),
       unit: $('sensor-unit').value.trim(),
       kind: $('sensor-kind').value,
       calibratedOn: $('sensor-date').value || null,
       ...Object.fromEntries([...document.querySelectorAll('#sensor-numbers input')].map(box => [box.dataset.key, Number(box.value)])),
-    });
-    // Go on with the next input without a sensor, so that the next sensor does not replace this one.
-    const used = [input, ...sensors.map(s => s.input)];
+    }, changing?.input === input ? changing : null);
+    if (!isSaved) return;
+    // Go on with the next input without a sensor.
+    const used = [input, ...(state.monitor.sensors ?? []).map(s => s.input)];
     const count = $('sensor-input').childElementCount;
     const next = Array.from({ length: count }, (_, i) => (input + 1 + i) % count).find(i => !used.includes(i));
     fillSensor({ kind: 'twoPoints', input: next });

@@ -67,6 +67,25 @@ public sealed class SensorTests
         Directory.Delete(setup.StatePath + ".new");
     }
 
+    [Fact(DisplayName = "INV-176: A sensor that another page set up in the meantime is not replaced")]
+    public async Task A_sensor_that_another_page_set_up_is_not_replaced()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        var valve = Oven() with { Name = "Valve" };
+        void Save(Sensor sensor, Sensor? before) => setup.Engine.SetSensor(sensor, now => now == before);
+        Save(Oven(), null);
+
+        Assert.Equal(Oven(), Assert.Throws<SensorChangedException>(() => Save(valve, null)).Now);
+        Assert.Throws<SensorChangedException>(() => Save(valve, Oven(top: 400)));
+        Assert.Equal("Oven 2", Assert.Single(setup.Engine.View().Sensors).Name);
+
+        Save(valve, Oven());
+        setup.Engine.RemoveSensor(valve.Input);
+        Assert.Null(Assert.Throws<SensorChangedException>(() => Save(Oven(), valve)).Now);
+        Assert.Empty(setup.Engine.View().Sensors);
+    }
+
     [Fact(DisplayName = "INV-158: A setup that has no answer is refused, and changes nothing")]
     public async Task A_setup_that_has_no_answer_is_refused()
     {

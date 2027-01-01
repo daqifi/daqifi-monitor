@@ -267,8 +267,10 @@ test('INV-176: the next sensor does not replace the one before it without a ques
   assert.equal(await input.inputValue(), '3', 'AI2 has a sensor already');
 
   await input.selectOption('AI2');
+  const asked = page.waitForEvent('dialog');
   await save('Valve');
-  assert.deepEqual(questions, ['AI2 has the sensor Tank. Replace it with Valve?']);
+  await asked;
+  assert.deepEqual(questions, ['AI2 has the sensor Tank (V). Replace it with Valve (V)?']);
   assert.equal(await name.inputValue(), 'Valve', 'what the owner typed is still there');
   assert.equal(await section.getByText('AI2: Tank (V)').count(), 1);
   answer = true;
@@ -282,8 +284,32 @@ test('INV-176: the next sensor does not replace the one before it without a ques
   await section.getByRole('button', { name: 'Save the sensor' }).click();
   await section.getByText('AI2: Main valve (V)').waitFor();
   assert.deepEqual(questions, []);
-  for (const each of ['Pump', 'Main valve']) await section.getByRole('button', { name: `Remove ${each}` }).click();
-  await section.getByText('Main valve').waitFor({ state: 'detached' });
+
+  // Another page changes the same sensor first. Neither page has the newest list when it saves.
+  const second = await browser.newPage();
+  await second.goto(address);
+  const other = second.locator('#sensors-section');
+  await other.locator('summary').click();
+  for (const each of [section, other]) await each.getByRole('button', { name: 'Change Main valve' }).click();
+  await second.route('**/api/state', route => route.abort());
+  await page.route('**/api/state', route => route.abort());
+  await other.getByLabel('Name', { exact: true }).fill('Drain');
+  const saved = second.waitForResponse('**/api/sensors');
+  await other.getByRole('button', { name: 'Save the sensor' }).click();
+  assert.equal((await saved).status(), 200);
+  answer = false;
+  await name.fill('Inlet');
+  const refused = page.waitForEvent('dialog');
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await refused;
+  assert.deepEqual(questions, ['AI2 has the sensor Drain (V). Replace it with Inlet (V)?']);
+  assert.equal(await name.inputValue(), 'Inlet');
+  await second.close();
+  await page.unroute('**/api/state');
+  await section.getByText('AI2: Drain (V)').waitFor();
+  answer = true;
+  for (const each of ['Pump', 'Drain']) await section.getByRole('button', { name: `Remove ${each}` }).click();
+  await section.getByText('AI2: Drain (V)').waitFor({ state: 'detached' });
 });
 
 test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
