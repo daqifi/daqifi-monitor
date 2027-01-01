@@ -26,6 +26,23 @@ public sealed class RecordingLibraryTests
         Assert.InRange(double.Parse(lines[1].Split(',')[1], CultureInfo.InvariantCulture), 0.1, 5);
     }
 
+    [Theory(DisplayName = "INV-027: The table has the offset of the recording, in whichever time zone the computer is")]
+    [InlineData("2026-11-01T01:30:00-06:00", "2026-11-01T01:30:00.0000000-06:00,")] // The hour that comes twice in autumn in Denver.
+    [InlineData("2026-11-01T01:30:00-07:00", "2026-11-01T01:30:00.0000000-07:00,")]
+    [InlineData("2026-07-01T12:00:00+05:45", "2026-07-01T12:00:00.0000000+05:45,")]
+    [InlineData("2026-07-01T12:00:00+00:00", "2026-07-01T12:00:00.0000000+00:00,")]
+    public async Task The_table_has_the_offset_of_the_recording(string firstSampleAt, string expected)
+    {
+        await using var setup = new TestSetup();
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2);
+        var info = setup.Library.Find("a.bin")! with { FirstSampleAt = DateTimeOffset.Parse(firstSampleAt, CultureInfo.InvariantCulture) };
+        using var table = new StringWriter();
+
+        await setup.Library.WriteCsvAsync(info, table, default);
+
+        Assert.StartsWith(expected, table.ToString().Split('\n')[1]);
+    }
+
     [Fact]
     public async Task The_picture_has_the_whole_recording()
     {
