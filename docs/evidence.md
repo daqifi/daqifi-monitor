@@ -99,6 +99,13 @@ Until version 0.4.0, the monitor could not prove on Windows that a recording was
 
 That test found a start that took more than 90 seconds. A service starts in the folder `/`, and .NET put a watch on every folder of the disk. The monitor now starts in less than a second there.
 
+On 2027-01-01, the package for Linux of version 0.5.0 (built from commit c54d795) went through the steps of the guides, on Ubuntu 24.04 with systemd in a container and with the simulated board:
+
+- It was installed over the published 0.4.0 during a recording to the card. The same recording went on, and its file was complete.
+- MQTT was set up with TLS, a password and a certificate from a private authority that this computer trusted, InfluxDB with a token, and OPC UA and the page for Prometheus were turned on. All four worked at once from the installed service.
+- After a recording to the card and two to the computer, InfluxDB had all 163,614 samples.
+- After a restart of the container all connections were back. After the package was removed and installed again, the recordings and the settings were still there.
+
 Not checked: a real board on Windows, on Linux or on a Raspberry Pi, a computer with a screen that goes to sleep, and the warnings of Windows and macOS for a program without a signature.
 
 ## Several boards
@@ -201,6 +208,18 @@ On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 and a build of t
 - Over WiFi at 100 samples a second, the monitor was killed during a recording to the computer and started again. The board still sent its samples, and the first look could not read its state. The second one could, and the next file began 65 seconds after the kill.
 - The same at 1,000 samples a second with 8 inputs, with a build that ends such a stream before its first question: no look could read the board, three times. The reason is in the bytes that the board sent then. At this rate, samples came between the pieces of all 10 answers, and at 100 a second in 1 of 5. Firmware 3.10.0 ends a WiFi stream by itself 60 seconds after its client left, and then the monitor went on. Since then the monitor takes the samples out first. It reads all 15 answers from the recorded bytes, and the simulated board mixes them in the same way. Tried with the real board after that, three times at 1,000 samples a second and once at 100: the next file began one second after the start of the monitor. The stream of another program at the same rate was left alone and went on.
 - Over WiFi at 1,000 samples a second, the first test had the switch 8 ms before the command, and 12.5 ms before it 18 seconds later. Nobody knows why. In a second test of 10 minutes it was 14 ms after the command at the start and 11 ms after it at the end, as two ordinary clocks differ.
+
+## All connections at once, for hours
+
+On 2027-01-01, on Linux, with three simulated boards and the real programs in containers (Mosquitto 2.1.4 with TLS and a password, InfluxDB 2.10.3, Home Assistant 2026.12.4, Prometheus 3.17.0, Grafana 13.4.1 and the Python client asyncua for OPC UA). One board recorded to its card, one straight to the computer, and one changed between both. For 5 hours and 17 minutes, a program disturbed them 137 times, one after the other: it stopped or froze the broker and InfluxDB, started Home Assistant and Prometheus again, cut connections, took boards off the network, and killed the monitor 12 times. The build changed three times during the run. The last 1 hour and 50 minutes ran with commit 45ea896, after an update during the recordings.
+
+- All 23,036,270 samples of the files were in InfluxDB, with the same time and volts. Between the first and the last time of each file, there were no others.
+- 70 seconds after each disturbance, Prometheus, the OPC UA client and the broker had new values again, and Home Assistant showed the boards.
+- The monitor used 191 to 263 MB of memory and 251 to 276 open files, with no growth over the hours.
+- Once, the monitor could not prove after a break that a recording was its own, and asked the owner. That is the rule, and a person had to answer.
+- When a connection broke during a recording straight to the computer, the next file began at the next look, up to a minute later (INV-076). In most cycles it was about 55 seconds.
+
+Not checked: real boards, and a run of days.
 
 ## Not known yet
 
