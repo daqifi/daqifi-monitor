@@ -39,6 +39,6 @@ em_cli coverage model/model.em --tests tests --include-ready --strict
 .github/check-citations.sh
 ```
 
-The SVG contains the text of the slice documents. Render it after every change to the model or a slice, and commit both together.
+The SVG is for your own look and stays out of Git. After each merge GitHub draws it again, on the branch [model-picture](https://github.com/daqifi/daqifi-monitor/blob/model-picture/model.svg).
 The page tests use the Chrome of your computer. Set `CHROME` to the path of another one.
 `em coverage` checks approved slices only. `check-citations.sh` checks that a test cites each invariant, also in a draft.
