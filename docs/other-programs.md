@@ -101,7 +101,7 @@ The monitor can send the state of your boards to an MQTT broker. Home Assistant 
 
 1. You need an MQTT broker. In Home Assistant, install the app "Mosquitto broker", add the MQTT integration, and make a user for the monitor.
 2. On the computer of the monitor, run the [command for your computer](getting-started.md#5-get-a-message-when-something-is-wrong), but with `--mqtt` in place of `--alerts`.
-3. Enter the address, for example `mqtt://homeassistant.local:1883`, and the name and password of that user. The monitor tries them at once, and keeps nothing if they don't work. With `mqtts://`, the connection is encrypted, and the broker needs a certificate that this computer trusts.
+3. Enter the address, for example `mqtt://homeassistant.local:1883`, and the name and password of that user. The monitor tries them at once, and keeps nothing if they don't work. With `mqtts://`, the connection is encrypted, and the broker needs a certificate that this computer trusts, for the name in the address. It can come from your own authority. The monitor does not ask whether the certificate was revoked.
 
 The boards are then in Home Assistant under "Settings", "Devices & services", "MQTT". You need Home Assistant 2024.11 or newer.
 

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Serialization;
 using MQTTnet;
 using MQTTnet.Exceptions;
@@ -52,7 +53,8 @@ public sealed record MqttSettings(string Address, string? User, string? Password
             .WithCleanSession()
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
             .WithTimeout(TimeSpan.FromSeconds(10))
-            .WithTlsOptions(o => o.UseTls(IsSecure));
+            // A private authority has no place to ask whether a certificate was revoked. Everything else about the certificate is checked.
+            .WithTlsOptions(o => o.UseTls(IsSecure).WithRevocationMode(X509RevocationMode.NoCheck));
         if (!string.IsNullOrEmpty(User))
         {
             options.WithCredentials(User, Password ?? "");
@@ -76,7 +78,9 @@ public sealed record MqttSettings(string Address, string? User, string? Password
         }
         catch (Exception e) when (e is MqttCommunicationException or OperationCanceledException or AuthenticationException && !ct.IsCancellationRequested)
         {
-            throw new MonitorException($"{Host} can't be reached. {(e.InnerException ?? e).Message}");
+            throw new MonitorException((e as AuthenticationException ?? e.InnerException) is AuthenticationException
+                ? $"The certificate of {Host} is not accepted. Check that this computer trusts the authority that signed it, that it is for the name {new Uri(Address).Host}, and that it has not expired."
+                : $"{Host} can't be reached. {(e.InnerException ?? e).Message}");
         }
 
         if (answer.ResultCode != MqttClientConnectResultCode.Success)
