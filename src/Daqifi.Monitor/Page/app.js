@@ -11,6 +11,7 @@ let alerts = null; // The server that gets the messages, and whether this device
 let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
 let shown = null; // The number of the board on the page.
+let visit = 0; // Goes up when the page goes to another board.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
 const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
@@ -552,16 +553,18 @@ $('sensor-kind').addEventListener('change', () => {
 });
 fillSensor({ kind: 'twoPoints' });
 // The monitor saves it only if the input still has the sensor "before", or none. Another page may have set one up.
-async function saveSensor(sensor, before) {
+// The owner can go to another board before the answer comes. Then there is no question, and its page stays as it is.
+async function saveSensor(sensor, before, url = at('api/sensors'), here = visit) {
   try {
-    await ask(at('api/sensors'), { sensor, before });
-    return true;
+    await ask(url, { sensor, before });
+    return visit === here;
   } catch (e) {
     if (!e.result?.isSensorChanged) throw e;
+    if (visit !== here) return false;
     const { now } = e.result;
     const question = now ? `AI${sensor.input} has the sensor ${now.name} (${now.unit}). Replace it with ${sensor.name} (${sensor.unit})?`
       : `AI${sensor.input} has no sensor any more. Set up ${sensor.name} (${sensor.unit})?`;
-    return window.confirm(question) && saveSensor(sensor, now);
+    return window.confirm(question) && saveSensor(sensor, now, url, here);
   }
 }
 $('sensor-form').addEventListener('submit', e => {
@@ -748,6 +751,7 @@ function renderInflux() {
 }
 // Nothing of the board before may stay on the page.
 function clearPage() {
+  visit++;
   state = shown = null;
   showAll = false;
   opened.clear();

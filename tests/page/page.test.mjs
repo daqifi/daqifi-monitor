@@ -312,6 +312,53 @@ test('INV-176: the next sensor does not replace the one before it without a ques
   await section.getByText('AI2: Drain (V)').waitFor({ state: 'detached' });
 });
 
+for (const isTaken of [true, false]) {
+  test(`INV-176: a late answer, ${isTaken ? 'with a question' : 'after saving'}, does nothing on the page of another board`, async () => {
+    const post = (path, body) => fetch(`${address}/${path}`, {
+      method: 'POST', headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }).then(response => assert.ok(response.ok, path));
+    const first = (await (await fetch(`${address}/api/fleet`)).json())[0];
+    await page.route('**/api/fleet', route => route.fulfill({ json: [first, { ...first, id: first.id + 1, name: 'Greenhouse' }] }));
+    await page.route(`**/at/${first.id + 1}/api/state`, async route => route.fulfill({ response: await route.fetch({ url: `${address}/api/state` }) }));
+    await page.goto(address);
+    const section = page.locator('#sensors-section');
+    await section.locator('summary').click();
+    if (isTaken) await post('api/sensors', { sensor: { input: 2, name: 'Tank', unit: 'V', kind: 'voltage' } });
+
+    const [asked, questions] = [[], []];
+    page.on('dialog', dialog => {
+      questions.push(dialog.message());
+      return dialog.accept();
+    });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/sensors', async route => {
+      asked.push(new URL(route.request().url()).pathname);
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    await section.getByLabel('Input').selectOption('AI2');
+    await section.getByLabel('What is connected').selectOption('voltage');
+    await section.getByLabel('Name', { exact: true }).fill('Valve');
+    await section.getByRole('button', { name: 'Save the sensor' }).click();
+
+    await page.getByRole('link', { name: 'Greenhouse' }).click();
+    await page.locator('#fleet [aria-current]', { hasText: 'Greenhouse' }).waitFor();
+    await section.locator('summary').click();
+    await section.getByLabel('Input').selectOption('AI5');
+    const late = page.waitForResponse('**/api/sensors');
+    release();
+    assert.equal((await late).status(), isTaken ? 409 : 200);
+    await page.waitForTimeout(300);
+
+    assert.deepEqual(questions, []);
+    assert.deepEqual(asked, [`/at/${first.id}/api/sensors`]);
+    assert.equal(await section.getByLabel('Input').inputValue(), '5');
+    await post('api/no-sensor', { input: 2 });
+  });
+}
+
 test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
   await page.route('**/preview', async route => {
     const preview = await (await route.fetch()).json();
