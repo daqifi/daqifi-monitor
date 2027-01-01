@@ -242,6 +242,28 @@ On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of vers
 - With a disk that was read-only for 12 minutes, a recording of 8 inputs at 1,000 Hz went on on the card. Its file came 67 seconds after the disk took files again, with all 727,964 rows.
 - The last sample in the file was 1 to 5 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
+## A year of use
+
+On 2027-01-01, on Linux, with the simulated board and made-up files: 8,760 recordings of an hour each, with 3 inputs at 10 Hz. That is 4.7 GB for a year of one board. The small computer is a container with 15 % of one processor and 350 MB of memory. No real Raspberry Pi was tried.
+
+| | This computer, 4 processors | The small computer |
+| --- | --- | --- |
+| Start of the program | 0.8 s | 9 s |
+| First list after a start | 1.4 s | 23 s, or 32 s with four such boards |
+| Later questions of the page, every 5 seconds | 0.06 s | 0.3 to 0.5 s |
+| Chart of an hour | 0.3 s | 0.2 to 2.7 s |
+| Table of an hour | 0.4 s | 2 to 3 s |
+| Memory | 250 MB | 190 MB, or 300 MB with four such boards |
+
+An hour of 8 inputs at 1,000 Hz took 40 s for its chart and 66 s for its table of 529 MB on the small computer, with 138 MB of memory.
+
+Corrected after this measurement:
+
+- "Show all" held the page for 4.3 seconds, and on a browser slowed down six times for more than 30. Now it is 1.2 and 9 seconds.
+- The dates had no year, so a recording of last January looked like one of this January (INV-181).
+- The first sending of a year to InfluxDB wrote 4.8 GB to the disk, because the whole list of sent files was written after each file. Now it is 1.2 MB, and the sending of 8,760 short files took 10 seconds in place of 33.
+- A chart that was not open before could not be opened while the disk was full (INV-180).
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

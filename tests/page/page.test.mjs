@@ -173,6 +173,26 @@ test('INV-080: only a recording that was checked is called complete', async () =
   assert.equal(await page.getByText('Not checked for gaps').count(), 1);
 });
 
+test('INV-181: a list of more than a year has the year with its old dates, and opens whole', async () => {
+  await change(() => {}, state => {
+    const now = new Date();
+    state.recordings = Array.from({ length: 1000 }, (_, i) => {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12).toISOString();
+      return { name: `${i}.bin`, size: 1000, startedAt: at, downloadedAt: at, cardPath: `${i}.bin` };
+    });
+  });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Show all' }).click();
+  const rows = page.locator('#recordings li strong');
+  assert.equal(await rows.count(), 1000);
+  assert.match(await rows.first().textContent(), /^Today, /);
+  const old = new Date();
+  old.setDate(old.getDate() - 999);
+  assert.ok((await rows.last().textContent()).includes(String(old.getFullYear())));
+  const thisYear = `${new Date().getFullYear()}`;
+  assert.equal(await rows.filter({ hasText: thisYear }).count(), 0);
+});
+
 test('INV-040, INV-041: the list of the card comes after a warning, without the files that are here', async () => {
   await page.goto(address);
   await page.locator('#card-section summary').click();

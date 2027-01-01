@@ -42,6 +42,25 @@ public sealed class RecordingLibraryTests
         Assert.All(preview.Series, s => Assert.All(s.Low.Zip(s.High), v => Assert.True(v.First <= v.Second)));
     }
 
+    [Fact(DisplayName = "INV-180: A chart opens when the disk does not take its picture, and when the saved picture is broken")]
+    public async Task A_chart_opens_when_its_picture_can_not_be_kept()
+    {
+        await using var setup = new TestSetup();
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2);
+        var info = setup.Library.Find("a.bin")!;
+        var saved = setup.Library.PathOf($"a.bin.{info.Crc32}.preview.json");
+
+        // Nothing can be written over a folder.
+        Directory.CreateDirectory(saved + ".new");
+        Assert.Equal(2, (await setup.Library.GetPreviewAsync(info, default)).Rows);
+        Assert.False(File.Exists(saved));
+
+        Directory.Delete(saved + ".new");
+        await File.WriteAllTextAsync(saved, "{\"rows\": ");
+        Assert.Equal(2, (await setup.Library.GetPreviewAsync(info, default)).Rows);
+        Assert.Contains("\"rows\": 2", await File.ReadAllTextAsync(saved));
+    }
+
     [Theory(DisplayName = "INV-030: A name from the card stays in the folder")]
     [InlineData("DAQiFi/log_1.bin", "log_1.bin")]
     [InlineData("/DAQiFi/P001/log_1.bin", "P001_log_1.bin")]
