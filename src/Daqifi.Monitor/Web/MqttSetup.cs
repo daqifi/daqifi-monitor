@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -53,8 +54,9 @@ public sealed record MqttSettings(string Address, string? User, string? Password
             .WithCleanSession()
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
             .WithTimeout(TimeSpan.FromSeconds(10))
-            // A private authority has no place to ask whether a certificate was revoked. Everything else about the certificate is checked.
-            .WithTlsOptions(o => o.UseTls(IsSecure).WithRevocationMode(X509RevocationMode.NoCheck));
+            .WithTlsOptions(o => o.UseTls(IsSecure)
+                .WithRevocationMode(X509RevocationMode.Online)
+                .WithCertificateValidationHandler(c => IsAccepted(c.SslPolicyErrors, c.Chain?.ChainStatus ?? [])));
         if (!string.IsNullOrEmpty(User))
         {
             options.WithCredentials(User, Password ?? "");
@@ -68,18 +70,36 @@ public sealed record MqttSettings(string Address, string? User, string? Password
         return options.Build();
     }
 
+    /// <summary>
+    /// Whether the certificate of the broker is good. A private authority often has no place to ask whether a certificate was
+    /// revoked, so an unknown answer to that one question is no fault. A revoked certificate is refused, like any other fault.
+    /// </summary>
+    internal static bool IsAccepted(SslPolicyErrors errors, IReadOnlyCollection<X509ChainStatus> chain) => errors switch
+    {
+        SslPolicyErrors.None => true,
+        SslPolicyErrors.RemoteCertificateChainErrors => chain.Count > 0 && chain.All(s => (s.Status & ~NobodyKnows) == 0),
+        _ => false,
+    };
+
+    /// <summary>In a network without the internet, the question whether a certificate was revoked can take 15 seconds.</summary>
+    private static readonly TimeSpan _connectTimeout = TimeSpan.FromSeconds(30);
+
+    private const X509ChainStatusFlags NobodyKnows = X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation;
+
     /// <summary>Connects, or says why not in words for the owner.</summary>
     public async Task ConnectAsync(IMqttClient client, bool isTry, CancellationToken ct)
     {
         MqttClientConnectResult? answer;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(_connectTimeout);
         try
         {
-            answer = await client.ConnectAsync(ToOptions(isTry), ct);
+            answer = await client.ConnectAsync(ToOptions(isTry), limit.Token);
         }
         catch (Exception e) when (e is MqttCommunicationException or OperationCanceledException or AuthenticationException && !ct.IsCancellationRequested)
         {
             throw new MonitorException((e as AuthenticationException ?? e.InnerException) is AuthenticationException
-                ? $"The certificate of {Host} is not accepted. Check that this computer trusts the authority that signed it, that it is for the name {new Uri(Address).Host}, and that it has not expired."
+                ? $"The certificate of {Host} is not accepted. Check that this computer trusts the authority that signed it, that it is for the name {new Uri(Address).Host}, and that it has not expired or been revoked."
                 : $"{Host} can't be reached. {(e.InnerException ?? e).Message}");
         }
 

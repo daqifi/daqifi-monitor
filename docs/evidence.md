@@ -170,7 +170,7 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 - The monitor was killed. Three seconds later all values were unavailable. After its next start they were back.
 - After an empty address and a restart of the monitor, Home Assistant had no board of it any more, and the broker had no message.
 
-- Mosquitto with TLS, a password and a certificate from a private authority: the setup refused the broker until this computer trusted that authority, and named the certificate as the reason. After that it refused a wrong password and accepted the right one. An earlier build refused the trusted certificate too, because it asked whether the certificate was revoked.
+- Mosquitto with TLS, a password and a certificate from a private authority: the setup refused the broker until this computer trusted that authority, and named the certificate as the reason. After that it refused a wrong password and accepted the right one. An earlier build refused the trusted certificate too, because nobody could tell whether it was revoked. With a list of revoked certificates on a web server, Mosquitto was refused with a revoked certificate and accepted with a good one. When that server never answered, the setup took 15 seconds and accepted the broker.
 
 On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 over USB, the package of commit fe332a0 and a small broker without a password or TLS: live values arrived every 10 seconds, and a switched input followed within 2 seconds. There were no values after the recording or during one to the card. The monitor was back 10 seconds after the broker was started again. When the monitor was killed, the broker said offline within the same second.
 
