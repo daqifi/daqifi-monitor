@@ -31,7 +31,70 @@ public sealed record BoardStatus(
 /// What the board counted since the start of its stream. Bytes that the card refused can also be in
 /// <paramref name="WrittenBytes"/>, so that number alone does not prove that the card has them.
 /// </summary>
-public sealed record StreamCounters(long Samples, long LostSamples, long Bytes, long WrittenBytes, long LostBytes, long WriteErrors);
+public sealed record StreamCounters(long Samples, long LostSamples, long Bytes, long WrittenBytes, long LostBytes, long WriteErrors)
+{
+    /// <summary>How many samples were due, with the lost ones. Null: the board does not tell it.</summary>
+    public long? Ticks { get; init; }
+}
+
+/// <summary>
+/// Where a stream is on the counter of the board, which runs from the start of the board and which no stream resets. All
+/// samples of a stream have the same distance on it, so together with their number this tells where the stream began.
+/// </summary>
+/// <param name="Stamp">The counter at the last sample. It has 32 bits and begins again after about 102 s.</param>
+/// <param name="First">The smallest number of samples that the stream can have had then.</param>
+/// <param name="Last">The largest one. The board goes on between the questions.</param>
+/// <param name="PerSample">The counts from one sample to the next.</param>
+/// <param name="Hz">The counts in a second.</param>
+public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSample, uint Hz)
+{
+    /// <summary>
+    /// So much of the stream may pass during two looks. A stream that began less than this after ours could fit, so it has to
+    /// be clearly less than the time for which each start keeps its connection.
+    /// </summary>
+    public const double MostSeconds = 2;
+
+    /// <summary>After this time the counter begins again. A stream that began exactly so much later has the same values.</summary>
+    public TimeSpan Turn => TimeSpan.FromSeconds(4_294_967_296.0 / Hz);
+
+    /// <summary>At most about half a second passed during the questions, so this look and another one leave little open.</summary>
+    public bool IsNarrow => (Last - First - 1.0) * PerSample <= Hz / 2.0;
+
+    /// <summary>The time from an earlier moment of the same stream until this one, by the board.</summary>
+    public TimeSpan Since(StreamClock earlier) => TimeSpan.FromSeconds((double)(First - earlier.First) * PerSample / Hz);
+
+    /// <summary>
+    /// The same values with the numbers of samples that are still possible, when this can be a later moment of the same
+    /// stream. Null when it is another stream, or when the values are not exact enough.
+    /// </summary>
+    public StreamClock? After(StreamClock earlier)
+    {
+        if (PerSample == 0 || (PerSample, Hz) != (earlier.PerSample, earlier.Hz))
+        {
+            return null;
+        }
+
+        // The board reads its counter a little after the sample. On a real board that time changed by 0.3 µs at most.
+        var tolerance = Math.Min(Hz / 50_000, PerSample / 4);
+        var least = Math.Max(0, First - earlier.Last);
+        var most = Last - earlier.First;
+        if ((double)(most - least) * PerSample > MostSeconds * Hz)
+        {
+            return null;
+        }
+
+        for (var samples = least; samples <= most; samples++)
+        {
+            var off = unchecked((int)(Stamp - earlier.Stamp - (uint)(samples * PerSample)));
+            if (Math.Abs((long)off) <= tolerance)
+            {
+                return this with { First = Math.Max(First, earlier.First + samples), Last = Math.Min(Last, earlier.Last + samples) };
+            }
+        }
+
+        return null;
+    }
+}
 
 public sealed record CardFile(string Path, long Size)
 {
@@ -55,6 +118,9 @@ public sealed record StreamFacts(string Serial, int? Interface, long? Mark, long
 {
     /// <summary>The question that the board did not answer, for the log.</summary>
     public string? Refusal { get; init; }
+
+    /// <summary>Null: the board did not tell it.</summary>
+    public StreamClock? Clock { get; init; }
 }
 
 /// <summary>A file that came from the card. The checksum is of what arrived.</summary>
@@ -119,7 +185,49 @@ public sealed class Board(BoardSession session)
             refusal = e.Message;
         }
 
-        return new StreamFacts(session.Serial, streamInterface, mark, rate, counters) { Refusal = refusal };
+        return new StreamFacts(session.Serial, streamInterface, mark, rate, counters)
+        {
+            Refusal = refusal,
+            Clock = counters is null ? null : await GetStreamClockAsync(counters, ct),
+        };
+    }
+
+    /// <summary>
+    /// Where the stream is on the counter of the board. Null when the board does not tell it, as an early build of firmware
+    /// 3.10.0 during a recording, or any board over the connection that carries the stream.
+    /// </summary>
+    /// <param name="before">The counters, asked right before this.</param>
+    public async Task<StreamClock?> GetStreamClockAsync(StreamCounters before, CancellationToken ct)
+    {
+        try
+        {
+            if (before.Ticks is not > 0)
+            {
+                return null;
+            }
+
+            // Over WiFi some answers take a second. So many samples pass meanwhile that they can prove nothing, and then it asks again.
+            StreamClock? best = null;
+            for (var i = 0; i < 3 && best?.IsNarrow != true; i++)
+            {
+                var info = await GetInfoAsync(ct);
+                var after = await GetCountersAsync(ct);
+                if (info is not { TimestampTicksPerSample: > 0, TimestampFreq: > 0 } || !(after.Ticks >= before.Ticks))
+                {
+                    return null;
+                }
+
+                var clock = new StreamClock(info.MsgTimeStamp, before.Ticks.Value, after.Ticks.Value, info.TimestampTicksPerSample, info.TimestampFreq);
+                best = best is null || clock.Last - clock.First < best.Last - best.First ? clock : best;
+                before = after;
+            }
+
+            return best;
+        }
+        catch (BoardRefusedException)
+        {
+            return null;
+        }
     }
 
     private async Task<long?> AskNumberAsync(string question, CancellationToken ct) =>
@@ -247,7 +355,10 @@ public sealed class Board(BoardSession session)
             Of("TotalBytesStreamed"),
             Of("SdBytesWritten"),
             Of("SdDroppedBytes"),
-            Of("SdWriteErrors"));
+            Of("SdWriteErrors"))
+        {
+            Ticks = values.TryGetValue("TimerISRCalls", out var ticks) ? ticks : null,
+        };
     }
 
     /// <summary>The last thing that the board noted about its card, or nothing. Reading its log empties it.</summary>

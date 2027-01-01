@@ -17,6 +17,12 @@ public sealed record RecordingPlan
     /// <summary>Whether the samples come straight to this computer. The board does not use its card then.</summary>
     public bool WithoutCard { get; init; }
 
+    /// <summary>
+    /// Whether the clock may prove the recording after a restart of the computer. A wrong clock can then, in a rare case, end a
+    /// recording of another program, so the owner has to allow it. A plan of an older version has it off.
+    /// </summary>
+    public bool GoesOnAfterRestart { get; init; }
+
     /// <summary>What is wrong with the plan, or null.</summary>
     public string? FindFault(int analogChannels) => this switch
     {
@@ -52,6 +58,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     /// <summary>Set on the board before the start. A stream with another mark is not this recording. Null: a later stream has replaced it.</summary>
     public long? Mark { get; init; }
 
+    /// <summary>The choice of its plan. A stop removes the plan before it looks at the stream.</summary>
+    public bool GoesOnAfterRestart { get; init; }
+
     /// <summary>Where its stream goes: 0 is USB, 1 is WiFi, 2 is the SD card.</summary>
     public int Interface { get; init; }
 
@@ -60,6 +69,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 
     /// <summary>When that was.</summary>
     public Moment? Seen { get; init; }
+
+    /// <summary>Where its stream was on the counter of the board then. Null: the board did not tell it.</summary>
+    public StreamClock? Clock { get; init; }
 
     /// <summary>The board streams, but nothing proves that it is this recording. The monitor does not touch it then.</summary>
     public bool IsInDoubt { get; init; }

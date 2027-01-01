@@ -73,6 +73,28 @@ public sealed record RunTime(string Start, TimeSpan Passed)
     private const int LinuxBootTime = 7;
     private const int MacMonotonicRaw = 4;
 
+    /// <summary>
+    /// Whether the system says that its clock follows a time server. Linux forgets that at each start and when somebody sets
+    /// the clock, and also when the clock can be off by 16 s or more. Other systems are not asked, so there it is false.
+    /// </summary>
+    public static bool IsClockSynced()
+    {
+        try
+        {
+            // All zeros ask and change nothing. The answer is -1 for a failure and 5 for a clock without a time server.
+            return OperatingSystem.IsLinux() && adjtimex(new byte[512]) is >= 0 and < LinuxClockError;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private const int LinuxClockError = 5;
+
+    [DllImport("libc")]
+    private static extern int adjtimex(byte[] values);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct TimeSpec
     {
@@ -94,7 +116,8 @@ public sealed record RunTime(string Start, TimeSpan Passed)
 }
 
 /// <summary>A moment by the clock of the computer, which can be wrong, and by the time since its start.</summary>
-public sealed record Moment(DateTimeOffset At, RunTime? Run)
+/// <param name="IsSynced">The clock followed a time server, so it was right within 16 s.</param>
+public sealed record Moment(DateTimeOffset At, RunTime? Run, bool IsSynced = false)
 {
     /// <summary>
     /// How long ago an earlier moment was, or null when that is not certain. The longer of both times: a virtual

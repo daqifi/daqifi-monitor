@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -222,12 +223,336 @@ public class OwnStreamTests
         await AssertNothingEndsItAsync(setup, stops);
     }
 
-    [Theory(DisplayName = "INV-099, INV-100: After a restart of the computer the recording goes on, and the owner can stop it")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task After_a_restart_of_the_computer_the_owner_decides(bool isUsb)
+    [Theory(DisplayName = "INV-099, INV-123: After a restart of the computer the monitor knows its own recording")]
+    [InlineData(false, 36_000)]
+    [InlineData(true, 36_000)]
+    [InlineData(false, 3)]
+    [InlineData(false, 777)]
+    public async Task After_a_restart_of_the_computer_the_monitor_knows_its_own_recording(bool isUsb, int seconds)
     {
         await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(TimeSpan.FromSeconds(seconds));
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+        await setup.PassAsync(_minute);
+
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+
+        // And again, from the values of the look after the restart.
+        setup.Time.RestartComputer();
+        setup.Restart();
+        await setup.StopAsync();
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: After a restart of the computer, a recording that replaced ours without a stop is not ours")]
+    [InlineData(3)]
+    [InlineData(102)]
+    [InlineData(3_600)]
+    public async Task A_recording_that_replaced_ours_without_a_stop_is_not_ours(int seconds)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(TimeSpan.FromSeconds(seconds));
+        setup.Board.StreamTo(2);
+        setup.Time.Pass(10 * _hour);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops: true);
+    }
+
+    [Fact(DisplayName = "INV-099, INV-123: After 20 hours without a look, the monitor knows a recording that it saw for a moment")]
+    public async Task After_20_hours_the_monitor_knows_a_recording_that_it_saw_for_a_moment()
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Restart();
+        setup.Time.Pass(20 * _hour);
+
+        await setup.StopAsync();
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: A recording that began exactly one or more turns of the board's counter after ours is not ours")]
+    [InlineData(1, 60, true, true)]
+    [InlineData(1, 60, true, false)]
+    [InlineData(1, 60, false, true)]
+    [InlineData(1, 60, false, false)]
+    [InlineData(3, 36_000, true, true)]
+    [InlineData(1, 1_000_000, true, true)]
+    public async Task A_recording_one_turn_of_the_counter_later_is_not_ours(int turns, int seconds, bool restarts, bool stops)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        var start = setup.Time.GetUtcNow();
+        setup.Started = () => start = setup.Time.GetUtcNow();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        setup.Engine.Dispose();
+        var turn = TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000);
+        setup.Time.Skip(start + (turns * turn) - setup.Time.GetUtcNow());
+        setup.Board.StreamTo(2);
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+        if (restarts)
+        {
+            setup.Time.RestartComputer();
+        }
+
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops);
+    }
+
+    [Theory(DisplayName = "INV-123: With a wrong clock after a restart the recording goes on, and with the right one the monitor knows it")]
+    [InlineData(-36_000)]
+    [InlineData(300)]
+    [InlineData(90_000_000)]
+    [InlineData(0)]
+    public async Task With_a_wrong_clock_the_monitor_waits_for_the_right_one(int off)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Time.Pass(_minute);
+        setup.Time.IsSynced = false;
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.True(setup.Board.Streaming);
+
+        // The network tells the computer the time.
+        setup.Time.IsSynced = true;
+        setup.Time.Off = TimeSpan.Zero;
+        await setup.PassAsync(_minute);
+
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        await setup.StopAsync();
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: With a clock that is wrong by just the missing time, a recording that began one turn later is not ours")]
+    [InlineData(40_000, -60, false, false)]
+    [InlineData(60, -95, false, false)]
+    [InlineData(60, 102, false, false)]
+    [InlineData(40_000, -60, false, true)]
+    [InlineData(40_000, -60, true, false)]
+    [InlineData(40_000, -32, true, true)]
+    public async Task With_a_clock_wrong_by_the_missing_time_a_recording_one_turn_later_is_not_ours(
+        int seconds, int off, bool wasSynced, bool isSynced)
+    {
+        foreach (var what in new[] { "collection", "stop", "collect now" })
+        {
+            await using var setup = new TestSetup();
+            await setup.ConnectAsync();
+            setup.Time.IsSynced = wasSynced;
+            var start = setup.Time.GetUtcNow();
+            setup.Started = () => start = setup.Time.GetUtcNow();
+            await setup.Engine.StartAsync(TestSetup.Plan(), default);
+            setup.Engine.Dispose();
+            setup.Time.Skip(start + TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000) - setup.Time.GetUtcNow());
+            setup.Board.StreamTo(2);
+            setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+            setup.Time.Off = TimeSpan.FromSeconds(off);
+            setup.Time.IsSynced = isSynced;
+            setup.Time.RestartComputer();
+            setup.Restart();
+
+            if (what == "collection")
+            {
+                var before = setup.Board.Commands.Count;
+                await setup.PassAsync(TimeSpan.Zero);
+                await setup.PassAsync(_hour);
+
+                Assert.True(setup.Board.Streaming);
+                Assert.True(setup.Engine.View().Current!.IsInDoubt);
+                Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+            }
+            else
+            {
+                await AssertNothingEndsItAsync(setup, stops: what == "stop");
+            }
+        }
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: A recording one turn later is not ours when both clocks of the computer and the board's own are as wrong as they can be")]
+    [InlineData(80_000, 14, 30)]
+    [InlineData(47_000, 16, 23)]
+    [InlineData(10_000, 16, 5)]
+    public async Task With_all_errors_together_a_recording_one_turn_later_is_not_ours(int seconds, int off, int boardAhead)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        var start = setup.Time.GetUtcNow();
+        setup.Started = () => start = setup.Time.GetUtcNow();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Engine.Dispose();
+        setup.Time.Skip(start + TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000) - setup.Time.GetUtcNow());
+        setup.Board.StreamTo(2);
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+        setup.Time.BoardAhead = TimeSpan.FromSeconds(boardAhead);
+        setup.Time.Off = TimeSpan.FromSeconds(-off);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+    }
+
+    [Theory(DisplayName = "INV-124: Without the choice of the owner, nothing ends a recording after a restart of the computer")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Without_the_choice_nothing_ends_a_recording_after_a_restart(bool isOldPlan)
+    {
+        foreach (var what in new[] { "collection", "stop", "collect now" })
+        {
+            await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan() with { GoesOnAfterRestart = false });
+            setup.Engine.Dispose();
+            if (isOldPlan)
+            {
+                var state = JsonNode.Parse(await File.ReadAllTextAsync(setup.StatePath))!;
+                Assert.True(state["plan"]!.AsObject().Remove("goesOnAfterRestart"));
+                Assert.True(state["current"]!.AsObject().Remove("goesOnAfterRestart"));
+                await File.WriteAllTextAsync(setup.StatePath, state.ToJsonString());
+            }
+
+            setup.Time.Pass(2 * _hour);
+            setup.Time.RestartComputer();
+            setup.Restart();
+            if (what == "collection")
+            {
+                var before = setup.Board.Commands.Count;
+                await setup.PassAsync(TimeSpan.Zero);
+                await setup.PassAsync(_hour);
+
+                Assert.True(setup.Board.Streaming);
+                Assert.True(setup.Engine.View().Current!.IsInDoubt);
+                Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+            }
+            else
+            {
+                await AssertNothingEndsItAsync(setup, stops: what == "stop");
+            }
+
+            await setup.Engine.StopAsync(default, isCertain: true);
+            await setup.PassAsync(TimeSpan.Zero);
+            Assert.Single(setup.Library.List());
+        }
+    }
+
+    [Theory(DisplayName = "INV-123: After 13 hours without a look and a restart, the clock proves nothing any more")]
+    [InlineData(13, false)]
+    [InlineData(14, true)]
+    public async Task After_a_long_time_and_a_restart_the_clock_proves_nothing(int hours, bool isInDoubt)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(hours * _hour);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        Assert.Equal(isInDoubt, setup.Engine.View().Current!.IsInDoubt);
+    }
+
+    [Theory(DisplayName = "INV-123: After a slow answer the monitor asks again, up to three times at one look")]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1_000, true)]
+    public async Task After_a_slow_answer_the_monitor_asks_again(int slowAnswers, bool isInDoubt)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Time.Pass(_minute);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+        setup.Board.StateTold = () =>
+        {
+            if (slowAnswers-- > 0)
+            {
+                setup.Time.Skip(TimeSpan.FromSeconds(3));
+            }
+        };
+
+        await setup.PassAsync(_minute);
+
+        Assert.Equal(isInDoubt, setup.Engine.View().Current!.IsInDoubt);
+        Assert.InRange(setup.Board.Commands.Skip(before).Count(c => c == "SYST:SYSInfoPB?"), 1, 4);
+    }
+
+    [Fact(DisplayName = "INV-123: A clock counts only when it followed a time server at the last look too")]
+    public async Task A_clock_counts_only_when_it_followed_a_time_server_at_the_last_look_too()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Time.IsSynced = false;
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        setup.Time.IsSynced = true;
+        setup.Time.Pass(_minute);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops: true);
+    }
+
+    [Fact(DisplayName = "INV-123: Only Linux is asked whether the clock follows a time server")]
+    public void Only_Linux_is_asked_whether_the_clock_follows_a_time_server() =>
+        Assert.True(OperatingSystem.IsLinux() || !RunTime.IsClockSynced());
+
+    // The counter of the board: 42 MHz, and 42,000 counts from one sample to the next.
+    [Theory(DisplayName = "INV-123: A starting stamp proves a stream only when the numbers of the board are exact enough")]
+    [InlineData(1_000, 0, 0, true)]
+    [InlineData(1_000, 840, 0, true)]
+    [InlineData(1_000, -840, 0, true)]
+    [InlineData(1_000, 841, 0, false)]
+    [InlineData(1_000, 21_000, 0, false)]
+    [InlineData(1_000, 42_000, 0, false)]
+    [InlineData(1_000, 42_000, 1, true)]
+    [InlineData(5_000_000_000, 0, 0, true)]
+    [InlineData(5_000_000_000, 42_000, 0, false)]
+    [InlineData(1_000, 0, 2_000, true)]
+    [InlineData(1_000, 0, 2_001, false)]
+    public void A_starting_stamp_needs_exact_numbers(long samples, int off, int spread, bool fits)
+    {
+        const uint PerSample = 42_000;
+        var earlier = new StreamClock(4_000_000_000, 5_000, 5_000, PerSample, 42_000_000);
+        var now = new StreamClock(
+            unchecked((uint)(4_000_000_000 + (samples * PerSample) + off)), 5_000 + samples, 5_000 + samples + spread, PerSample, 42_000_000);
+
+        Assert.Equal(fits, now.After(earlier) is not null);
+        Assert.Null((now with { PerSample = PerSample + 4 }).After(earlier));
+    }
+
+    [Fact(DisplayName = "INV-123: Each look that fits leaves fewer possible numbers of samples")]
+    public void Each_look_that_fits_leaves_fewer_possible_numbers()
+    {
+        // At the first look, 5,040 samples were right, and at the second one 65,010.
+        var first = new StreamClock(0, 5_000, 5_100, 42_000, 42_000_000);
+        var second = new StreamClock(unchecked((uint)((65_010L - 5_040) * 42_000)), 65_000, 65_120, 42_000, 42_000_000);
+
+        var known = second.After(first)!;
+
+        Assert.Equal((65_000, 65_070), (known.First, known.Last));
+    }
+
+    [Theory(DisplayName = "INV-099, INV-100, INV-123: Without a starting stamp the recording goes on after a restart of the computer, and the owner can stop it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Without_a_starting_stamp_the_owner_decides(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
+        setup.Board.TellsStamps = false;
         await setup.PassAsync(_minute);
         setup.Time.RestartComputer();
         setup.Restart();

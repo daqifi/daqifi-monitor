@@ -78,6 +78,27 @@ test('INV-018: the form says how much a day needs and how long a collection paus
   assert.doesNotMatch(await estimate.textContent(), /pauses/);
 });
 
+test('INV-124: to go on after a restart is off until the owner chooses it, and the page names the risk', async () => {
+  const plans = [];
+  await page.route('**/api/start', route => {
+    plans.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto(address);
+  await page.getByText('New recording').waitFor();
+  const choice = page.getByRole('checkbox', { name: /Go on by itself after a restart/ });
+  assert.equal(await choice.isChecked(), false);
+  assert.match(await page.locator('#goes-on-text').textContent(), /it can stop the recording of another program/);
+  await page.locator('#start').click();
+  await page.waitForFunction(() => !document.getElementById('start').disabled);
+  await choice.check();
+  await page.locator('#start').click();
+  await page.waitForFunction(() => !document.getElementById('start').disabled);
+  assert.deepEqual(plans.map(p => p.goesOnAfterRestart), [false, true]);
+  await page.locator('#target').selectOption('computer');
+  assert.ok(await choice.isHidden());
+});
+
 test('INV-080: the page says that the card failed and where the samples go', async () => {
   await change(m => {
     m.plan = { channels: [0], rateHz: 10, collectEveryMinutes: 60 };

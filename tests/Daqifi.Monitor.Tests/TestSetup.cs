@@ -16,6 +16,12 @@ internal sealed class ManualTime : TimeProvider
     /// <summary>How far the clock of the computer is off.</summary>
     public TimeSpan Off { get; set; }
 
+    /// <summary>Whether the computer says that its clock follows a time server.</summary>
+    public bool IsSynced { get; set; } = true;
+
+    /// <summary>How far the clock of the board has run ahead.</summary>
+    public TimeSpan BoardAhead { get; set; }
+
     /// <summary>The time as it is, for the board.</summary>
     public TimeProvider Real => new RealTime(this);
 
@@ -49,7 +55,7 @@ internal sealed class ManualTime : TimeProvider
     {
         public override TimeZoneInfo LocalTimeZone => time.LocalTimeZone;
 
-        public override DateTimeOffset GetUtcNow() => time._now;
+        public override DateTimeOffset GetUtcNow() => time._now + time.BoardAhead;
     }
 }
 
@@ -98,7 +104,8 @@ internal sealed class TestSetup : IAsyncDisposable
     public RecordingLibrary Library { get; private set; }
     public MonitorEngine Engine { get; private set; }
 
-    public static RecordingPlan Plan(int? collectEvery = 60) => new() { Channels = [0, 5], RateHz = 10, CollectEveryMinutes = collectEvery, Label = "Greenhouse" };
+    /// <summary>With the choice to go on after a restart of the computer, so that the tests reach the checks behind it.</summary>
+    public static RecordingPlan Plan(int? collectEvery = 60) => new() { Channels = [0, 5], RateHz = 10, CollectEveryMinutes = collectEvery, Label = "Greenhouse", GoesOnAfterRestart = true };
 
     /// <summary>The monitor starts again: only what is on the disk is left.</summary>
     public void Restart()
@@ -178,6 +185,7 @@ internal sealed class TestSetup : IAsyncDisposable
             new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             Run = Time.Run,
+            IsClockSynced = () => Time.IsSynced,
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>
             {

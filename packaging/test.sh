@@ -118,9 +118,11 @@ if [ "$system" = windows ]; then
 
   say "An installation whose service can't start says so"
   net stop DAQiFiMonitor
-  python -m http.server 8787 --bind 127.0.0.1 >/dev/null 2>&1 &
+  python -m http.server 8787 --bind 127.0.0.1 >/dev/null &
   other=$!
-  sleep 2
+  # Its start can take longer than the one of the service, and then the service gets the port.
+  other_is_there() { curl -s --max-time 5 http://127.0.0.1:8787/ | grep -q 'Directory listing'; }
+  wait_for "the other program does not get the port" other_is_there
   if install "$new"; then fail "the installer says that all is well"; fi
   kill $other
   install "$new"

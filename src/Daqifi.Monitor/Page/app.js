@@ -267,6 +267,7 @@ function renderEstimate() {
   const every = Number($('every').value);
   // About 290 KB per second, measured by the firmware tests, and some seconds to stop and start.
   const withoutCard = $('target').value === 'computer';
+  $('restart-choice').hidden = withoutCard;
   const pause = every ? 5 + perSecond * every * 60 / 290e3 : 0;
   $('estimate').textContent = `About ${bytes(perSecond * 86400)} per day.`
     + (withoutCard ? ' While the monitor or the connection is down, nothing is recorded.' : every ? ` The recording pauses for about ${length(pause)} at each collection, because the board can't record and send at the same time.` : '');
@@ -431,6 +432,7 @@ $('start-form').addEventListener('submit', e => {
     channels: chosen(),
     digital: $('digital').checked,
     withoutCard: $('target').value === 'computer',
+    goesOnAfterRestart: $('goes-on').checked,
     rateHz: Number($('rate').value),
     collectEveryMinutes: $('every').value ? Number($('every').value) : null,
     label: $('label').value.trim() || null,
