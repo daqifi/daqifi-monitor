@@ -241,12 +241,84 @@ test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why',
   await section.getByText('AI1: Oven 2 (°C)').waitFor({ state: 'detached' });
 });
 
+test('INV-164, INV-168: a limit is set on the page, which says where the message goes and what is in it', async () => {
+  const save = body => fetch(`${address}/api/sensors`, { method: 'POST', headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.ok((await save({ input: 2, name: 'Boiler', unit: '°C', kind: 'twoPoints', voltsA: 0, valueA: 0, voltsB: 1, valueB: 100 })).ok);
+  let host = null;
+  await page.route('**/api/alerts', route => route.fulfill({ json: { host, canChange: true } }));
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(address);
+  const section = page.locator('#sensors-section');
+  await section.locator('summary').click();
+  await section.getByRole('button', { name: 'Alarm of Boiler' }).click();
+  await section.getByText('so the alarm is only on this page').waitFor();
+  await section.getByLabel('Lowest good value (°C)').fill('90');
+  await section.getByLabel('Highest good value (°C)').fill('80');
+  await section.getByRole('button', { name: 'Save the alarm' }).click();
+  await section.getByText('The lowest value must be less than the highest one.').waitFor();
+  await section.getByLabel('Lowest good value (°C)').fill('');
+  await section.getByRole('button', { name: 'Save the alarm' }).click();
+  await section.getByText('Alarm above 80 °C for 10 seconds').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is not wider than a phone');
+
+  host = 'hooks.example.com';
+  await page.reload();
+  await section.locator('summary').click();
+  await section.getByRole('button', { name: 'Alarm of Boiler' }).click();
+  await section.getByText('The message goes to hooks.example.com. It has the name of the sensor, its value and the limit').waitFor();
+  assert.equal(await section.getByLabel('Highest good value (°C)').inputValue(), '80');
+  await section.getByRole('button', { name: 'Turn it off' }).click();
+  await section.getByText('Alarm above 80 °C').waitFor({ state: 'detached' });
+  await section.getByRole('button', { name: 'Remove Boiler' }).click();
+  await section.getByText('AI2: Boiler (°C)').waitFor({ state: 'detached' });
+});
+
+test('INV-165: an alarm is confirmed with a name, and the page keeps the name for the next one', async () => {
+  const at = '2026-12-31T12:00:00Z';
+  const open = { id: 3, input: 2, name: 'Boiler', unit: '°C', side: 'high', limit: 80, began: at, last: 91.26, lastAt: at, worst: 1250.4 };
+  const alarms = [open, { ...open, id: 2, side: 'noValue', limit: null, last: null, worst: null, ended: at },
+    { ...open, id: 1, side: 'low', ended: at, confirmedAt: at, confirmedBy: 'Kim <b>', endedBecause: 'the limits changed' }];
+  await change(m => { m.valueAlarms = alarms; });
+  const asked = [];
+  await page.route('**/api/confirm-alarm', async route => {
+    const body = route.request().postDataJSON();
+    asked.push(body);
+    if (!body.name) {
+      await route.fulfill({ status: 400, json: { message: 'Write your name.' } });
+      return;
+    }
+    Object.assign(alarms.find(a => a.id === body.id), { confirmedAt: at, confirmedBy: body.name });
+    await route.fulfill({ json: {} });
+  });
+  await page.goto(address);
+  const section = page.locator('#alarms-section');
+  await section.getByRole('heading', { name: '1 alarm now' }).waitFor();
+  await section.getByText('Boiler: 91.3 °C').waitFor();
+  await section.getByText(/^Above the limit of 80 °C since .* · highest value 1250 °C$/).waitFor();
+  const confirm = section.getByRole('button', { name: 'Confirm the alarm of Boiler' });
+  await confirm.first().click();
+  await section.getByText('Write your name.').waitFor();
+  await section.getByLabel('Your name').fill('Dana');
+  await confirm.first().click();
+  await section.getByText(/confirmed by Dana/).waitFor();
+  assert.deepEqual(asked.at(-1), { id: 3, name: 'Dana' });
+  assert.equal(await confirm.count(), 1);
+
+  await page.reload();
+  assert.equal(await section.getByLabel('Your name').inputValue(), 'Dana');
+  await section.getByText('Earlier alarms').click();
+  await section.getByText(/over, because the limits changed · confirmed by Kim <b>/).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is not wider than a phone');
+});
+
 test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
   await page.route('**/preview', async route => {
-    const preview = await (await route.fetch()).json();
+    const preview = { startedAt: '2026-12-31T12:00:00Z', seconds: 10, rows: 3, unit: 'V', series: [{}] };
     Object.assign(preview.series[0], { name: 'Oven 2', unit: '°C', note: 'AI0: 1 V is 0 °C, 5 V is 200 °C', low: [181.4, null, 20], high: [181.4, null, 20] });
     await route.fulfill({ json: preview });
   });
+  // No other test has to bring a recording first.
+  await change(() => {}, state => { state.recordings = [{ name: 'a.bin', size: 5000, startedAt: '2026-12-31T12:00:00Z', downloadedAt: '2026-12-31T13:00:00Z', cardPath: '' }]; });
   await page.goto(address);
   await page.locator('#recordings').getByRole('button', { name: 'View' }).first().click();
   const chart = page.locator('.chart').first();

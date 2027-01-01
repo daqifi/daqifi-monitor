@@ -493,6 +493,115 @@ storyline "Give the inputs names and units" after "Record and collect" {
   }
 }
 
+storyline "Hear when a value is wrong" after "Give the inputs names and units" {
+  slice "Set Limit" {
+    ui Limit Form @Owner
+    command Set Limit note "slices/set-limit.md" {
+      input
+      "lowest value"?
+      "highest value"?
+      "seconds outside"
+    }
+    event Limit Set @Board {
+      input
+      "lowest value"?
+      "highest value"?
+      "seconds outside"
+      time assigned
+    }
+  }
+
+  slice "Show Limits" {
+    view Limits from "Limit Set" note "slices/set-limit.md" {
+      input
+      "lowest value"?
+      "highest value"?
+      "seconds outside"
+    }
+    ui Limit List @Owner
+  }
+
+  slice "Remove Limit" {
+    ui Limit List @Owner
+    command Remove Limit note "slices/set-limit.md" {
+      input
+    }
+    event Limit Removed @Board {
+      input
+      time assigned
+    }
+  }
+
+  slice "Limits after a removal" {
+    view Limits again from "Limit Removed"
+  }
+
+  slice "Watch Values" {
+    processor Value Watch from "Limits"
+    command Watch Values note "slices/watch-values.md" {
+      input
+      value
+    }
+    event Value Left Its Limits @Board {
+      input
+      value
+      time assigned
+    }
+  }
+
+  slice "Show Values Outside" {
+    view Values Outside from "Value Left Its Limits" note "slices/watch-values.md" {
+      input
+      value
+      time
+    }
+  }
+
+  slice "Tell about Value" {
+    processor Value Alarm from "Values Outside"
+    command Tell about Value note "slices/watch-values.md" {
+      input
+      value
+    }
+    event Owner Told about Value @Board {
+      input
+      value
+      time assigned
+    }
+  }
+
+  slice "Values Outside after a message" {
+    view Values Outside again from "Owner Told about Value"
+  }
+
+  slice "Show Alarms" {
+    view Alarms from "Value Left Its Limits" note "slices/confirm-alarm.md" {
+      input
+      value
+      time
+    }
+    ui Alarm List @Owner
+  }
+
+  slice "Confirm Alarm" {
+    ui Alarm List @Owner
+    command Confirm Alarm note "slices/confirm-alarm.md" {
+      input
+      "name of the person"
+    }
+    event Alarm Confirmed @Board {
+      input
+      "name of the person"
+      time assigned
+    }
+  }
+
+  slice "Alarms after a confirmation" {
+    view Alarms again from "Alarm Confirmed"
+    ui Alarm List @Owner
+  }
+}
+
 storyline "Look after several boards" after "Record and collect" {
   slice "Add Board" {
     ui Boards List @Owner

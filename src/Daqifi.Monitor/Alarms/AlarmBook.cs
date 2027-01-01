@@ -1,0 +1,302 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Daqifi.Monitor.Recordings;
+using Daqifi.Monitor.Web;
+
+namespace Daqifi.Monitor.Alarms;
+
+/// <summary>What survives a restart of the monitor.</summary>
+public sealed record SavedAlarms
+{
+    /// <summary>The newest one is the last.</summary>
+    public IReadOnlyList<ValueAlarm> Alarms { get; init; } = [];
+
+    /// <summary>The newest files of the card that were read, by name.</summary>
+    public IReadOnlyList<string> ReadFiles { get; init; } = [];
+
+    /// <summary>All files that came until then were read, or nobody has to read them.</summary>
+    public DateTimeOffset ReadUntil { get; init; }
+}
+
+/// <summary>The alarms on values of one board: the open ones, and the list of the old ones with who confirmed them.</summary>
+public sealed class AlarmBook
+{
+    public const int Kept = 2000;
+    private const int KeptFiles = 200;
+    private const int Shown = 30;
+
+    private readonly string _path;
+    private readonly TimeProvider _time;
+    private readonly Lock _lock = new();
+    private readonly List<ValueAlarm> _alarms;
+    private readonly SemaphoreSlim _news = new(0, 1);
+    private SavedAlarms _saved;
+    private bool _isUnsaved;
+
+    public AlarmBook(string path, TimeProvider time)
+    {
+        (_path, _time) = (path, time);
+        try
+        {
+            _saved = PrivateFile.Read<SavedAlarms>(path) ?? new SavedAlarms();
+        }
+        catch (JsonException)
+        {
+            // The list is for an audit, so the unreadable one stays.
+            File.Move(path, path + ".unreadable", overwrite: true);
+            (_saved, WasUnreadable) = (new SavedAlarms(), true);
+        }
+
+        _alarms = [.. _saved.Alarms];
+    }
+
+    /// <summary>The list was there and could not be read. It is kept beside the new one.</summary>
+    public bool WasUnreadable { get; }
+
+    /// <summary>For the list of events. It is never called with the lock held, because the engine has one of its own.</summary>
+    internal Action<string, bool> Note { get; set; } = (_, _) => { };
+
+    /// <summary>For the page: all that need somebody, and the newest of the others. The newest one is the first.</summary>
+    public IReadOnlyList<ValueAlarm> ToShow()
+    {
+        lock (_lock)
+        {
+            return _alarms.Where((a, i) => a.NeedsSomebody || i >= _alarms.Count - Shown).Reverse().ToList();
+        }
+    }
+
+    public IReadOnlyList<ValueAlarm> All()
+    {
+        lock (_lock)
+        {
+            return [.. _alarms];
+        }
+    }
+
+    /// <summary>An alarm that is open on this side, and that a sample of this time can change. An older file must not end a newer alarm.</summary>
+    internal ValueAlarm? OpenAt(int input, string side, DateTimeOffset at)
+    {
+        lock (_lock)
+        {
+            return _alarms.FindLast(a => a.Ended is null && a.Input == input && a.Side == side && a.LastAt <= at);
+        }
+    }
+
+    internal long Begin(ValueAlarm alarm)
+    {
+        lock (_lock)
+        {
+            alarm = alarm with { Id = _alarms.Count == 0 ? 1 : _alarms.Max(a => a.Id) + 1 };
+            if (_alarms.Count >= Kept)
+            {
+                _alarms.RemoveAt(Math.Max(0, _alarms.FindIndex(a => !a.NeedsSomebody)));
+            }
+
+            _alarms.Add(alarm);
+            TrySave();
+        }
+
+        Note(alarm.BeginText(_time.LocalTimeZone, _time.GetUtcNow()), true);
+        Wake();
+        return alarm.Id;
+    }
+
+    /// <summary>A new value of an open alarm. It is on the disk with the next change that matters.</summary>
+    internal void See(long id, DateTimeOffset at, double? value) => Change(id, a => a with
+    {
+        Last = value,
+        LastAt = at,
+        Worst = value is not { } v ? a.Worst : a.Side == AlarmSide.High ? Math.Max(a.Worst ?? v, v) : a.Side == AlarmSide.Low ? Math.Min(a.Worst ?? v, v) : null,
+    }, mustSave: false);
+
+    internal void End(long id, DateTimeOffset at)
+    {
+        if (Change(id, a => a.Ended is null ? a with { Ended = at } : a) is { } ended)
+        {
+            Note(ended.EndText(_time.LocalTimeZone, _time.GetUtcNow()), false);
+            Wake();
+        }
+    }
+
+    /// <summary>Nothing watches these any more. That is no message: the owner did it.</summary>
+    /// <param name="input">Null: all inputs.</param>
+    internal void Close(int? input, string because)
+    {
+        lock (_lock)
+        {
+            for (var i = 0; i < _alarms.Count; i++)
+            {
+                if (_alarms[i] is { Ended: null } open && (input is null || open.Input == input))
+                {
+                    _alarms[i] = open with { Ended = _time.GetUtcNow(), EndedBecause = because, IsEndTold = true };
+                    _isUnsaved = true;
+                }
+            }
+
+            if (_isUnsaved)
+            {
+                TrySave();
+            }
+        }
+    }
+
+    public void Confirm(long id, string? name)
+    {
+        name = name?.Trim();
+        if (name is not { Length: > 0 and <= 60 } || name.Any(char.IsControl) || !char.IsLetterOrDigit(name[0]))
+        {
+            throw new MonitorException("Write your name, with 60 characters at most, so that the list shows who confirmed it.");
+        }
+
+        ValueAlarm confirmed;
+        lock (_lock)
+        {
+            var place = _alarms.FindIndex(a => a.Id == id);
+            if (place < 0)
+            {
+                throw new MonitorException("This alarm is not in the list any more.");
+            }
+
+            var alarm = _alarms[place];
+            if (alarm.ConfirmedBy is { } other)
+            {
+                throw new MonitorException($"{other} has confirmed this alarm already.");
+            }
+
+            _alarms[place] = confirmed = alarm with { ConfirmedAt = _time.GetUtcNow(), ConfirmedBy = name };
+            try
+            {
+                Save();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Nobody may believe that it is in the list when it is not.
+                _alarms[place] = alarm;
+                throw new MonitorException($"The confirmation could not be kept. {e.Message}");
+            }
+        }
+
+        Note($"{name} confirmed the alarm of {confirmed.Name}.", false);
+    }
+
+    internal void Told(long id, bool isEnd) => Change(id, a => a with { ToldAt = _time.GetUtcNow(), IsEndTold = isEnd });
+
+    /// <summary>Is over when an alarm began or ended, or after this time.</summary>
+    internal Task WaitForNewsAsync(TimeSpan atMost, CancellationToken ct) => _news.WaitAsync(atMost, ct);
+
+    /// <summary>A file of the card that nobody has read yet for its alarms.</summary>
+    internal bool IsNew(RecordingInfo file)
+    {
+        lock (_lock)
+        {
+            return file.DownloadedAt > _saved.ReadUntil && !_saved.ReadFiles.Contains(file.Name);
+        }
+    }
+
+    internal void HasRead(RecordingInfo file)
+    {
+        lock (_lock)
+        {
+            _saved = _saved with { ReadFiles = [.. _saved.ReadFiles, file.Name] };
+            TrySave();
+        }
+    }
+
+    /// <summary>The names of the files are needed only until all files before them were read.</summary>
+    internal void HasReadAll(IReadOnlyList<RecordingInfo> files)
+    {
+        lock (_lock)
+        {
+            if (_saved.ReadFiles.Count > KeptFiles)
+            {
+                _saved = _saved with { ReadFiles = [], ReadUntil = files.Max(f => f.DownloadedAt) };
+                TrySave();
+            }
+        }
+    }
+
+    internal void TrySaveAgain()
+    {
+        lock (_lock)
+        {
+            if (_isUnsaved)
+            {
+                TrySave();
+            }
+        }
+    }
+
+    /// <summary>All alarms as a table, for an audit.</summary>
+    public string ToCsv()
+    {
+        var csv = new StringBuilder("\uFEFFBegan,Ended,Input,Sensor,Unit,Alarm,Limit,Worst value,Confirmed by,Confirmed at,Ended because,Sensor setup\n");
+        foreach (var a in All())
+        {
+            string?[] cells =
+            [
+                Iso(a.Began), Iso(a.Ended), $"AI{a.Input}", a.Name, a.Unit, a.Side switch { AlarmSide.High => "above", AlarmSide.Low => "below", _ => "no value" },
+                a.Limit is { } limit ? ValueAlarm.Exact(limit) : null, a.Worst is { } worst ? ValueAlarm.Exact(worst) : null,
+                a.ConfirmedBy, Iso(a.ConfirmedAt), a.EndedBecause, a.Setup,
+            ];
+            csv.AppendJoin(',', cells.Select(Cell)).Append('\n');
+        }
+
+        return csv.ToString();
+
+        static string? Iso(DateTimeOffset? at) => at?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        static string Cell(string? text) => text is null ? "" : text.AsSpan().IndexOfAny(",\"\n") < 0 ? text : $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
+    private ValueAlarm? Change(long id, Func<ValueAlarm, ValueAlarm> change, bool mustSave = true)
+    {
+        lock (_lock)
+        {
+            var place = _alarms.FindIndex(a => a.Id == id);
+            if (place < 0)
+            {
+                return null;
+            }
+
+            _alarms[place] = change(_alarms[place]);
+            if (mustSave)
+            {
+                TrySave();
+            }
+
+            return _alarms[place];
+        }
+    }
+
+    /// <summary>A full disk must not end a recording. The next look tries again.</summary>
+    private void TrySave()
+    {
+        try
+        {
+            Save();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _isUnsaved = true;
+        }
+    }
+
+    private void Save()
+    {
+        _saved = _saved with { Alarms = [.. _alarms] };
+        PrivateFile.Write(_path, _saved);
+        _isUnsaved = false;
+    }
+
+    private void Wake()
+    {
+        try
+        {
+            _news.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // It is awake already.
+        }
+    }
+}

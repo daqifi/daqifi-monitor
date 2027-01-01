@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
@@ -17,6 +18,9 @@ public sealed record NewBoard(string? Host, int? Port, string? Name);
 
 public sealed record BoardName(string? Name);
 
+/// <param name="Name">Who confirms, as this person wrote it.</param>
+public sealed record Confirmation(long Id, string? Name);
+
 public sealed record InputNumber(int Input);
 
 /// <param name="Address">Empty: send no alerts.</param>
@@ -29,11 +33,12 @@ public sealed record ValuesOffer(bool IsOn, int? Port, bool ForOthers);
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
     int Id, string Name, string? GivenName, string? Host, string? Problem, DateTimeOffset? LastSeenAt, RecordingPlan? Plan,
-    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent, string? RoomTrouble)
+    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent, string? RoomTrouble, bool HasAlarm)
 {
     public static BoardLine Of(int id, string name, string? givenName, MonitorView? view, bool isSilent = false) => new(
         id, name, givenName, view?.Host, view?.Problem, view?.LastSeenAt, view?.Plan, view?.Activity, view?.CardTrouble,
-        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent, view?.RoomTrouble);
+        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent, view?.RoomTrouble,
+        view?.ValueAlarms.Any(a => a.NeedsSomebody) ?? false);
 }
 
 /// <summary>
@@ -332,6 +337,11 @@ public static class MonitorApp
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
         app.MapPost("/api/sensors", (Sensor sensor, Station station) => Do(() => station.Engine.SetSensor(sensor)));
         app.MapPost("/api/no-sensor", (InputNumber input, Station station) => Do(() => station.Engine.RemoveSensor(input.Input)));
+        app.MapPost("/api/limit", (ValueLimit limit, Station station) => Do(() => station.Engine.SetLimit(limit)));
+        app.MapPost("/api/no-limit", (InputNumber input, Station station) => Do(() => station.Engine.RemoveLimit(input.Input)));
+        app.MapPost("/api/confirm-alarm", (Confirmation by, Station station) => Do(() => station.Engine.Alarms.Confirm(by.Id, by.Name)));
+        app.MapGet("/api/alarms.csv", (Station station) => Results.File(
+            Encoding.UTF8.GetBytes(station.Engine.Alarms.ToCsv()), "text/csv; charset=utf-8", $"alarms-board-{station.Id}.csv"));
         app.MapPost("/api/name", (BoardName name, Station station, Fleet fleet) => DoAsync(() => fleet.RenameAsync(station, name.Name, running)));
         app.MapPost("/api/remove", async (Station station, Fleet fleet) =>
         {

@@ -225,9 +225,13 @@ Not checked: real boards, and a run of days.
 
 Only with the simulated board so far, for version 0.6.0. The tests compare each kind with values calculated by hand: two points, 4 to 20 mA, and a thermistor to GND and to the supply, with and without the 20 kΩ of a Nyquist 1 input. They also read the names, units and values from the table, the chart and each of the four connections to other programs.
 
-- The 20 kΩ come from the schematic of the Nyquist 1. Nobody measured them for this.
+- The 20 kΩ come from the schematic of the Nyquist 1. A measurement at one input of one board gave about 19.4 kΩ. Known resistors in both thermistor circuits and a known current were not compared with a board yet.
 - No thermistor and no transmitter was connected to a board yet.
 - With the demo board, both dashboards showed two sensors in Grafana 13.4.1, from Prometheus 3.17.0 and InfluxDB 2.
+
+## Alarms on values
+
+Only with the simulated board so far. The tests let a value leave its limits during a recording to the computer and to the card, and check the times, the messages, the restart and the list. No message went to a real phone, and no board was part of it.
 
 ## Not known yet
 

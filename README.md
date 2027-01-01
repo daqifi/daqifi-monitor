@@ -21,6 +21,7 @@ a computer collects the files over USB or the network, and you open its page on 
 - **Checks every file.** It looks for gaps. "Complete" means that no sample is missing, except at most the last second.
 - **Tells you when something is wrong.** It sends a message to Slack or another webhook.
 - **Speaks °C and bar.** [Give an input a name and a unit](docs/sensors.md), for a thermistor, a 4 to 20 mA transmitter or any sensor with a straight line.
+- **Tells you when a value is wrong.** [Set a limit for a sensor](docs/sensors.md#alarms), and get a message until somebody confirms it.
 - **Shows your boards in Grafana.** [Prometheus reads them](docs/other-programs.md), with a dashboard that is ready to import.
 - **Brings your boards into Home Assistant.** [Over MQTT](docs/other-programs.md#home-assistant-and-mqtt), also for Node-RED and other programs.
 - **Gives the values to a control system.** [Over OPC UA](docs/other-programs.md#opc-ua), for example to Ignition.

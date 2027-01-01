@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Ports;
 using System.Text.Json.Serialization;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -51,6 +52,12 @@ public sealed record MonitorView(
 
     /// <summary>What the owner has set up on the analog inputs. A file has the sensors of its start.</summary>
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+
+    /// <summary>The limits of the sensors.</summary>
+    public IReadOnlyList<ValueLimit> Limits { get; init; } = [];
+
+    /// <summary>The alarms on values that need somebody, and the newest of the others.</summary>
+    public IReadOnlyList<ValueAlarm> ValueAlarms { get; init; } = [];
 
     /// <summary>The sensors by which other programs get values now. During a live file, those of its start count for its inputs.</summary>
     [JsonIgnore]
@@ -109,6 +116,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
         + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
+    private const string UnreadableAlarms = "The list of alarms on values can't be read. It is kept beside a new one, as value-alarms.json.unreadable.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
 
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
@@ -129,6 +137,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private readonly TimeProvider _time;
     private readonly ILogger<MonitorEngine> _log;
     private readonly CardCopier _copier;
+    private readonly LimitWatch _liveWatch;
+    private readonly LimitWatch _fileWatch;
     private readonly SemaphoreSlim _board = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _lock = new();
@@ -166,6 +176,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
         _saved = store.Load();
         _copier = new CardCopier(this, library, time);
+        Alarms = new AlarmBook(store.PathBeside("value-alarms.json"), time) { Note = Note };
+        (_liveWatch, _fileWatch) = (new LimitWatch(Alarms), new LimitWatch(Alarms));
         FreeSpace = library.FreeSpace;
 
         if (store.WasUnreadable)
@@ -174,9 +186,18 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             (_saved, _isUnsaved) = (_saved with { Events = [new MonitorEvent(time.GetUtcNow(), IsProblem: true, Unreadable)] }, true);
         }
 
+        if (Alarms.WasUnreadable)
+        {
+            _log.LogError("{Event}", UnreadableAlarms);
+            (_saved, _isUnsaved) = (_saved with { Events = [new MonitorEvent(time.GetUtcNow(), IsProblem: true, UnreadableAlarms), .. _saved.Events] }, true);
+        }
+
         // The monitor stopped during a recording straight to this computer. Its file has ended.
         _interrupted = _saved.Current is { IsLive: true } ? _saved.Plan : null;
     }
+
+    /// <summary>The alarms on values.</summary>
+    public AlarmBook Alarms { get; }
 
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
@@ -252,6 +273,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
                 Values = ValuesNow(),
                 Sensors = _saved.Sensors,
+                Limits = _saved.Limits,
+                ValueAlarms = Alarms.ToShow(),
             };
         }
     }
@@ -328,6 +351,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             _board.Release();
         }
 
+        await ReadForAlarmsAsync(ct);
         await CheckRecordingsAsync(ct);
     }
 
@@ -437,6 +461,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 throw new MonitorException(fault);
             }
 
+            if (_saved.Limits.Any(l => l.Input == sensor.Input) && _saved.Sensors.First(s => s.Input == sensor.Input).Unit is var unit && unit != sensor.Unit)
+            {
+                throw new MonitorException($"The limits of this sensor are in {unit}. Turn its alarm off first, and set it again after the change.");
+            }
+
             var others = _saved.Sensors.Where(s => s.Input != sensor.Input).ToList();
             if (others.FirstOrDefault(s => s.Name.Equals(sensor.Name, StringComparison.OrdinalIgnoreCase)) is { } other)
             {
@@ -458,10 +487,137 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 return;
             }
 
-            Change(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)] });
+            Change(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)], Limits = [.. s.Limits.Where(l => l.Input != input)] });
         }
 
+        Alarms.Close(input, "the sensor was removed");
+
         Note($"AI{input} has no sensor any more.{FromNextFile}");
+    }
+
+    /// <summary>Sets when the value of a sensor is an alarm. Unlike a sensor, a limit counts at once.</summary>
+    public void SetLimit(ValueLimit limit)
+    {
+        Sensor sensor;
+        lock (_lock)
+        {
+            sensor = _saved.Sensors.FirstOrDefault(s => s.Input == limit.Input) ?? throw new MonitorException("Give the input a name and a unit first.");
+            if (limit.FindFault() is { } fault)
+            {
+                throw new MonitorException(fault);
+            }
+
+            limit = limit with { Since = _time.GetUtcNow() };
+            Change(s => s with { Limits = [.. s.Limits.Where(l => l.Input != limit.Input).Append(limit).OrderBy(l => l.Input)] });
+        }
+
+        Alarms.Close(limit.Input, "the limits changed");
+        Note($"{sensor.Name} gives an alarm now if it is {limit.TextIn(sensor.Unit)}.");
+    }
+
+    public void RemoveLimit(int input)
+    {
+        string name;
+        lock (_lock)
+        {
+            if (_saved.Limits.All(l => l.Input != input))
+            {
+                return;
+            }
+
+            name = _saved.Sensors.First(s => s.Input == input).Name;
+            Change(s => s with { Limits = [.. s.Limits.Where(l => l.Input != input)] });
+        }
+
+        Alarms.Close(input, "the alarm was turned off");
+        Note($"{name} gives no alarm any more.");
+    }
+
+    /// <summary>What to do with each sample that comes straight here. It uses the newest setup, also if the file began with another one.</summary>
+    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status)
+    {
+        var inputs = plan.Channels.Order().ToList();
+        var scaling = BoardScaling.From(status.Configuration);
+        var (from, pairs) = (_saved, LimitsOf(_saved, status.InputLoad));
+        return (at, analog) =>
+        {
+            // Each change makes a new state, and most of them change no limit.
+            var saved = _saved;
+            if (!ReferenceEquals(saved.Limits, from.Limits) || !ReferenceEquals(saved.Sensors, from.Sensors))
+            {
+                (from, pairs) = (saved, LimitsOf(saved, status.InputLoad));
+            }
+
+            foreach (var (sensor, limit) in pairs)
+            {
+                // When an input is missing in a sample, nobody can tell which.
+                if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
+                {
+                    _liveWatch.Take(at, volts, sensor, limit);
+                }
+            }
+        };
+    }
+
+    private static List<(Sensor Sensor, ValueLimit Limit)> LimitsOf(SavedState saved, double? inputLoad) =>
+        [.. from l in saved.Limits join s in saved.Sensors on l.Input equals s.Input select (s with { InputLoad = inputLoad }, l)];
+
+    /// <summary>
+    /// The board gives no voltage while it records to its card. So the monitor looks for alarms in each file that comes, in
+    /// the order of their times. It reads each file once.
+    /// </summary>
+    private async Task ReadForAlarmsAsync(CancellationToken ct)
+    {
+        Alarms.TrySaveAgain();
+        var saved = _saved;
+        if (saved.Limits.Count > 0)
+        {
+            var since = saved.Limits.Min(l => l.Since);
+            var files = _library.List()
+                .Where(r => r is { Recording: not null, IsLive: false, SamplesFrom: not null } && r.DownloadedAt >= since && Alarms.IsNew(r))
+                .OrderBy(r => r.SamplesFrom).ToList();
+            var hasAll = files.Count > 0;
+            foreach (var file in files)
+            {
+                if (_status is null && file.Sensors.Count == 0)
+                {
+                    // Without the load of its inputs, a thermistor has a wrong value. The board tells it when it is back.
+                    hasAll = false;
+                    continue;
+                }
+
+                var pairs = LimitsOf(saved, _status is { } status ? status.InputLoad : file.Sensors[0].InputLoad);
+                try
+                {
+                    await foreach (var sample in _library.ReadAsync(file, ct))
+                    {
+                        foreach (var (input, volts) in sample.Volts)
+                        {
+                            if (pairs.Find(p => p.Sensor.Input == input) is { Sensor: { } sensor, Limit: { } limit })
+                            {
+                                _fileWatch.Take(sample.At, volts, sensor, limit);
+                            }
+                        }
+                    }
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException)
+                {
+                    Note($"{file.Name} can't be read for alarms. {e.Message}", isProblem: true);
+                }
+
+                Alarms.HasRead(file);
+            }
+
+            if (hasAll)
+            {
+                Alarms.HasReadAll(files);
+            }
+        }
+
+        if (_saved is { Plan: null, Current: null, ToCollect.Count: 0 })
+        {
+            Alarms.Close(null, "the recording was stopped");
+        }
     }
 
     private string FromNextFile => _saved.Current is null ? "" : " That counts from the next file.";
@@ -1072,7 +1228,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ToDisk, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ToDisk, WatchLive(plan, status), ct);
             lock (_lock)
             {
                 _live = live;

@@ -125,6 +125,7 @@ function render() {
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
   if (m.board?.analogChannels) renderInputs(m.board.analogChannels, m.sensors ?? []);
+  renderAlarms(m);
   renderSensors(m);
   renderEstimate();
   renderRecordings();
@@ -142,8 +143,9 @@ function render() {
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button, #opcua-section button')) button.disabled = busy > 0 || lost;
 }
 
-const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && (b.cardTrouble || b.roomTrouble)));
+const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || b.hasAlarm || (b.plan && (b.cardTrouble || b.roomTrouble)));
 const doing = b => b.isSilent ? 'The monitor is silent' : b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
+  : b.hasAlarm ? 'A sensor has an alarm'
   : b.isInDoubt ? 'In use, perhaps by another program'
     : b.plan && b.cardTrouble ? 'The SD card is in trouble'
     : b.plan && b.roomTrouble ? 'The disk of the computer is nearly full'
@@ -188,6 +190,7 @@ function renderWeb() {
   $('board-section').hidden = !m?.host;
   if (m) {
     renderBoard(m);
+    renderAlarms(m);
     renderEvents(m.events);
   }
   if (old) {
@@ -319,10 +322,20 @@ function renderSensors(m) {
   $('sensors-now').textContent = sensors.length || '';
   const count = m.board?.analogChannels || 16;
   if ($('sensor-input').childElementCount !== count) $('sensor-input').replaceChildren(...Array.from({ length: count }, (_, i) => make('option', `AI${i}`, { value: i })));
-  list('sensors', sensors, s => s, s => {
+  const limits = m.limits ?? [];
+  const limitOf = s => limits.find(l => l.input === s.input);
+  const isWatched = s => !m.plan || m.plan.channels.includes(s.input);
+  renderLimitForm(sensors);
+  list('sensors', sensors, s => [s, limitOf(s), isWatched(s)], s => {
     const item = make('li', null, { class: 'row' });
     const words = make('span');
     words.append(make('strong', `AI${s.input}: ${s.name} (${s.unit})`), make('br'), make('span', s.text, { class: 'quiet' }));
+    if (limitOf(s)) {
+      words.append(make('br'), make('span', `Alarm ${limitText(limitOf(s), s.unit)}`, { class: 'quiet' }));
+      if (!isWatched(s)) words.append(make('br'), make('span', `AI${s.input} is not in this recording, so nothing watches it.`, { class: 'is-problem' }));
+    }
+    const alarm = make('button', 'Alarm', { type: 'button', 'aria-label': `Alarm of ${s.name}` });
+    alarm.addEventListener('click', () => openLimit(s, limitOf(s)));
     const change = make('button', 'Change', { type: 'button', 'aria-label': `Change ${s.name}` });
     change.addEventListener('click', () => {
       fillSensor(s);
@@ -330,13 +343,107 @@ function renderSensors(m) {
     });
     const remove = make('button', 'Remove', { type: 'button', 'aria-label': `Remove ${s.name}` });
     remove.addEventListener('click', () => {
-      if (window.confirm(`Remove ${s.name}? The files that are here keep it.`)) act('sensors-answer', () => ask(at('api/no-sensor'), { input: s.input }));
+      if (window.confirm(`Remove ${s.name}${limitOf(s) ? ' and its alarm' : ''}? The files that are here keep the sensor.`)) act('sensors-answer', () => ask(at('api/no-sensor'), { input: s.input }));
     });
     const buttons = make('div', null, { class: 'actions' });
-    buttons.append(change, remove);
+    buttons.append(alarm, change, remove);
     item.append(words, buttons);
     return item;
   });
+}
+
+const limitText = ({ low, high, afterSeconds }, unit) =>
+  [low != null && `below ${low} ${unit}`, high != null && `above ${high} ${unit}`].filter(Boolean).join(' or ') + (afterSeconds ? ` for ${afterSeconds} seconds` : '');
+
+function openLimit(s, limit) {
+  $('limit-form').dataset.input = s.input;
+  $('limit-form').hidden = false;
+  $('limit-headline').textContent = `Alarm of ${s.name}`;
+  $('limit-low-name').textContent = `Lowest good value (${s.unit})`;
+  $('limit-high-name').textContent = `Highest good value (${s.unit})`;
+  $('limit-low').value = limit?.low ?? '';
+  $('limit-high').value = limit?.high ?? '';
+  $('limit-after').value = limit?.afterSeconds ?? 10;
+  $('limit-off').hidden = !limit;
+  $('limit-high').focus();
+}
+
+function renderLimitForm(sensors) {
+  const form = $('limit-form');
+  // Another page can have removed the sensor, or the owner chose another board.
+  if (!sensors.some(s => s.input === Number(form.dataset.input))) form.hidden = true;
+  $('limit-messages').textContent = alerts?.host
+    ? `The message goes to ${alerts.host}. It has the name of the sensor, its value and the limit, and it comes again every 15 minutes until somebody confirms the alarm here.`
+    : 'No address for messages is set up, so the alarm is only on this page. You can set one up below, under “Messages when something is wrong”.';
+}
+
+// As the monitor rounds them in its messages.
+const rounded = v => v.toFixed(Math.abs(v) >= 1000 ? 0 : Math.abs(v) >= 10 ? 1 : 3);
+const needsSomebody = a => !a.ended || !a.confirmedAt;
+
+function alarmWords(a) {
+  const words = make('span');
+  const value = v => `${rounded(v)} ${a.unit}`;
+  const what = a.side === 'high' ? `Above the limit of ${a.limit} ${a.unit}` : a.side === 'low' ? `Below the limit of ${a.limit} ${a.unit}` : 'No value, so look at the wire of the sensor';
+  // In the middle of a sentence, "today" has no capital.
+  const moment = time => when(time).replace(/^(Today|Yesterday)/, d => d.toLowerCase());
+  const facts = [
+    a.ended ? `${what}, ${moment(a.began)} to ${moment(a.ended)}` : `${what} since ${moment(a.began)}`,
+    a.worst != null && `${a.side === 'high' ? 'highest' : 'lowest'} value ${value(a.worst)}`,
+    a.endedBecause && `over, because ${a.endedBecause}`,
+    a.confirmedAt && `confirmed by ${a.confirmedBy}, ${moment(a.confirmedAt)}`,
+  ];
+  words.append(make('strong', a.ended || a.last == null ? a.name : `${a.name}: ${value(a.last)}`), make('br'), make('span', facts.filter(Boolean).join(' · '), { class: a.ended ? 'quiet' : 'is-problem' }));
+  return words;
+}
+
+// On a server, the page only shows them.
+function renderAlarms(m) {
+  const all = m.valueAlarms ?? [];
+  const now = all.filter(needsSomebody);
+  const open = now.filter(a => !a.ended).length;
+  const old = all.filter(a => !needsSomebody(a));
+  const canConfirm = !state.web && now.some(a => !a.confirmedAt);
+  $('alarms-section').hidden = !all.length;
+  $('alarms-headline').textContent = open ? `${open} ${open === 1 ? 'alarm' : 'alarms'} now` : now.length ? 'Alarms that nobody has confirmed' : 'No alarm now';
+  $('alarms-who').hidden = !canConfirm;
+  list('alarms', now, a => [a, canConfirm, day(a.began)], a => {
+    const item = make('li', null, { class: 'row' });
+    item.append(alarmWords(a));
+    if (canConfirm && !a.confirmedAt) {
+      const confirm = make('button', 'Confirm', { type: 'button', 'aria-label': `Confirm the alarm of ${a.name}` });
+      confirm.addEventListener('click', () => {
+        const name = $('alarms-name').value.trim();
+        if (!name) $('alarms-name').focus();
+        remember('name', name);
+        act('alarms-answer', () => ask(at('api/confirm-alarm'), { id: a.id, name }));
+      });
+      item.append(confirm);
+    }
+    return item;
+  });
+  $('alarms-old-section').hidden = !old.length;
+  $('alarms-csv').hidden = !!state.web;
+  $('alarms-csv').href = at('api/alarms.csv');
+  list('alarms-old', old, a => [a, day(a.began)], a => {
+    const item = make('li');
+    item.append(alarmWords(a));
+    return item;
+  });
+}
+
+// A browser can refuse to keep anything. Then the person writes the name each time.
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch { /* As before. */ }
+}
+function remembered(key) {
+  try {
+    return localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 // Writes a sensor into the form, or an empty one of its kind.
@@ -548,6 +655,21 @@ $('sensor-kind').addEventListener('change', () => {
   fillSensor({ name: $('sensor-name').value, kind, unit: sensorKinds[kind].unit ?? (unit === 'V' ? '' : unit), calibratedOn: $('sensor-date').value });
 });
 fillSensor({ kind: 'twoPoints' });
+$('alarms-name').value = remembered('name');
+const limitInput = () => Number($('limit-form').dataset.input);
+const numberOrNone = id => $(id).value === '' ? null : Number($(id).value);
+$('limit-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act('sensors-answer', async () => {
+    await ask(at('api/limit'), { input: limitInput(), low: numberOrNone('limit-low'), high: numberOrNone('limit-high'), afterSeconds: Number($('limit-after').value) });
+    $('limit-form').hidden = true;
+  });
+});
+$('limit-off').addEventListener('click', () => act('sensors-answer', async () => {
+  await ask(at('api/no-limit'), { input: limitInput() });
+  $('limit-form').hidden = true;
+}));
+$('limit-close').addEventListener('click', () => { $('limit-form').hidden = true; });
 $('sensor-form').addEventListener('submit', e => {
   e.preventDefault();
   act('sensors-answer', async () => {
@@ -731,9 +853,10 @@ function clearPage() {
   document.querySelector('main').hidden = true;
   $('start-form').reset();
   $('found').replaceChildren();
-  $('card-section').open = $('sensors-section').open = false;
+  $('card-section').open = $('sensors-section').open = $('alarms-old-section').open = false;
+  $('limit-form').hidden = true;
   fillSensor({ kind: 'twoPoints', input: 0 });
-  for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'address-answer']) say(id, null);
+  for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'alarms-answer', 'address-answer']) say(id, null);
 }
 window.addEventListener('hashchange', () => {
   clearPage();

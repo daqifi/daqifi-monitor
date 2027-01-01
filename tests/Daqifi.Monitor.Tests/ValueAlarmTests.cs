@@ -1,0 +1,386 @@
+using Daqifi.Monitor.Alarms;
+using Daqifi.Monitor.Recordings;
+using Daqifi.Monitor.Web;
+
+namespace Daqifi.Monitor.Tests;
+
+public sealed class ValueAlarmTests
+{
+    private static readonly DateTimeOffset _start = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>1 V is 100 °C.</summary>
+    private static Sensor Oven(int input = 5) => new()
+    {
+        Input = input, Name = "Oven 2", Unit = "°C", Kind = SensorKind.TwoPoints, VoltsA = 0, ValueA = 0, VoltsB = 1, ValueB = 100,
+    };
+
+    private static ValueLimit Limit(double? low = null, double? high = 200, int after = 0) => new() { Input = 5, Low = low, High = high, AfterSeconds = after };
+
+    private sealed class Messages : IAlertSender
+    {
+        public List<string> Sent { get; } = [];
+        public bool Fails { get; set; }
+
+        public Task SendAsync(string text, CancellationToken ct)
+        {
+            if (Fails)
+            {
+                throw new HttpRequestException("No internet.");
+            }
+
+            Sent.Add(text);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>A book in a folder of its own, and samples ten times a second.</summary>
+    private sealed class Bench : IDisposable
+    {
+        private readonly string _folder = Directory.CreateTempSubdirectory("monitor-alarms-").FullName;
+        private LimitWatch _watch;
+
+        public Bench()
+        {
+            Book = new AlarmBook(Path, Time);
+            _watch = new LimitWatch(Book);
+        }
+
+        public string Path => System.IO.Path.Combine(_folder, "value-alarms.json");
+        public ManualTime Time { get; } = new();
+        public AlarmBook Book { get; private set; }
+        public ValueLimit Limit { get; set; } = Limit();
+        public Sensor Sensor { get; set; } = Oven();
+        public Messages Messages { get; } = new();
+        public bool IsStopped { get; set; }
+
+        public void Feed(double seconds, Func<double, double> volts)
+        {
+            for (var i = 0; i < seconds * 10; i++)
+            {
+                _watch.Take(Time.GetUtcNow(), volts(i / 10.0), Sensor, Limit);
+                Time.Skip(TimeSpan.FromMilliseconds(100));
+            }
+        }
+
+        public void Feed(double seconds, double volts) => Feed(seconds, _ => volts);
+
+        public void Restart()
+        {
+            Book = new AlarmBook(Path, Time);
+            _watch = new LimitWatch(Book);
+        }
+
+        public Task SendAsync() => new ValueAlerts(Book, Messages, Time, () => IsStopped, () => null).SendAsync(default);
+
+        public void Dispose() => Directory.Delete(_folder, recursive: true);
+    }
+
+    [Fact(DisplayName = "INV-161: An alarm begins after the chosen time outside, and ends after a minute inside")]
+    public void An_alarm_begins_and_ends()
+    {
+        using var bench = new Bench { Limit = Limit(low: 50, high: 200, after: 30) };
+        bench.Feed(20, 1);
+        bench.Feed(20, 2.5);
+        bench.Feed(20, 1);
+        Assert.Empty(bench.Book.All());
+
+        bench.Feed(40, 2.5);
+        var alarm = Assert.Single(bench.Book.All());
+        Assert.Equal((AlarmSide.High, 200, _start.AddSeconds(60)), (alarm.Side, alarm.Limit, alarm.Began));
+
+        bench.Feed(30, 1);
+        bench.Feed(5, 3);
+        bench.Feed(50, 1);
+        Assert.Null(Assert.Single(bench.Book.All()).Ended);
+        bench.Feed(15, 1);
+        alarm = Assert.Single(bench.Book.All());
+        Assert.Equal(_start.AddSeconds(135), alarm.Ended);
+        Assert.Equal(300, alarm.Worst!.Value, 6);
+
+        bench.Feed(40, 0.4);
+        Assert.Equal((AlarmSide.Low, 50), (bench.Book.All()[1].Side, bench.Book.All()[1].Limit));
+    }
+
+    [Fact(DisplayName = "INV-161: The mean of a second counts, so noise makes no alarm and hides none")]
+    public void The_mean_of_a_second_counts()
+    {
+        using var quiet = new Bench();
+        quiet.Feed(60, t => (int)Math.Round(t * 10) % 10 == 0 ? 2.5 : 1.9);
+        Assert.Empty(quiet.Book.All());
+
+        using var hot = new Bench { Limit = Limit(after: 30) };
+        hot.Feed(40, t => (int)Math.Round(t * 10) % 10 == 0 ? 1.9 : 2.1);
+        Assert.Single(hot.Book.All());
+    }
+
+    [Fact(DisplayName = "INV-161: The time outside begins again after a gap in the samples")]
+    public void The_time_outside_begins_again_after_a_gap()
+    {
+        using var bench = new Bench { Limit = Limit(after: 30) };
+        bench.Feed(20, 2.5);
+        bench.Time.Skip(TimeSpan.FromMinutes(5));
+        bench.Feed(20, 2.5);
+        Assert.Empty(bench.Book.All());
+        bench.Feed(15, 2.5);
+        Assert.Equal(_start.AddSeconds(320), Assert.Single(bench.Book.All()).Began);
+    }
+
+    [Fact(DisplayName = "INV-162: A sensor without a value is an alarm, and it does not end the one for its limit")]
+    public void A_sensor_without_a_value_is_an_alarm()
+    {
+        using var bench = new Bench
+        {
+            Sensor = new Sensor { Input = 5, Name = "Water", Unit = "°C", Kind = SensorKind.ThermistorToGround, R25 = 10_000, Beta = 3950, Resistor = 10_000, Supply = 3.3 },
+            Limit = Limit(high: 40),
+        };
+        bench.Feed(10, 1.65);
+        Assert.Empty(bench.Book.All());
+        bench.Feed(10, 0.5);
+        bench.Feed(90, 3.3);
+
+        Assert.Equal([AlarmSide.High, AlarmSide.NoValue], bench.Book.All().Select(a => a.Side));
+        Assert.All(bench.Book.All(), a => Assert.Null(a.Ended));
+        Assert.Contains("look at its wire", bench.Book.All()[1].BeginText(TimeZoneInfo.Utc, bench.Time.GetUtcNow()));
+    }
+
+    [Fact(DisplayName = "INV-163: A message goes out at the begin, every 15 minutes until somebody confirms, and at the end")]
+    public async Task Messages_come_until_somebody_confirms()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        await bench.SendAsync();
+        await bench.SendAsync();
+        Assert.Equal(["DAQiFi Monitor: Oven 2 is 250.0 °C, above the limit of 200 °C since 05:00."], bench.Messages.Sent);
+
+        bench.Time.Skip(TimeSpan.FromMinutes(14));
+        await bench.SendAsync();
+        Assert.Single(bench.Messages.Sent);
+        bench.Restart();
+        bench.Time.Skip(TimeSpan.FromMinutes(1));
+        await bench.SendAsync();
+        Assert.Equal("DAQiFi Monitor: Oven 2 is still above the limit of 200 °C. It was 250.0 °C at 05:00. Nobody has confirmed this alarm yet.", bench.Messages.Sent[1]);
+
+        bench.Book.Confirm(1, " Dana ");
+        bench.Time.Skip(TimeSpan.FromHours(1));
+        await bench.SendAsync();
+        Assert.Equal(2, bench.Messages.Sent.Count);
+
+        bench.Feed(70, 1);
+        await bench.SendAsync();
+        await bench.SendAsync();
+        Assert.Equal(3, bench.Messages.Sent.Count);
+        Assert.Equal("DAQiFi Monitor: Oven 2 is well again since 06:15. The highest value was 250.0 °C.", bench.Messages.Sent[2]);
+    }
+
+    [Fact(DisplayName = "INV-163: A message that did not go out is sent later, and an alarm that is over by then is one message")]
+    public async Task A_message_that_did_not_go_out_is_sent_later()
+    {
+        using var bench = new Bench();
+        bench.Messages.Fails = true;
+        bench.Feed(60, 2.5);
+        await Assert.ThrowsAsync<HttpRequestException>(bench.SendAsync);
+        bench.Feed(70, 1);
+        bench.Messages.Fails = false;
+
+        await bench.SendAsync();
+        await bench.SendAsync();
+
+        Assert.Equal(["DAQiFi Monitor: Oven 2 was above the limit of 200 °C from 05:00 to 05:01. The highest value was 250.0 °C."], bench.Messages.Sent);
+    }
+
+    [Fact(DisplayName = "INV-163: After a stop of the recording, no message comes again")]
+    public async Task After_a_stop_no_message_comes_again()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        await bench.SendAsync();
+        bench.IsStopped = true;
+        bench.Time.Skip(TimeSpan.FromHours(1));
+        await bench.SendAsync();
+        bench.Book.Close(null, "the recording was stopped");
+        await bench.SendAsync();
+
+        Assert.Single(bench.Messages.Sent);
+        Assert.Equal("the recording was stopped", bench.Book.All()[0].EndedBecause);
+    }
+
+    [Fact(DisplayName = "INV-165: The list keeps who confirmed an alarm and when, and nobody can change that")]
+    public void The_list_keeps_who_confirmed()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        foreach (var name in new[] { null, " ", "=1+1", "a\nb", new string('a', 61) })
+        {
+            Assert.Contains("Write your name", Assert.Throws<MonitorException>(() => bench.Book.Confirm(1, name)).Message);
+        }
+
+        Assert.Throws<MonitorException>(() => bench.Book.Confirm(7, "Dana"));
+        bench.Book.Confirm(1, "Dana, \"night\"");
+        Assert.Contains("has confirmed this alarm already", Assert.Throws<MonitorException>(() => bench.Book.Confirm(1, "Kim")).Message);
+        bench.Restart();
+
+        Assert.Equal(("Dana, \"night\"", _start.AddSeconds(5)), (bench.Book.All()[0].ConfirmedBy, bench.Book.All()[0].ConfirmedAt));
+        Assert.Equal(
+            "2026-12-31T12:00:00Z,,AI5,Oven 2,°C,above,200,250,\"Dana, \"\"night\"\"\",2026-12-31T12:00:05Z,,\"0 V is 0 °C, 1 V is 100 °C\"",
+            bench.Book.ToCsv().Split('\n')[1]);
+    }
+
+    [Fact(DisplayName = "INV-165: A confirmation that can't be kept is refused")]
+    public void A_confirmation_that_can_not_be_kept_is_refused()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        Directory.CreateDirectory(bench.Path + ".new");
+        Assert.Contains("could not be kept", Assert.Throws<MonitorException>(() => bench.Book.Confirm(1, "Dana")).Message);
+        Assert.Null(bench.Book.All()[0].ConfirmedBy);
+        Directory.Delete(bench.Path + ".new");
+        bench.Book.Confirm(1, "Dana");
+    }
+
+    [Fact(DisplayName = "INV-165: A full list drops the oldest alarm that needs nobody, and never an open one")]
+    public void A_full_list_drops_no_open_alarm()
+    {
+        using var bench = new Bench();
+        var old = new ValueAlarm { Id = 1, Input = 1, Name = "a", Unit = "V", Setup = "", Side = AlarmSide.High, Began = _start, LastAt = _start, IsEndTold = true };
+        var done = old with { Ended = _start, ConfirmedAt = _start, ConfirmedBy = "Dana" };
+        PrivateFile.Write(bench.Path, new SavedAlarms { Alarms = [old, .. Enumerable.Range(2, AlarmBook.Kept - 1).Select(i => done with { Id = i })] });
+        bench.Restart();
+
+        bench.Feed(5, 2.5);
+
+        var ids = bench.Book.All().Select(a => a.Id).ToList();
+        Assert.Equal((AlarmBook.Kept, 1L, 3L, AlarmBook.Kept + 1L), (ids.Count, ids[0], ids[1], ids[^1]));
+    }
+
+    [Fact(DisplayName = "INV-164, INV-168: Without a limit nothing is an alarm, and a limit that has no answer is refused")]
+    public async Task A_limit_that_has_no_answer_is_refused()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        Assert.Contains("a name and a unit first", Assert.Throws<MonitorException>(() => setup.Engine.SetLimit(Limit())).Message);
+        setup.Engine.SetSensor(Oven());
+        foreach (var (wrong, reason) in new[]
+                 {
+                     (Limit(high: null), "lowest value"), (Limit(200, 200), "must be less"), (Limit(high: double.NaN), "Give numbers"),
+                     (Limit(after: -1), "0 to 3600"), (Limit(after: 3601), "0 to 3600"),
+                 })
+        {
+            Assert.Contains(reason, Assert.Throws<MonitorException>(() => setup.Engine.SetLimit(wrong)).Message);
+        }
+
+        Assert.Empty(setup.Engine.View().Limits);
+        setup.Board.Volts = (_, _) => 4;
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(3);
+        Assert.Empty(setup.Engine.View().ValueAlarms);
+
+        setup.Engine.SetLimit(Limit(-10.5, 200, 30));
+        Assert.Equal("Oven 2 gives an alarm now if it is below -10.5 °C or above 200 °C for 30 seconds.", setup.Engine.View().Events[0].Text);
+        Assert.Contains("are in °C", Assert.Throws<MonitorException>(() => setup.Engine.SetSensor(Oven() with { Unit = "°F" })).Message);
+        setup.Restart();
+        Assert.Equal(-10.5, Assert.Single(setup.Engine.View().Limits).Low);
+    }
+
+    [Fact(DisplayName = "INV-161, INV-167: A live recording gives the alarm within seconds, also for a sensor set up after its start")]
+    public async Task A_live_recording_gives_the_alarm()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (_, _) => 1;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(after: 5));
+        await setup.PassMinutesAsync(1);
+        var hotFrom = setup.Time.GetUtcNow().AddSeconds(20);
+        setup.Board.Volts = (input, at) => input == 5 && at >= hotFrom ? 3 : 1;
+        await setup.PassMinutesAsync(1);
+
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 1);
+        var alarm = setup.Engine.View().ValueAlarms[0];
+        Assert.InRange((alarm.Began - hotFrom).TotalSeconds, -2, 2);
+        Assert.Equal(300, alarm.Last!.Value, 0);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith("Oven 2 is ", StringComparison.Ordinal) && e.Text.Contains("above the limit of 200 °C since", StringComparison.Ordinal));
+
+        setup.Board.Volts = (_, _) => 1;
+        await setup.PassMinutesAsync(2);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms[0].Ended is not null);
+        Assert.Null(alarm.EndedBecause);
+    }
+
+    [Fact(DisplayName = "INV-166: During a recording to the card, each file is read once for alarms when it comes")]
+    public async Task Files_of_the_card_are_read_for_alarms()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(after: 60));
+        var from = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input == 5 && at >= from.AddMinutes(10) && at < from.AddMinutes(20) ? 3 : 1;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(30);
+        Assert.Empty(setup.Engine.View().ValueAlarms);
+        await setup.PassMinutesAsync(31);
+
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.InRange((alarm.Began - from).TotalMinutes, 9.9, 10.1);
+        Assert.InRange((alarm.Ended!.Value - from).TotalMinutes, 19.9, 20.1);
+        setup.Restart();
+        await setup.PassMinutesAsync(2);
+        Assert.Single(setup.Engine.View().ValueAlarms);
+    }
+
+    [Fact(DisplayName = "INV-166: An alarm goes on from one file of the card to the next, and the stop ends it")]
+    public async Task An_alarm_goes_on_in_the_next_file()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit());
+        var from = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input == 5 && at >= from.AddMinutes(50) ? 3 : 1;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(125);
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.Null(alarm.Ended);
+        Assert.True(alarm.LastAt > from.AddMinutes(110));
+
+        await setup.StopAsync();
+        await setup.PassMinutesAsync(1);
+        Assert.Equal("the recording was stopped", Assert.Single(setup.Engine.View().ValueAlarms).EndedBecause);
+    }
+
+    [Fact(DisplayName = "INV-167: A list of alarms that can't be written ends no recording, and is written later")]
+    public async Task A_full_disk_ends_no_recording()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (_, _) => 1;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit());
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json");
+        Directory.CreateDirectory(path + ".new");
+        setup.Board.Volts = (_, _) => 3;
+        await setup.PassMinutesAsync(2);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 1);
+        Assert.NotNull(setup.Engine.View().LiveRows);
+        Assert.False(File.Exists(path));
+
+        Directory.Delete(path + ".new");
+        await setup.PassMinutesAsync(1);
+        Assert.Single(new AlarmBook(path, setup.Time).All());
+        Assert.NotNull(setup.Engine.View().LiveRows);
+    }
+
+    [Fact(DisplayName = "INV-165: An unreadable list is kept, and the owner is told")]
+    public async Task An_unreadable_list_is_kept()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json");
+        await File.WriteAllTextAsync(path, "{ not");
+        setup.Restart();
+        Assert.Equal("{ not", await File.ReadAllTextAsync(path + ".unreadable"));
+        Assert.Contains("list of alarms", setup.Engine.View().Events[0].Text);
+    }
+}

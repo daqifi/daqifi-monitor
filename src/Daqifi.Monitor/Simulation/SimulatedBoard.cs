@@ -74,6 +74,9 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
 
     public bool Streaming { get; private set; }
 
+    /// <summary>What a test puts on an analog input at a time. Null: the usual wave.</summary>
+    public Func<int, DateTimeOffset, double?> Volts { get; set; } = (_, _) => null;
+
     /// <summary>0 is USB, 1 is WiFi, 2 is the SD card.</summary>
     public int Interface { get; set; }
 
@@ -861,7 +864,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         return reason is not null;
     }
 
-    private static byte[] Record(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
+    private byte[] Record(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
     {
         using var file = new MemoryStream();
         var enabled = new byte[2];
@@ -880,7 +883,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         return file.ToArray();
     }
 
-    private static byte[] Samples(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
+    private byte[] Samples(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
     {
         var channels = Enumerable.Range(0, 16).Where(c => (mask >> c & 1) == 1).ToArray();
         using var file = new MemoryStream();
@@ -903,9 +906,9 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     }
 
     /// <summary>A slow wave with a little noise, another one for each input. In counts of a 12-bit converter.</summary>
-    private static int Signal(int channel, double seconds)
+    private int Signal(int channel, double seconds)
     {
-        var volts = 1.5 + channel % 4 * 0.6
+        var volts = Volts(channel, DateTimeOffset.UnixEpoch.AddSeconds(seconds)) ?? 1.5 + channel % 4 * 0.6
                     + 0.9 * Math.Sin(2 * Math.PI * seconds / (600 + 170 * channel))
                     + 0.04 * Math.Sin(seconds * 13.7 + channel);
         return (int)Math.Clamp(volts / 5 * 4096, 0, 4095);
