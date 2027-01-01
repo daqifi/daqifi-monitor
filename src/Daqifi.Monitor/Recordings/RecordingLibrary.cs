@@ -207,12 +207,20 @@ public sealed partial class RecordingLibrary
         foreach (var (file, writtenAt) in infos)
         {
             var info = known.TryGetValue(file.Name, out var before) && before.WrittenAt == writtenAt ? before.Info : ReadInfo(file.FullName);
-            if (info is not null && files.ContainsKey(info.Name))
+            if (info is null)
+            {
+                // Another program can hold the file for a moment. The list without it must not have the mark of the whole one.
+                mark.Append(Encoding.UTF8.GetBytes("/unread/" + file.Name));
+                isSettled = false;
+                continue;
+            }
+
+            if (files.ContainsKey(info.Name))
             {
                 recordings.Add(info);
             }
 
-            if (info is not null && writtenAt < settled)
+            if (writtenAt < settled)
             {
                 next[file.Name] = (writtenAt, info);
             }
@@ -222,7 +230,7 @@ public sealed partial class RecordingLibrary
             }
         }
 
-        var list = new RecordingList(now, recordings.OrderByDescending(i => i.StartedAt ?? i.DownloadedAt).ToList());
+        var list = new RecordingList(Convert.ToHexString(mark.GetCurrentHash()), recordings.OrderByDescending(i => i.StartedAt ?? i.DownloadedAt).ToList());
         _known = next;
         _last = isSettled ? list : null;
         return list;
