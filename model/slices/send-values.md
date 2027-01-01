@@ -13,7 +13,7 @@ The broker has the newest state of each board at any time. Home Assistant shows 
 
 ## Invariants
 
-- INV-140 — The broker never shows a state that the monitor does not stand behind. When the monitor ends or loses its connection, the broker itself says that it is offline. A value that is not known now is missing, or not available in Home Assistant.
+- INV-140 — The broker never shows a state that the monitor does not stand behind. When the monitor ends, loses its connection or can't send a state, the broker says that it is offline. It says online again only after it has the new state of every board. A value that is not known now is missing, or not available in Home Assistant.
 - INV-141 — Send a voltage only under the rules for other programs ([INV-129](read-values.md), [INV-131](read-values.md)).
 - INV-142 — Home Assistant has each board and each input once, also after a restart of the monitor, a new name or a change of the inputs. A board that the owner removes is gone there too. Never send the serial number of a board.
 - INV-143 — No failure of the broker holds up a recording or the board. The monitor connects again by itself, also after broken settings are replaced.

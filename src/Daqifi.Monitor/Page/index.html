@@ -203,6 +203,11 @@
         <button id="opcua-on" type="submit">Turn on</button>
       </form>
       <button id="opcua-off" type="button" hidden>Turn off</button>
+      <div id="opcua-fingerprint" hidden>
+        <p class="quiet">When the other program asks whether you trust the certificate, compare its fingerprint or thumbprint with one of these:</p>
+        <p class="quiet">SHA-256 <code id="opcua-sha256"></code></p>
+        <p class="quiet">SHA-1 <code id="opcua-sha1"></code></p>
+      </div>
       <div id="opcua-done" class="notice" role="status" hidden>
         <p>It is on, at port <span id="opcua-done-port"></span>. The name of the user is <code>daqifi</code>. The other program needs this password. It is not shown again.</p>
         <input id="opcua-secret" readonly aria-label="Password for OPC UA">

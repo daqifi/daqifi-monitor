@@ -22,16 +22,21 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
     public const int UsualPort = 4840;
     public const string User = "daqifi";
 
-    private static readonly TimeSpan _lookEvery = TimeSpan.FromMinutes(1);
-
     private readonly SemaphoreSlim _change = new(1, 1);
     private volatile OpcSettings? _settings;
     private volatile string? _problem;
-    private OpcServer? _server;
+    private volatile OpcServer? _server;
 
     public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "opcua.json");
 
+    /// <summary>How often it looks for a free port and for a new address of this computer.</summary>
+    public TimeSpan LookEvery { get; set; } = TimeSpan.FromMinutes(1);
+
+    public Func<IReadOnlyCollection<string>> FindAddresses { get; set; } = OpcServer.AddressesOfThisComputer;
+
     public OpcSettings? Settings => _settings;
+
+    public OpcFingerprint? Fingerprint => _server?.Fingerprint;
 
     /// <summary>Why the server does not run although it should, or null.</summary>
     public string? Problem => _problem;
@@ -57,7 +62,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
                 await OpenAsync(settings, ct);
                 PrivateFile.Write(path, settings);
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 await CloseAsync();
                 await TryOpenAsync(ct);
@@ -119,7 +124,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), time, stoppingToken);
-                if (time.GetElapsedTime(lastLook) >= _lookEvery)
+                if (time.GetElapsedTime(lastLook) >= LookEvery)
                 {
                     lastLook = time.GetTimestamp();
                     await ChangeAsync(TryOpenAsync, stoppingToken);
@@ -128,7 +133,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
                 await ChangeAsync(UpdateAsync, stoppingToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             await ChangeAsync(_ => CloseAsync(), CancellationToken.None);
         }
@@ -158,7 +163,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         {
             await server.UpdateAsync(ct);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
             // Better no server than one with old values. It starts again in a minute.
             await CloseAsync();
@@ -167,40 +172,60 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         }
     }
 
+    /// <summary>It runs beside the recordings, so nothing but the end of the monitor may leave it as an exception.</summary>
     private async Task TryOpenAsync(CancellationToken ct)
     {
-        if (_settings is not { } settings || (_server is { } server && !server.HasNewAddress(settings)))
+        if (_settings is not { } settings)
         {
             return;
         }
 
-        await CloseAsync();
-
         try
         {
+            if (_server is { } server && !AddressesFor(settings).Except(server.Addresses).Any())
+            {
+                _problem = null;
+                return;
+            }
+
+            await CloseAsync();
             await OpenAsync(settings, ct);
             _problem = null;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
+            // A server that runs goes on with the addresses that it knows.
+            var problem = _server is null
+                ? $"The OPC UA server can't start on port {settings.Port}. {ReasonOf(e)}"
+                : $"The OPC UA server can't look for new addresses of this computer. {ReasonOf(e)}";
             if (_problem is null)
             {
-                log.LogWarning("The OPC UA server can't start on port {Port}: {Reason}", settings.Port, ReasonOf(e));
+                log.LogWarning("{Problem}", problem);
             }
 
-            _problem = $"The OPC UA server can't start on port {settings.Port}. {ReasonOf(e)}";
+            _problem = problem;
         }
     }
 
     private async Task OpenAsync(OpcSettings settings, CancellationToken ct) =>
-        _server = await OpcServer.StartAsync(settings, Keys, fleet, p => IsPassword(p, settings), LoggerFactory.Create(_ => { }), ct);
+        _server = await OpcServer.StartAsync(settings, Keys, AddressesFor(settings), fleet, p => IsPassword(p, settings), LoggerFactory.Create(_ => { }), ct);
+
+    private IReadOnlyCollection<string> AddressesFor(OpcSettings settings) => settings.ForOthers ? FindAddresses() : [];
 
     private async Task CloseAsync()
     {
         if (_server is { } server)
         {
             _server = null;
-            await server.DisposeAsync();
+            try
+            {
+                await server.DisposeAsync();
+            }
+            catch (Exception e)
+            {
+                // If it still has the port, the next start says so.
+                log.LogWarning(e, "The OPC UA server did not stop properly.");
+            }
         }
     }
 

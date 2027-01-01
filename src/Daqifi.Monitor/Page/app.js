@@ -530,6 +530,8 @@ $('alerts-off').addEventListener('click', () => {
 });
 
 // A port for other programs: closed at first, and its secret is on the page only once.
+// With spaces, so that a long fingerprint breaks on a phone and is easy to compare.
+const inPairs = hex => hex?.match(/../g).join(' ') ?? '';
 function makeOffer(id, { onceMore, askNew, askOff }) {
   const the = part => $(`${id}-${part}`);
   let offer = null; // Whether the port is open, and whether this device can change it.
@@ -550,6 +552,10 @@ function makeOffer(id, { onceMore, askNew, askOff }) {
       the('form').hidden = !offer?.canChange;
       the('on').textContent = offer?.isOn ? onceMore : 'Turn on';
       the('off').hidden = !offer?.canChange || !offer.isOn;
+      if (!the('fingerprint')) return;
+      the('fingerprint').hidden = !offer?.fingerprint;
+      the('sha256').textContent = inPairs(offer?.fingerprint?.sha256);
+      the('sha1').textContent = inPairs(offer?.fingerprint?.sha1);
     },
   };
   const change = wanted => act(`${id}-answer`, async () => {

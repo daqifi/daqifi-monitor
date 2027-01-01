@@ -270,6 +270,7 @@ public static class MonitorApp
             Port = opc.Settings?.Port ?? OpcDesk.UsualPort,
             ForOthers = opc.Settings?.ForOthers ?? false,
             opc.Problem,
+            opc.Fingerprint,
             CanChange = IsFromHere(context),
         }));
         app.MapPost("/api/opcua", (ValuesOffer offer, HttpContext context, OpcDesk opc) => OfferAsync(

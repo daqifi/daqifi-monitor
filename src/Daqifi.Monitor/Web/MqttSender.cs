@@ -30,6 +30,8 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
 
     private readonly Dictionary<int, (string State, DateTimeOffset At)> _states = [];
     private readonly Dictionary<int, string> _described = [];
+    private readonly Dictionary<int, (IReadOnlyList<string> Names, bool IsKept)> _inputs = [];
+    private bool _isAnnounced;
     private volatile MqttView _view = new(null, false, null);
 
     public TimeSpan Every { get; init; } = TimeSpan.FromSeconds(10);
@@ -61,7 +63,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
 
         _view = new MqttView(settings.Host, false, null);
-        using var client = new MqttClientFactory().CreateMqttClient();
+        var client = new MqttClientFactory().CreateMqttClient();
         using var timer = new PeriodicTimer(Every);
         try
         {
@@ -73,7 +75,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
                     if (settings.IsLeaving)
                     {
                         await client.DisconnectAsync(cancellationToken: stoppingToken);
-                        File.Delete(path);
+                        ForgetSettings(settings);
                         _view = new MqttView(null, false, null);
                         return;
                     }
@@ -91,6 +93,11 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
                     }
 
                     _view = new MqttView(settings.Host, false, problem);
+
+                    // The broker must not go on to show a state that nobody renews. The next look connects anew and sends everything again.
+                    await SayGoodbyeAsync(client, settings);
+                    client.Dispose();
+                    client = new MqttClientFactory().CreateMqttClient();
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
@@ -98,6 +105,44 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             await SayGoodbyeAsync(client, settings);
+        }
+        finally
+        {
+            client.Dispose();
+        }
+    }
+
+    /// <summary>The owner can have set up another broker meanwhile, with the command line. Those settings stay.</summary>
+    private void ForgetSettings(MqttSettings settings)
+    {
+        // Moved first, so that no new file can come between the look at it and its end.
+        var aside = path + ".old";
+        File.Move(path, aside, overwrite: true);
+        if (!IsSame(aside, settings))
+        {
+            try
+            {
+                File.Move(aside, path, overwrite: false);
+                return;
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // An even newer one is there.
+            }
+        }
+
+        File.Delete(aside);
+    }
+
+    private static bool IsSame(string path, MqttSettings settings)
+    {
+        try
+        {
+            return PrivateFile.Read<MqttSettings>(path) == settings;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -108,6 +153,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
             await settings.ConnectAsync(client, isTry: false, ct);
 
             // The broker can have lost all that it had.
+            _isAnnounced = false;
             _states.Clear();
             _described.Clear();
             foreach (var board in settings.IsLeaving ? [.. fleet.Removed, .. fleet.Stations.Select(s => s.Id)] : fleet.Removed)
@@ -120,8 +166,6 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
                 await SendAsync(client, settings.StatusTopic, "", true, ct);
                 return;
             }
-
-            await SendAsync(client, settings.StatusTopic, "online", true, ct);
         }
 
         var stations = fleet.Stations;
@@ -130,11 +174,19 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
             await ForgetAsync(client, settings, gone, ct);
             _states.Remove(gone);
             _described.Remove(gone);
+            _inputs.Remove(gone);
         }
 
         foreach (var station in stations)
         {
             await SendBoardAsync(client, settings, station, ct);
+        }
+
+        // Last, so that the broker never calls a state from before the connection a new one.
+        if (!_isAnnounced)
+        {
+            await SendAsync(client, settings.StatusTopic, "online", true, ct);
+            _isAnnounced = true;
         }
     }
 
@@ -142,16 +194,11 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
     {
         var view = station.Engine.View();
         var values = view.Values is { } inputs ? NamesAndValues(inputs) : null;
-        var known = ReadInputs(station);
-        if (values is not null && !known.SequenceEqual(values.Keys))
-        {
-            known = [.. values.Keys];
-            PrivateFile.Write(InputsPath(station), new MqttInputs(known));
-        }
+        var known = InputsOf(station, values?.Keys);
 
         // The description first: Home Assistant listens to the other topics only after it.
-        var description = Describe(settings, station, view, known);
-        if (_described.GetValueOrDefault(station.Id) != description)
+        // Without the inputs there is none: it would take them out of Home Assistant.
+        if (known is not null && Describe(settings, station, view, known) is var description && _described.GetValueOrDefault(station.Id) != description)
         {
             await SendAsync(client, settings.DiscoveryTopic(station.Id), description, true, ct);
             _described[station.Id] = description;
@@ -287,11 +334,46 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
 
     private static string InputsPath(Station station) => Path.Combine(station.Folder, "mqtt-inputs.json");
 
-    private static IReadOnlyList<string> ReadInputs(Station station)
+    /// <summary>
+    /// The inputs of the last live samples, or null if they can't be read now. The file only carries them over a restart,
+    /// so a file that another program holds keeps nothing back.
+    /// </summary>
+    private IReadOnlyList<string>? InputsOf(Station station, IEnumerable<string>? live)
+    {
+        var path = InputsPath(station);
+        try
+        {
+            if (!_inputs.TryGetValue(station.Id, out var inputs) && live is null)
+            {
+                inputs = (ReadInputs(path), true);
+                _inputs[station.Id] = inputs;
+            }
+
+            if (live is not null && (inputs.Names is null || !live.SequenceEqual(inputs.Names)))
+            {
+                inputs = ([.. live], false);
+                _inputs[station.Id] = inputs;
+            }
+
+            if (!inputs.IsKept)
+            {
+                PrivateFile.Write(path, new MqttInputs(inputs.Names!));
+                _inputs[station.Id] = (inputs.Names!, true);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The next look tries it again.
+        }
+
+        return _inputs.TryGetValue(station.Id, out var known) ? known.Names : null;
+    }
+
+    private static IReadOnlyList<string> ReadInputs(string path)
     {
         try
         {
-            return PrivateFile.Read<MqttInputs>(InputsPath(station))?.Names ?? [];
+            return PrivateFile.Read<MqttInputs>(path)?.Names ?? [];
         }
         catch (JsonException)
         {
@@ -329,7 +411,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
         catch (Exception)
         {
-            // Then the broker notices it by itself.
+            // Without a proper end, the broker sends the last will.
         }
     }
 }

@@ -359,6 +359,8 @@ test('INV-144, INV-145: OPC UA is off at first, and the password is shown once',
   await section.getByRole('button', { name: 'Turn on' }).click();
   await section.getByText('It is not shown again').waitFor();
   assert.match(await section.getByLabel('Password for OPC UA').inputValue(), /^[0-9a-f]{32}$/);
+  assert.match(await section.locator('#opcua-sha256').textContent(), /^([0-9A-F]{2} ){31}[0-9A-F]{2}$/);
+  assert.match(await section.locator('#opcua-sha1').textContent(), /^([0-9A-F]{2} ){19}[0-9A-F]{2}$/);
   await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
 
   await page.reload();
@@ -368,6 +370,7 @@ test('INV-144, INV-145: OPC UA is off at first, and the password is shown once',
   page.on('dialog', dialog => dialog.accept());
   await section.getByRole('button', { name: 'Turn off' }).click();
   await section.getByText('off', { exact: true }).waitFor();
+  assert.equal(await section.locator('#opcua-fingerprint').isVisible(), false);
 });
 
 test('INV-137: the page names the files that InfluxDB refuses, and shows nothing without a database', async () => {

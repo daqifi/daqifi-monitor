@@ -133,7 +133,7 @@ Control systems and historians in factories read machines with [OPC UA](https://
 1. On the computer of the monitor, open <http://localhost:8787>, open "OPC UA for a factory" and choose "Turn on". If the other program runs on another computer, also choose "Other computers can reach it". The page shows a password once. Copy it.
 2. In the other program, make a connection to `opc.tcp://<computer>:4840`, with the name or address of the computer of the monitor. The firewall of that computer has to let port 4840 through.
 3. Choose the security policy `Basic256Sha256` and the mode "Sign & Encrypt". The name of the user is `daqifi`.
-4. The other program asks whether you trust the certificate of "DAQiFi Monitor". Accept it. It stays the same after a restart.
+4. The other program asks whether you trust the certificate of "DAQiFi Monitor". Compare the fingerprint (or thumbprint) that it shows with the one on the page of the monitor. Accept the certificate only if they are the same. It stays the same after a restart.
 
 In [Ignition](https://inductiveautomation.com/ignition/) 8.3, this is under "Connections", "OPC", "Connections", "Create", "OPC UA Connection". Under "Quick Client", you then see the values.
 
@@ -180,3 +180,10 @@ The values are new every second. A value that the monitor does not know has a ba
 The server has no history and no alarms. To keep the values, use a historian. For every sample, use [InfluxDB](#influxdb).
 
 After a restart of the monitor, it can take a minute until the port is open again.
+
+The certificate has the name of the computer and the addresses that it had on the day when you first turned the server on. If the computer gets another address later, some programs refuse the certificate. Connect with the name of the computer then. If that does not work in your network, make a new certificate:
+
+1. On the page of the monitor, turn OPC UA off.
+2. In the [folder of the settings](getting-started.md#where-things-are), rename the folder `opcua`.
+3. Turn OPC UA on again. There is a new password and a new certificate, with the addresses of today.
+4. In the other program, compare the new fingerprint, accept the certificate and enter the new password.

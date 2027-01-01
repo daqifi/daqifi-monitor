@@ -21,6 +21,7 @@ public sealed class MqttTests : IAsyncLifetime
     private readonly int _port = ValuesTests.FreePort();
     private readonly ConcurrentQueue<(string Topic, string Text, bool IsKept)> _messages = new();
     private readonly ConcurrentQueue<string> _subscriptions = new();
+    private Func<string, Task> _whenItArrives = _ => Task.CompletedTask;
     private MqttServer _broker = null!;
     private WebApplication _app = null!;
 
@@ -71,11 +72,11 @@ public sealed class MqttTests : IAsyncLifetime
         await ConnectAsync();
         await Engine.StartAsync(TestSetup.Plan(), default);
 
-        await TestSetup.Eventually(() => State().GetProperty("recording").ValueKind == JsonValueKind.True);
+        // For a moment, the board records already and the plan is not kept yet.
+        await TestSetup.Eventually(() => State().GetProperty("recording").ValueKind == JsonValueKind.True && State().GetProperty("wanted").GetBoolean());
 
         var state = State();
         Assert.True(state.GetProperty("online").GetBoolean());
-        Assert.True(state.GetProperty("wanted").GetBoolean());
         Assert.False(state.GetProperty("live").GetBoolean());
         Assert.Equal(87, state.GetProperty("battery").GetInt32());
         Assert.Equal("online", Kept(Settings.StatusTopic));
@@ -143,6 +144,51 @@ public sealed class MqttTests : IAsyncLifetime
         Assert.Equal("offline", Kept(status));
     }
 
+    [Fact(DisplayName = "INV-140: A state that does not get through is followed by offline, and online comes after the new states")]
+    public async Task A_state_that_does_not_get_through_is_followed_by_offline()
+    {
+        await ConnectAsync();
+        var (status, board) = (Settings.StatusTopic, Settings.BoardTopic(1));
+        var goesOn = new TaskCompletionSource();
+        _whenItArrives = topic => topic == board ? goesOn.Task : Task.CompletedTask;
+        _messages.Clear();
+
+        // The connection stays open, but the broker never confirms the new state.
+        await Engine.StartAsync(TestSetup.Plan(), default);
+        await TestSetup.Eventually(() => View is { IsConnected: false, Problem: not null });
+        goesOn.SetResult();
+
+        await TestSetup.Eventually(() => View.IsConnected && Kept(status) == "online");
+        var order = _messages.Where(m => m.Topic == status || m.Topic == board).ToList();
+        var offline = order.IndexOf((status, "offline", true));
+        var online = order.IndexOf((status, "online", true));
+        Assert.InRange(offline, 0, online - 1);
+        Assert.Contains(order[offline..online], m => m.Topic == board);
+        Assert.True(State().GetProperty("wanted").GetBoolean());
+    }
+
+    [Fact(DisplayName = "INV-140, INV-143: A file with the inputs that can't be written keeps no state back, of any board")]
+    public async Task A_file_that_cant_be_written_keeps_no_state_back()
+    {
+        await ConnectAsync();
+        await using var other = new SimulatedBoard { SerialNumber = 99 };
+        var second = await Fleet.AddAsync("127.0.0.1", other.Port, "Other", default);
+        Directory.CreateDirectory(Path.Combine(Fleet.Stations[0].Folder, "mqtt-inputs.json"));
+
+        await Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true, Channels = [0] }, default);
+        await TestSetup.Eventually(() => Values() is not null && State().GetProperty("live").GetBoolean());
+        Assert.Equal(["AI0"], Inputs("sensor", "ai"));
+        Assert.NotNull(Kept(Settings.BoardTopic(second.Id)));
+
+        await Engine.StopAsync(default);
+        await TestSetup.Eventually(() => !State().GetProperty("live").GetBoolean());
+        Assert.Null(View.Problem);
+
+        // It is kept as soon as it can be.
+        Directory.Delete(Path.Combine(Fleet.Stations[0].Folder, "mqtt-inputs.json"));
+        await TestSetup.Eventually(() => File.Exists(Path.Combine(Fleet.Stations[0].Folder, "mqtt-inputs.json")));
+    }
+
     [Fact(DisplayName = "INV-143: A broker that is gone holds up nothing, and gets everything again")]
     public async Task A_broker_that_is_gone_holds_up_nothing()
     {
@@ -174,6 +220,36 @@ public sealed class MqttTests : IAsyncLifetime
         await TestSetup.Eventually(() => !File.Exists(SettingsPath));
         Assert.Empty(await _broker.GetRetainedMessagesAsync());
         Assert.Null(View.Host);
+    }
+
+    [Fact(DisplayName = "INV-138: A broker that the owner sets up while the monitor still leaves the old one is kept")]
+    public async Task A_broker_that_is_set_up_during_the_leaving_is_kept()
+    {
+        await ConnectAsync();
+        var old = Settings;
+        await MqttSetup.RunAsync(new MonitorOptions { DataFolder = _folder }, new StringReader("\n"), new StringWriter());
+        var next = old with { Id = "next" };
+        _whenItArrives = topic =>
+        {
+            if (topic == old.StatusTopic)
+            {
+                PrivateFile.Write(SettingsPath, next);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        PrivateFile.Write(SettingsPath, old with { IsLeaving = true });
+        await StartAsync();
+        await TestSetup.Eventually(() => View is { Host: null, Problem: null } && Kept(old.BoardTopic(1)) is null && !File.Exists(SettingsPath + ".old"));
+        await TestSetup.Eventually(() => File.Exists(SettingsPath));
+
+        Assert.Equal(next, Settings);
+        _whenItArrives = _ => Task.CompletedTask;
+        await RestartAsync();
+        Assert.Equal("online", Kept(next.StatusTopic));
     }
 
     [Theory(DisplayName = "INV-143: Broken settings do not end the monitor")]
@@ -246,7 +322,7 @@ public sealed class MqttTests : IAsyncLifetime
         _broker.InterceptingPublishAsync += p =>
         {
             _messages.Enqueue((p.ApplicationMessage.Topic, p.ApplicationMessage.ConvertPayloadToString() ?? "", p.ApplicationMessage.Retain));
-            return Task.CompletedTask;
+            return _whenItArrives(p.ApplicationMessage.Topic);
         };
         _broker.ClientSubscribedTopicAsync += s =>
         {

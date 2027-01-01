@@ -21,6 +21,44 @@ public sealed class MonitorAlertsTests
         }
     }
 
+    [Fact(DisplayName = "INV-008, INV-059: A recording that can't go on because of this computer is a problem on the page and an alert")]
+    public async Task A_recording_that_this_computer_keeps_from_going_on_is_reported()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
+        var messages = new Messages();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(1);
+        var alerts = new MonitorAlerts(Path.Combine(folder.FullName, "alarms.json"), setup.Engine, messages, setup.Time);
+        async Task PassAsync(int minutes)
+        {
+            for (var i = 0; i < minutes; i++)
+            {
+                await setup.PassAsync(TimeSpan.FromMinutes(1));
+                await alerts.WatchAsync(default);
+            }
+        }
+
+        // The file can't come to its place, as on a full disk.
+        var inTheWay = setup.Library.PathOf(setup.Engine.View().Current!.Name);
+        Directory.CreateDirectory(inTheWay);
+        setup.Board.CutConnection();
+        await Task.Delay(100);
+        await PassAsync(2);
+        Assert.NotNull(setup.Engine.View().Problem);
+        Assert.Empty(messages.Sent);
+        await PassAsync(15);
+        Assert.Single(messages.Sent);
+
+        Directory.Delete(inTheWay);
+        await PassAsync(2);
+        Assert.Null(setup.Engine.View().Problem);
+        Assert.Contains("all is well", messages.Sent[1]);
+        Assert.Single(setup.Library.List());
+        folder.Delete(recursive: true);
+    }
+
     [Fact(DisplayName = "INV-079: A failed card is reported at the look that finds it, once, and once when it is good")]
     public async Task A_failed_card_is_reported_at_once()
     {

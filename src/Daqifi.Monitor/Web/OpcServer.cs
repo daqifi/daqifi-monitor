@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using Opc.Ua;
 using Opc.Ua.Configuration;
@@ -10,6 +11,9 @@ using Opc.Ua.Server;
 using StatusCodes = Opc.Ua.StatusCodes;
 
 namespace Daqifi.Monitor.Web;
+
+/// <summary>The same certificate in the two ways in which programs show it.</summary>
+public sealed record OpcFingerprint(string Sha256, string Sha1);
 
 /// <summary>A running OPC UA server. Each program needs the name and the password, and each message is encrypted.</summary>
 internal sealed class OpcServer : IAsyncDisposable
@@ -22,21 +26,20 @@ internal sealed class OpcServer : IAsyncDisposable
 
     private OpcServer(ApplicationInstance application, BoardServer server) => (_application, _server) = (application, server);
 
-    private IReadOnlyCollection<string> Addresses { get; init; } = [];
+    /// <summary>The addresses of this computer that the server names in its answers.</summary>
+    public required IReadOnlyCollection<string> Addresses { get; init; }
 
-    /// <summary>True if this computer got an address that the server doesn't know, for example because the network came after the start.</summary>
-    public bool HasNewAddress(OpcSettings settings) => settings.ForOthers && AddressesOfThisComputer().Except(Addresses).Any();
+    /// <summary>What a person compares before they trust the certificate in another program.</summary>
+    public OpcFingerprint? Fingerprint { get; private set; }
 
     /// <param name="keys">The folder of the certificate and its private key.</param>
-    public static async Task<OpcServer> StartAsync(OpcSettings settings, string keys, Fleet fleet, Func<string, bool> isPassword, ILoggerFactory logs, CancellationToken ct)
+    public static async Task<OpcServer> StartAsync(OpcSettings settings, string keys, IReadOnlyCollection<string> addresses, Fleet fleet, Func<string, bool> isPassword, ILoggerFactory logs, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(keys, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
 
-        // The answer to a program names the address that it used. The name of this computer alone works only where a name server knows it.
-        var addresses = settings.ForOthers ? AddressesOfThisComputer() : [];
         var host = Dns.GetHostName();
         var telemetry = new Telemetry(logs);
         var application = new ApplicationInstance(telemetry) { ApplicationName = "DAQiFi Monitor", ApplicationType = ApplicationType.Server };
@@ -44,7 +47,10 @@ internal sealed class OpcServer : IAsyncDisposable
         var opened = new OpcServer(application, server) { Addresses = addresses };
         try
         {
-            using var certificate = await GetCertificateAsync(keys, host, telemetry, ct);
+            using var certificate = await GetCertificateAsync(keys, [host, "localhost", "127.0.0.1", .. addresses], telemetry, ct);
+            opened.Fingerprint = new OpcFingerprint(Convert.ToHexString(SHA256.HashData(certificate.RawData)), certificate.Thumbprint);
+
+            // The answer to a program names the address that it used. The name of this computer alone works only where a name server knows it.
             await application
                 .Build(X509Utils.GetApplicationUrisFromCertificate(certificate)[0], "https://github.com/daqifi/daqifi-monitor")
                 .AsServer(
@@ -89,7 +95,7 @@ internal sealed class OpcServer : IAsyncDisposable
     /// Makes the certificate once and then keeps it, also when this computer gets another name or address: a person has to
     /// trust each new one in each program.
     /// </summary>
-    private static async Task<Certificate> GetCertificateAsync(string keys, string host, ITelemetryContext telemetry, CancellationToken ct)
+    private static async Task<Certificate> GetCertificateAsync(string keys, string[] names, ITelemetryContext telemetry, CancellationToken ct)
     {
         using var store = new DirectoryCertificateStore(telemetry);
         store.Open(Path.Combine(keys, "own"), noPrivateKeys: false);
@@ -104,8 +110,7 @@ internal sealed class OpcServer : IAsyncDisposable
 
         var made = DefaultCertificateFactory.Instance
             .CreateApplicationCertificate(
-                $"urn:daqifi-monitor:{Guid.NewGuid():N}", "DAQiFi Monitor", $"CN=DAQiFi Monitor, O=DAQiFi, DC={host}",
-                [host, "localhost", "127.0.0.1", .. AddressesOfThisComputer()])
+                $"urn:daqifi-monitor:{Guid.NewGuid():N}", "DAQiFi Monitor", $"CN=DAQiFi Monitor, O=DAQiFi, DC={names[0]}", names)
             .SetLifeTime(MonthsOfCertificate)
             .SetRSAKeySize(2048)
             .CreateForRSA();
@@ -113,7 +118,7 @@ internal sealed class OpcServer : IAsyncDisposable
         return made;
     }
 
-    private static List<string> AddressesOfThisComputer() => NetworkInterface.GetAllNetworkInterfaces()
+    public static IReadOnlyCollection<string> AddressesOfThisComputer() => NetworkInterface.GetAllNetworkInterfaces()
         .Where(n => n.OperationalStatus == OperationalStatus.Up)
         .SelectMany(n => n.GetIPProperties().UnicastAddresses)
         .Select(a => a.Address)

@@ -14,7 +14,7 @@ A factory has a control system or a historian that reads its machines with OPC U
 ## Invariants
 
 - INV-144 — Open no port until the owner turns it on. Then let a program in only with the name and the password, and only over an encrypted connection, also from this computer. Show the password once, and keep only its hash. Each time the owner turns it on, there is a new password.
-- INV-145 — Turn it on or off only from a page on the computer of the monitor itself. Other computers reach the port only if the owner allows it. Tell each program the address that it used, so that it can go on with it.
+- INV-145 — Turn it on or off only from a page on the computer of the monitor itself. Other computers reach the port only if the owner allows it. Tell each program the address that it used, so that it can go on with it. Show the fingerprint of the certificate on the page, so that a person can compare it before they trust it.
 - INV-146 — Keep the choice and the certificate over a restart, so that a program that trusts the monitor goes on. If the port can't be opened, say so on the page and try again every minute. If the saved choice can't be read, keep the port closed and say so. Replace a certificate that is broken or too old. No failure here touches a recording.
 
 ## Scenarios
@@ -28,6 +28,7 @@ A factory has a control system or a historian that reads its machines with OPC U
 | Another program has the port | The owner turns it on | Say why, and keep the settings as they were. |
 | Another program has the port | The monitor starts | Record as before, and open the port when it is free. |
 | A program trusts the certificate | The monitor restarts | The certificate is the same. |
+| The system does not tell the addresses of the computer | A minute passes | Say so on the page. The server goes on with the addresses that it knows, and the recording goes on. |
 | The computer gets a new address in its network | A minute passes | Programs reach the server at the new address. |
 
 ## Limits

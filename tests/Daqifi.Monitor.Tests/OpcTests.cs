@@ -193,6 +193,34 @@ public sealed class OpcTests : IAsyncLifetime
         Assert.Contains("\"problem\":null", await _page.GetStringAsync(Url("api/opcua")));
     }
 
+    [Fact(DisplayName = "INV-145, INV-146: A failed look for new addresses leaves the recording and the server alone, and a new address keeps the certificate")]
+    public async Task A_failed_look_for_new_addresses_leaves_the_recording_alone()
+    {
+        var password = await TurnOnAsync(forOthers: true);
+        await Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        var desk = _app.Services.GetRequiredService<OpcDesk>();
+        var fingerprint = desk.Fingerprint;
+
+        desk.FindAddresses = () => throw new System.Net.NetworkInformation.NetworkInformationException();
+        desk.LookEvery = TimeSpan.Zero;
+        await TestSetup.Eventually(() => desk.Problem?.Contains("look for new addresses", StringComparison.Ordinal) == true);
+
+        var samples = Engine.View().LiveRows;
+        await TestSetup.Eventually(() => Engine.View().LiveRows > samples);
+        Assert.False(_app.Lifetime.ApplicationStopping.IsCancellationRequested);
+        await (await ConnectAsync(password)).DisposeAsync();
+
+        // Now it finds one that it did not know, and starts again with the same certificate.
+        desk.FindAddresses = () => ["192.0.2.77"];
+        await TestSetup.Eventually(() => desk.Problem is null);
+        await EventuallyAsync(async () =>
+        {
+            await (await ConnectAsync(password)).DisposeAsync();
+            return true;
+        });
+        Assert.Equal(fingerprint, desk.Fingerprint);
+    }
+
     [Fact(DisplayName = "INV-146: A broken certificate does not stop the server for good")]
     public async Task A_broken_certificate_is_replaced()
     {
