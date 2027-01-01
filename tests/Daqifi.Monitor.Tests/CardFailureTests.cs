@@ -116,6 +116,21 @@ public sealed class CardFailureTests
         Assert.Null(setup.Engine.View().CardTrouble);
     }
 
+    [Fact(DisplayName = "INV-069, INV-150: A card that loses data keeps its recording while the disk takes no file")]
+    public async Task A_card_that_loses_data_keeps_its_recording_while_the_disk_takes_no_file()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        setup.Board.StallCard();
+        await setup.PassMinutesAsync(8);
+        Assert.True(setup.Board.Streaming);
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassMinutesAsync(1);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+        Assert.True(setup.Board.Streaming);
+    }
+
     [Fact(DisplayName = "INV-069: A slow recording that writes seldom is no trouble")]
     public async Task A_slow_recording_that_writes_seldom_is_no_trouble()
     {
