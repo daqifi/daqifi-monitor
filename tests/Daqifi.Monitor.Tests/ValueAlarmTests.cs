@@ -471,6 +471,28 @@ public sealed class ValueAlarmTests
         Assert.Equal(alarm.Id, Assert.Single(setup.Engine.View().ValueAlarms).Id);
     }
 
+    [Fact(DisplayName = "INV-164: An alarm that is turned off while a file is read does not open again")]
+    public async Task An_alarm_that_is_off_does_not_open_again()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(low: 50, after: 60));
+        var from = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input != 5 ? 1 : at >= from.AddMinutes(30) ? 0.1 : at >= from.AddMinutes(10) && at < from.AddMinutes(20) ? 3 : 1;
+        var note = setup.Engine.Alarms.Note;
+        setup.Engine.Alarms.Note = (text, isProblem) =>
+        {
+            note(text, isProblem);
+            setup.Engine.RemoveLimit(5);
+        };
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(61);
+
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.Equal((AlarmSide.High, "the alarm was turned off"), (alarm.Side, alarm.EndedBecause));
+    }
+
     [Fact(DisplayName = "INV-166: A file that can't be read for an hour no longer holds the others up, and the owner is told")]
     public async Task A_file_that_stays_locked_holds_nothing_up_for_long()
     {

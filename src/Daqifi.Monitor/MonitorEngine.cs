@@ -140,6 +140,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private readonly LimitWatch _liveWatch;
     private readonly LimitWatch _fileWatch;
     private HalfRead? _halfRead;
+
+    /// <summary>
+    /// Held while a sample is compared with a limit, and while the owner changes one and its alarm closes. So no sample opens
+    /// an alarm for a limit that is gone. Take it before the other lock.
+    /// </summary>
+    private readonly Lock _limits = new();
     private readonly SemaphoreSlim _board = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _lock = new();
@@ -482,17 +488,20 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     public void RemoveSensor(int input)
     {
-        lock (_lock)
+        lock (_limits)
         {
-            if (_saved.Sensors.All(s => s.Input != input))
+            lock (_lock)
             {
-                return;
+                if (_saved.Sensors.All(s => s.Input != input))
+                {
+                    return;
+                }
+
+                SaveChoice(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)], Limits = [.. s.Limits.Where(l => l.Input != input)] });
             }
 
-            SaveChoice(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)], Limits = [.. s.Limits.Where(l => l.Input != input)] });
+            Alarms.Close(input, "the sensor was removed");
         }
-
-        Alarms.Close(input, "the sensor was removed");
 
         Note($"AI{input} has no sensor any more.{FromNextFile}");
     }
@@ -501,37 +510,45 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     public void SetLimit(ValueLimit limit)
     {
         Sensor sensor;
-        lock (_lock)
+        lock (_limits)
         {
-            sensor = _saved.Sensors.FirstOrDefault(s => s.Input == limit.Input) ?? throw new MonitorException("Give the input a name and a unit first.");
-            if (limit.FindFault() is { } fault)
+            lock (_lock)
             {
-                throw new MonitorException(fault);
+                sensor = _saved.Sensors.FirstOrDefault(s => s.Input == limit.Input) ?? throw new MonitorException("Give the input a name and a unit first.");
+                if (limit.FindFault() is { } fault)
+                {
+                    throw new MonitorException(fault);
+                }
+
+                limit = limit with { Since = _time.GetUtcNow() };
+                SaveChoice(s => s with { Limits = [.. s.Limits.Where(l => l.Input != limit.Input).Append(limit).OrderBy(l => l.Input)] });
             }
 
-            limit = limit with { Since = _time.GetUtcNow() };
-            SaveChoice(s => s with { Limits = [.. s.Limits.Where(l => l.Input != limit.Input).Append(limit).OrderBy(l => l.Input)] });
+            Alarms.Close(limit.Input, "the limits changed");
         }
 
-        Alarms.Close(limit.Input, "the limits changed");
         Note($"{sensor.Name} gives an alarm now if it is {limit.TextIn(sensor.Unit)}.");
     }
 
     public void RemoveLimit(int input)
     {
         string name;
-        lock (_lock)
+        lock (_limits)
         {
-            if (_saved.Limits.All(l => l.Input != input))
+            lock (_lock)
             {
-                return;
+                if (_saved.Limits.All(l => l.Input != input))
+                {
+                    return;
+                }
+
+                name = _saved.Sensors.First(s => s.Input == input).Name;
+                SaveChoice(s => s with { Limits = [.. s.Limits.Where(l => l.Input != input)] });
             }
 
-            name = _saved.Sensors.First(s => s.Input == input).Name;
-            SaveChoice(s => s with { Limits = [.. s.Limits.Where(l => l.Input != input)] });
+            Alarms.Close(input, "the alarm was turned off");
         }
 
-        Alarms.Close(input, "the alarm was turned off");
         Note($"{name} gives no alarm any more.");
     }
 
@@ -540,29 +557,41 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     {
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
-        var (from, pairs) = (_saved, LimitsOf(_saved, status.InputLoad));
+        var watched = new WatchedLimits(status.InputLoad);
         return (at, analog) =>
         {
-            // Each change makes a new state, and most of them change no limit.
-            var saved = _saved;
-            if (!ReferenceEquals(saved.Limits, from.Limits) || !ReferenceEquals(saved.Sensors, from.Sensors))
+            lock (_limits)
             {
-                (from, pairs) = (saved, LimitsOf(saved, status.InputLoad));
-            }
-
-            foreach (var (sensor, limit) in pairs)
-            {
-                // When an input is missing in a sample, nobody can tell which.
-                if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
+                foreach (var (sensor, limit) in watched.Now(_saved))
                 {
-                    _liveWatch.Take(at, volts, sensor, limit);
+                    // When an input is missing in a sample, nobody can tell which.
+                    if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
+                    {
+                        _liveWatch.Take(at, volts, sensor, limit);
+                    }
                 }
             }
         };
     }
 
-    private static List<(Sensor Sensor, ValueLimit Limit)> LimitsOf(SavedState saved, double? inputLoad) =>
-        [.. from l in saved.Limits join s in saved.Sensors on l.Input equals s.Input select (s with { InputLoad = inputLoad }, l)];
+    /// <summary>The sensors that have a limit. The owner can change both at any time, also while a file is read.</summary>
+    private sealed class WatchedLimits(double? inputLoad)
+    {
+        private SavedState? _from;
+        private List<(Sensor Sensor, ValueLimit Limit)> _pairs = [];
+
+        public List<(Sensor Sensor, ValueLimit Limit)> Now(SavedState saved)
+        {
+            // Each change makes a new state, and most of them change no limit.
+            if (!ReferenceEquals(saved.Limits, _from?.Limits) || !ReferenceEquals(saved.Sensors, _from?.Sensors))
+            {
+                _pairs = [.. from l in saved.Limits join s in saved.Sensors on l.Input equals s.Input select (s with { InputLoad = inputLoad }, l)];
+            }
+
+            _from = saved;
+            return _pairs;
+        }
+    }
 
     /// <summary>
     /// The board gives no voltage while it records to its card. So the monitor looks for alarms in each file that comes, in
@@ -589,7 +618,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     break;
                 }
 
-                var pairs = LimitsOf(saved, _status is { } status ? status.InputLoad : file.Sensors[0].InputLoad);
+                var watched = new WatchedLimits(_status is { } status ? status.InputLoad : file.Sensors[0].InputLoad);
                 var taken = _halfRead?.Name == file.Name ? _halfRead.Samples : 0;
                 var place = 0L;
                 try
@@ -601,11 +630,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                             continue;
                         }
 
-                        foreach (var (input, volts) in sample.Volts)
+                        lock (_limits)
                         {
-                            if (pairs.Find(p => p.Sensor.Input == input) is { Sensor: { } sensor, Limit: { } limit })
+                            foreach (var (sensor, limit) in watched.Now(_saved))
                             {
-                                _fileWatch.Take(sample.At, volts, sensor, limit);
+                                foreach (var (input, volts) in sample.Volts)
+                                {
+                                    if (input == sensor.Input)
+                                    {
+                                        _fileWatch.Take(sample.At, volts, sensor, limit);
+                                    }
+                                }
                             }
                         }
                     }
