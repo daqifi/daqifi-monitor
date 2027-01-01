@@ -302,6 +302,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 return;
             }
 
+            if (_takesNoFile)
+            {
+                // The next file can be far away, and until then nothing else would end the warning.
+                CanSave();
+            }
+
             LookAtRoom();
             try
             {

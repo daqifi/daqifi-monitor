@@ -208,6 +208,25 @@ public sealed class MonitorEngineTests
         Assert.Contains(setup.Engine.View().Events, e => e.Text.Contains("takes files again"));
     }
 
+    [Fact(DisplayName = "INV-150, INV-151: The warning about a disk that takes no file ends with its trouble, also when no file is due")]
+    public async Task The_warning_about_a_disk_that_takes_no_file_ends_with_its_trouble()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default));
+        await setup.PassMinutesAsync(2);
+        Assert.Contains("takes no file", setup.Engine.View().RoomTrouble);
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassMinutesAsync(1);
+
+        Assert.Null(setup.Engine.View().RoomTrouble);
+        Assert.Single(setup.Engine.View().Events, e => e.Text.Contains("takes files again"));
+        Assert.True(setup.Board.Streaming);
+    }
+
     [Fact(DisplayName = "INV-150: When a file can't be saved here, the next recording starts at once")]
     public async Task When_a_file_can_not_be_saved_here_the_next_recording_starts_at_once()
     {
