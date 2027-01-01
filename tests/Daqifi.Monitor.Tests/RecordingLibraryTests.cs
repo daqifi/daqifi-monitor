@@ -282,6 +282,24 @@ public sealed class RecordingLibraryTests
         void Age(string name) => File.SetLastWriteTimeUtc(library.PathOf(name) + ".info.json", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(writes++));
     }
 
+    /// <summary>The header is 3 bytes long, each sample 2.</summary>
+    [Theory(DisplayName = "INV-077: The simulated board puts at least one whole sample into each file")]
+    [InlineData(1, 3)]
+    [InlineData(3, 3)]
+    [InlineData(6, 2)]
+    [InlineData(100, 1)]
+    public void SimulatedBoardSplits(long limit, int files)
+    {
+        byte[] header = [2, 8, 1], samples = [1, 10, 1, 11, 1, 12];
+
+        var parts = Simulation.SimulatedBoard.Split([.. header, .. samples], limit).Take(10).ToList();
+
+        Assert.Equal(files, parts.Count);
+        Assert.All(parts, p => Assert.Equal(header, p.Take(3)));
+        Assert.Equal(samples, parts.SelectMany(p => p.Skip(3)));
+        Assert.Equal(header, Assert.Single(Simulation.SimulatedBoard.Split(header, limit).Take(10)));
+    }
+
     private static string CrcOf(byte[] bytes) =>
         System.IO.Hashing.Crc32.HashToUInt32(bytes).ToString("X8", CultureInfo.InvariantCulture);
 }

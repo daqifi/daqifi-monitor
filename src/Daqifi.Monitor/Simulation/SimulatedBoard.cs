@@ -751,7 +751,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         {
             var first = Rows(_startedAt, from);
             var content = Rows(_startedAt, to) == first ? [] : Record(_startedAt, first, Rows(_startedAt, to), _mask, _rate, _digital);
-            foreach (var file in Split(content))
+            foreach (var file in Split(content, SplitsAt))
             {
                 var path = "DAQiFi/" + folder + (number == 0
                     ? _file
@@ -769,14 +769,14 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     }
 
     /// <summary>A real board ends a file after a whole sample that passes the limit. Each file begins with the message about the board.</summary>
-    private IEnumerable<byte[]> Split(byte[] content)
+    internal static IEnumerable<byte[]> Split(byte[] content, long limit)
     {
         var header = content.Length == 0 ? 0 : EndOfMessage(content, 0);
         var from = header;
         do
         {
             var to = from;
-            while (to < content.Length && header + to - from < SplitsAt)
+            while (to < content.Length && (to == from || header + to - from < limit))
             {
                 to = EndOfMessage(content, to);
             }
