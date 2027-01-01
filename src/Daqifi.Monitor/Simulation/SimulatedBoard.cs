@@ -829,11 +829,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
         };
         if (TellsStamps && _rate > 0)
         {
-            // The counter runs from the start of the board, and no stream resets it. Here, up to 0.05 ms pass until it is read.
+            // The counter runs from the start of the board, and no stream resets it. Here, up to 0.01 ms pass until it is read.
             var samples = Rows(_startedAt, Streaming ? _time.GetUtcNow() : _endedAt);
             var perSample = TimestampHz / (uint)_rate;
             state.TimestampTicksPerSample = perSample;
-            state.MsgTimeStamp = unchecked((uint)((long)((_startedAt - _bootedAt).TotalSeconds * TimestampHz) + (samples * perSample) + (samples * 997 % 2100)));
+            state.MsgTimeStamp = unchecked((uint)((long)((_startedAt - _bootedAt).TotalSeconds * TimestampHz) + (samples * perSample) + (samples * 997 % 420)));
         }
 
         state.AnalogInPortRange.AddRange(Enumerable.Repeat(5f, 16));

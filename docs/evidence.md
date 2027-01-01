@@ -119,9 +119,15 @@ On 2027-01-01, from the source of firmware 3.10.0 and with the simulated board o
 
 - The board tells the count of its own 42 MHz counter at the last sample, the counts between two samples and how many samples were due. No stream resets that counter, so these numbers show where a stream began (INV-123).
 - With them, the monitor knew its recording after a restart of the computer, also with a clock that was 10 hours slow or almost 3 years fast. It left alone a recording that another program had started meanwhile.
-- The source also shows that the event register of the board misses a start without a stop before it. The monitor does not use it.
+- By the source, the event register of the board misses a start over a running stream. The monitor does not use it.
 
-No real board has run this. A test has to show that the board reads its counter within 0.2 ms after each sample, and that its answers over WiFi are fast enough for the proof at 1,000 Hz. Without that, the monitor asks the owner as before. A real restart of a computer during a recording has not been tried either.
+The same day, a script asked the same questions of a real board over USB (firmware 3.10.0, 3 inputs, recording to its card, 30 looks in about two minutes). The monitor itself did not run.
+
+- At 10 Hz every look fit exactly. At 1,000 Hz the count was off by 0.3 microseconds at most.
+- At 1,000 Hz, up to 120 samples passed during one look. The first version of the rule allowed 0.2 ms, and so only 255 samples for two looks. It now allows 0.02 ms, and 2,555 samples.
+- While it recorded to its card, the board refused a new file name, another target and a second start. The first recording went on.
+
+Not checked: these questions over WiFi, and a real restart of a computer during a recording. When the numbers don't fit, the monitor asks the owner as before.
 
 ## Not known yet
 

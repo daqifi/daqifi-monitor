@@ -297,16 +297,16 @@ public class OwnStreamTests
     // The counter of the board: 42 MHz, and 42,000 counts from one sample to the next.
     [Theory(DisplayName = "INV-123: A starting stamp proves a stream only when the numbers of the board are exact enough")]
     [InlineData(1_000, 0, 0, true)]
-    [InlineData(1_000, 8_400, 0, true)]
-    [InlineData(1_000, -8_400, 0, true)]
-    [InlineData(1_000, 8_401, 0, false)]
+    [InlineData(1_000, 840, 0, true)]
+    [InlineData(1_000, -840, 0, true)]
+    [InlineData(1_000, 841, 0, false)]
     [InlineData(1_000, 21_000, 0, false)]
     [InlineData(1_000, 42_000, 0, false)]
     [InlineData(1_000, 42_000, 1, true)]
     [InlineData(5_000_000_000, 0, 0, true)]
     [InlineData(5_000_000_000, 42_000, 0, false)]
-    [InlineData(1_000, 0, 200, true)]
-    [InlineData(1_000, 0, 300, false)]
+    [InlineData(1_000, 0, 2_500, true)]
+    [InlineData(1_000, 0, 2_600, false)]
     public void A_starting_stamp_needs_exact_numbers(long samples, int off, int spread, bool fits)
     {
         const uint PerSample = 42_000;

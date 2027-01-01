@@ -62,8 +62,8 @@ public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSamp
             return null;
         }
 
-        // The board reads its counter a little after the sample. That time changes by less than 0.2 ms.
-        var tolerance = Math.Min(Hz / 5000, PerSample / 4);
+        // The board reads its counter a little after the sample. On a real board that time changed by 0.3 µs at most.
+        var tolerance = Math.Min(Hz / 50_000, PerSample / 4);
         var least = Math.Max(0, First - earlier.Last);
         var most = Last - earlier.First;
         if ((most - least + 1) * ((2.0 * tolerance) + 1) * Certainty > uint.MaxValue)
