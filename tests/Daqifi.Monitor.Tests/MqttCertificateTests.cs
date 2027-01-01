@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Net;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -39,6 +40,22 @@ public sealed class MqttCertificateTests
         {
             Assert.IsType<AuthenticationException>(fault?.InnerException);
         }
+    }
+
+    [Theory(DisplayName = "INV-138: A port that says nothing is a question of TLS, and the message says so")]
+    [InlineData("mqtts", "with TLS")]
+    [InlineData("mqtt", "without TLS")]
+    public async Task A_port_that_says_nothing_is_named(string scheme, string advice)
+    {
+        using var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var settings = new MqttSettings($"{scheme}://localhost:{((IPEndPoint)silent.LocalEndpoint).Port}", null, null, "a") { ConnectLimit = TimeSpan.FromSeconds(1) };
+        using var client = new MqttClientFactory().CreateMqttClient();
+
+        var fault = await Assert.ThrowsAsync<MonitorException>(() => settings.ConnectAsync(client, isTry: true, default));
+
+        Assert.Contains("gave no answer", fault.Message);
+        Assert.Contains(advice, fault.Message);
     }
 
     [LinuxTheory(DisplayName = "INV-138: A certificate that its authority has revoked is refused, and one that it has not is accepted")]

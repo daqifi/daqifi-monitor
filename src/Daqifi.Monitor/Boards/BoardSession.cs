@@ -353,8 +353,8 @@ public sealed partial class BoardSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Asks while a stream can come over the same connection. Its bytes can be before, between and after the answers. When one
-    /// is in the middle of an answer, the question has to go again.
+    /// Asks while a stream can come over the same connection. Its samples can be before, after and inside the answers. When
+    /// the board had no room for a part of an answer, the question has to go again.
     /// </summary>
     private async Task<T?> FindAsync<T>(string question, Func<string, T?> find, CancellationToken ct)
         where T : class
@@ -362,27 +362,23 @@ public sealed partial class BoardSession : IAsyncDisposable
         for (var asked = 0; asked < 3; asked++)
         {
             await SendAsync(question, ct);
-            var text = new StringBuilder();
+            var filter = new SampleFilter();
             var until = DateTime.UtcNow + _greetingTimeout;
             while (DateTime.UtcNow < until)
             {
+                string text;
                 try
                 {
-                    text.Append(Encoding.Latin1.GetString((await ReadSomeAsync(_buffer.Length, _greetingTimeout, ct)).Span));
+                    text = filter.Add((await ReadSomeAsync(_buffer.Length, _greetingTimeout, ct)).Span);
                 }
                 catch (BoardUnreachableException) when (asked < 2 && DateTime.UtcNow >= until)
                 {
                     break;
                 }
 
-                if (find(text.ToString()) is { } found)
+                if (find(text) is { } found)
                 {
                     return found;
-                }
-
-                if (text.Length > 100_000)
-                {
-                    text.Remove(0, 90_000);
                 }
             }
         }
@@ -461,13 +457,14 @@ public sealed partial class BoardSession : IAsyncDisposable
     [GeneratedRegex(@"\*\*ERROR: (-?\d+.*)$")]
     private static partial Regex ErrorLine();
 
-    [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r?\n", RegexOptions.IgnoreCase)]
+    // The whole end of the line, because a single '\n' can be the length of a sample that is not whole yet.
+    [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r\n", RegexOptions.IgnoreCase)]
     private static partial Regex StreamState();
 
-    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r?\n", RegexOptions.IgnoreCase)]
-    private static partial Regex StreamMark();
+    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r\n", RegexOptions.IgnoreCase)]
+    internal static partial Regex StreamMark();
 
-    [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r?\n")]
+    [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r\n")]
     private static partial Regex CounterLine();
 
     [GeneratedRegex(@"^(/dev/(cu|tty|pts/)[\w./-]*|COM\d{1,3})$", RegexOptions.IgnoreCase)]
