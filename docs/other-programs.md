@@ -103,6 +103,8 @@ The monitor can send the state of your boards to an MQTT broker. Home Assistant 
 2. On the computer of the monitor, run the [command for your computer](getting-started.md#5-get-a-message-when-something-is-wrong), but with `--mqtt` in place of `--alerts`.
 3. Enter the address, for example `mqtt://homeassistant.local:1883`, and the name and password of that user. The monitor tries them at once, and keeps nothing if they don't work. With `mqtts://`, the connection is encrypted, and the broker needs a certificate that this computer trusts, for the name in the address. It can come from your own authority. The monitor refuses a certificate that was revoked, but not one whose authority has no answer to that question.
 
+   If your broker limits what a user can write, allow this user `daqifi-monitor/#`, and for Home Assistant also `homeassistant/#`. A broker that knows only MQTT 3.1.1 can't tell the monitor that it refuses a message, so check there that the messages arrive.
+
 The boards are then in Home Assistant under "Settings", "Devices & services", "MQTT". You need Home Assistant 2024.11 or newer.
 
 Each board has its contact, its recording, its battery, the free space on its card, the time of the next collection, and "Trouble". That one is on for as long as the trouble lasts for which the monitor [sends you a message](getting-started.md#5-get-a-message-when-something-is-wrong), so you can use it in an automation. The voltages and digital inputs appear with your first recording to this computer, without the SD card. They are the newest sample every 10 seconds. While the board records to its card, they are not available.
