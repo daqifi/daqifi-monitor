@@ -50,6 +50,9 @@ public sealed class LiveRecording
 
     public bool HasEnded => _reading.IsCompleted;
 
+    /// <summary>Is over when the last sample is in the file, after a stop or by itself.</summary>
+    public Task Ended => _reading;
+
     /// <summary>Why it ended by itself, or null.</summary>
     public string? Fault => _fault;
 

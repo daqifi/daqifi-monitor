@@ -14,7 +14,7 @@ Answer one question: what did the board measure? The owner sees each file as a c
 
 - INV-026 — Show volts, with the calibration of the board that made the file.
 - INV-027 — Give each value the time of its sample. Without a known start, show the time since the start and no date.
-- INV-028 — Name each column by its input.
+- INV-028 — Name each column by its input. A sensor has a column and a chart of its own name ([set up a sensor](set-up-sensor.md)).
 - INV-029 — Show the lowest and the highest value of each part of the chart, so that a short peak stays visible.
 - INV-030 — Serve only files of the recording folder, whatever name is asked for.
 - INV-152 — Send the page the list only when it changed, and read only the changed files for it. A year with a file each hour is 8,760 files.

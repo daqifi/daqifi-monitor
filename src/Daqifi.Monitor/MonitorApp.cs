@@ -17,6 +17,8 @@ public sealed record NewBoard(string? Host, int? Port, string? Name);
 
 public sealed record BoardName(string? Name);
 
+public sealed record InputNumber(int Input);
+
 /// <param name="Address">Empty: send no alerts.</param>
 public sealed record AlertAddress(string? Address);
 
@@ -328,6 +330,8 @@ public static class MonitorApp
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
+        app.MapPost("/api/sensors", (Sensor sensor, Station station) => Do(() => station.Engine.SetSensor(sensor)));
+        app.MapPost("/api/no-sensor", (InputNumber input, Station station) => Do(() => station.Engine.RemoveSensor(input.Input)));
         app.MapPost("/api/name", (BoardName name, Station station, Fleet fleet) => DoAsync(() => fleet.RenameAsync(station, name.Name, running)));
         app.MapPost("/api/remove", async (Station station, Fleet fleet) =>
         {
@@ -390,6 +394,12 @@ public static class MonitorApp
             context.Response.StatusCode = StatusCodes.Status404NotFound;
         }
     }
+
+    private static Task<IResult> Do(Action action) => DoAsync(() =>
+    {
+        action();
+        return Task.CompletedTask;
+    });
 
     private static async Task<IResult> DoAsync(Func<Task> action)
     {

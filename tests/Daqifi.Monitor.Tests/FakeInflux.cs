@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
@@ -90,7 +91,8 @@ internal sealed class FakeInflux : IAsyncDisposable
         foreach (var line in lines.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l[0] != '#'))
         {
             var at = line.LastIndexOf(' ');
-            var fields = line.LastIndexOf(' ', at - 1);
+            // A space in a name has a backslash before it.
+            var fields = Regex.Match(line, @"(?<!\\) ").Index;
             var time = long.Parse(line[(at + 1)..], CultureInfo.InvariantCulture);
             if (DateTimeOffset.UnixEpoch.AddTicks(time / 100) < KeepsFrom)
             {

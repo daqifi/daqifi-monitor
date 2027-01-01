@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Daqifi.Monitor.Boards;
+using Daqifi.Monitor.Recordings;
 
 namespace Daqifi.Monitor;
 
@@ -84,6 +85,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 
     /// <summary>What went wrong with it, for the owner.</summary>
     public IReadOnlyList<string> Faults { get; init; } = [];
+
+    /// <summary>The sensors on its inputs, as they were at its start.</summary>
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 }
 
 /// <summary>A card that does not take the recording. It ends when the card took all data for a while.</summary>
@@ -111,6 +115,9 @@ public sealed record SavedState
     public string? Serial { get; init; }
 
     public RecordingPlan? Plan { get; init; }
+
+    /// <summary>What is connected to the analog inputs, one at most for each.</summary>
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 
     /// <summary>The file that the board writes now, as far as the monitor knows.</summary>
     public StartedFile? Current { get; init; }

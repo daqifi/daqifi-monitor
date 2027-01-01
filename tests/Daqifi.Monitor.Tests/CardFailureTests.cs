@@ -387,6 +387,78 @@ public sealed class CardFailureTests
         Assert.Contains(setup.Engine.View().Events, e => !e.IsProblem && e.Text == $"The recording goes on in the new file {setup.Engine.View().Current!.Name}.");
     }
 
+    [Theory(DisplayName = "INV-076: After a broken connection the next file starts at once")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task After_a_broken_connection_the_next_file_starts_at_once(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb, TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        var first = setup.Engine.View().Current!.Name;
+
+        setup.Board.CutConnection();
+        await setup.Engine.WaitForNextLookAsync(60 * _minute, default).WaitAsync(TimeSpan.FromSeconds(30));
+        await setup.PassAsync(TimeSpan.FromSeconds(1));
+
+        Assert.NotEqual(first, setup.Engine.View().Current!.Name);
+        Assert.NotNull(setup.Engine.View().LiveRows);
+        Assert.Equal(_minute, setup.Engine.TakeWait(_minute));
+    }
+
+    [Fact(DisplayName = "INV-155: While the board is away after a broken connection, the tries come soon and then once a minute")]
+    public async Task While_the_board_is_away_the_tries_come_soon_and_then_once_a_minute()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        await setup.Board.GoOfflineAsync();
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
+
+        var waits = new List<double>();
+        for (var i = 0; i < 7; i++)
+        {
+            await setup.PassAsync(TimeSpan.FromSeconds(1));
+            waits.Add(setup.Engine.TakeWait(_minute).TotalSeconds);
+        }
+
+        Assert.Equal([2, 4, 8, 16, 30, 60, 60], waits);
+        // Not yet the message and the search after three usual looks.
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("No board answers", StringComparison.Ordinal));
+
+        setup.Board.ComeBack();
+        await setup.PassAsync(_minute);
+        Assert.NotNull(setup.Engine.View().LiveRows);
+        Assert.Equal(_minute, setup.Engine.TakeWait(_minute));
+    }
+
+    [Fact(DisplayName = "INV-155: After a stop there are no more quick tries")]
+    public async Task After_a_stop_there_are_no_more_quick_tries()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        await setup.Board.GoOfflineAsync();
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
+        await setup.PassAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(TimeSpan.FromSeconds(2), setup.Engine.TakeWait(_minute));
+
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.Equal(_minute, setup.Engine.TakeWait(_minute));
+    }
+
+    [Fact(DisplayName = "INV-155: A recording that breaks off within its first minute waits for the usual look")]
+    public async Task A_recording_that_breaks_off_early_waits_for_the_usual_look()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+
+        await setup.CutConnectionAsync();
+
+        var look = setup.Engine.WaitForNextLookAsync(60 * _minute, default);
+        Assert.NotSame(look, await Task.WhenAny(look, Task.Delay(300)));
+        await setup.Board.GoOfflineAsync();
+        await setup.PassAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(_minute, setup.Engine.TakeWait(_minute));
+    }
+
     [Fact(DisplayName = "INV-076: A new recording after a broken connection is not told as the old one")]
     public async Task A_new_recording_after_a_broken_connection_is_not_the_old_one()
     {

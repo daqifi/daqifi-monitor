@@ -322,6 +322,36 @@ public sealed class OpcTests : IAsyncLifetime
         Assert.Contains(rows, r => IsNear(r[2], second));
     }
 
+    [Fact(DisplayName = "INV-149, INV-160: A sensor has a node with its name and unit, which keeps its address after a change")]
+    public async Task A_sensor_has_a_node_with_its_name_and_unit()
+    {
+        Engine.SetSensor(SensorTests.Oven());
+        await Engine.StartAsync(Plan() with { WithoutCard = true }, default);
+        await using var session = await ConnectAsync(await TurnOnAsync());
+        await EventuallyAsync(async () => StatusCode.IsGood((await ReadAsync(session, "1.AI5Sensor")).StatusCode));
+
+        async Task<string> NameAsync() => (await session.ReadNodeAsync(Node(session, "1.AI5Sensor"), default)).DisplayName.Text!;
+        async Task<EUInformation> UnitAsync()
+        {
+            var value = (await ReadAsync(session, "1.AI5Sensor.EngineeringUnits")).WrappedValue;
+#pragma warning disable CS8600
+            return value.TryGetStructure(out EUInformation unit) ? unit : throw new InvalidOperationException("No unit.");
+#pragma warning restore CS8600
+        }
+
+        Assert.Equal("Oven 2", await NameAsync());
+        Assert.Equal(4408652, (await UnitAsync()).UnitId);
+
+        await Engine.StopAsync(default);
+        Engine.SetSensor(SensorTests.Oven() with { Name = "Kiln", Unit = "bar/s" });
+        await EventuallyAsync(async () => await NameAsync() == "Kiln");
+        Assert.Equal((-1, "bar/s"), ((await UnitAsync()).UnitId, (await UnitAsync()).DisplayName.Text));
+
+        Engine.RemoveSensor(5);
+        await EventuallyAsync(async () => (await ReadAsync(session, "1.AI5Sensor")).StatusCode == StatusCodes.BadNodeIdUnknown);
+        Assert.Equal(StatusCodes.BadOutOfService, (await ReadAsync(session, "1.AI5")).StatusCode);
+    }
+
     [Fact(DisplayName = "INV-148: A program can write nothing, call nothing of the monitor and take no board away")]
     public async Task A_program_can_only_read()
     {

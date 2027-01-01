@@ -205,6 +205,56 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
 
+test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why', async () => {
+  await page.goto(address);
+  const section = page.locator('#sensors-section');
+  await section.locator('summary').click();
+  await section.getByLabel('Input').selectOption('AI1');
+  await section.getByLabel('Name', { exact: true }).fill('Oven 2');
+  await section.getByLabel('Unit').fill('°C');
+  await section.getByLabel('First voltage (V)').fill('1');
+  await section.getByLabel('Its value').first().fill('0');
+  await section.getByLabel('Second voltage (V)').fill('1');
+  await section.getByLabel('Its value').last().fill('200');
+  const save = section.getByRole('button', { name: 'Save the sensor' });
+  await save.click();
+  await section.getByText('The two voltages must be different.').waitFor();
+  // What the owner typed is still there.
+  assert.equal(await section.getByLabel('Name', { exact: true }).inputValue(), 'Oven 2');
+  await section.getByLabel('Second voltage (V)').fill('5');
+  await section.getByLabel('Calibrated on').fill('2026-12-01');
+  await save.click();
+  await section.getByText('AI1: Oven 2 (°C)').waitFor();
+  await section.getByText('1 V is 0 °C, 5 V is 200 °C, calibrated on 2026-12-01').waitFor();
+  assert.equal(await page.locator('#inputs small').textContent(), 'Oven 2');
+
+  await section.getByRole('button', { name: 'Change Oven 2' }).click();
+  assert.equal(await section.getByLabel('Second voltage (V)').inputValue(), '5');
+  await section.getByLabel('What is connected').selectOption('thermistorToGround');
+  assert.equal(await section.getByLabel('Name', { exact: true }).inputValue(), 'Oven 2');
+  assert.equal(await section.getByLabel('Unit').inputValue(), '°C');
+  assert.equal(await section.getByLabel('Supply (V)').inputValue(), '3.3');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is not wider than a phone');
+
+  page.on('dialog', dialog => dialog.accept());
+  await section.getByRole('button', { name: 'Remove Oven 2' }).click();
+  await section.getByText('AI1: Oven 2 (°C)').waitFor({ state: 'detached' });
+});
+
+test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
+  await page.route('**/preview', async route => {
+    const preview = await (await route.fetch()).json();
+    Object.assign(preview.series[0], { name: 'Oven 2', unit: '°C', note: 'AI0: 1 V is 0 °C, 5 V is 200 °C', low: [181.4, null, 20], high: [181.4, null, 20] });
+    await route.fulfill({ json: preview });
+  });
+  await page.goto(address);
+  await page.locator('#recordings').getByRole('button', { name: 'View' }).first().click();
+  const chart = page.locator('.chart').first();
+  await chart.waitFor();
+  assert.equal(await chart.locator('h3 span').textContent(), '20.0 to 181.4 °C');
+  assert.equal(await chart.locator('.note').textContent(), 'AI0: 1 V is 0 °C, 5 V is 200 °C');
+});
+
 test('INV-152: the page keeps its recordings when the monitor does not send them again', async () => {
   await page.goto(address);
   const shown = page.locator('#recordings li');

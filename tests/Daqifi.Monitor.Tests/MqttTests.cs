@@ -116,6 +116,32 @@ public sealed class MqttTests : IAsyncLifetime
         Assert.Empty(Inputs("binary_sensor", "dio"));
     }
 
+    [Fact(DisplayName = "INV-142, INV-160: Home Assistant has a sensor beside the volts of its input, and a removed one goes")]
+    public async Task Home_assistant_has_a_sensor_beside_the_volts()
+    {
+        Engine.SetSensor(SensorTests.Oven());
+        await ConnectAsync();
+        await Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        await TestSetup.Eventually(() => Values() is not null);
+
+        var values = Values()!.Value;
+        Assert.Equal((values.GetProperty("AI5").GetDouble() - 1) * 50, values.GetProperty("sensors").GetProperty("AI5").GetDouble(), 3);
+        var sensor = Component("ai5_sensor");
+        Assert.Equal("Oven 2", sensor.GetProperty("name").GetString());
+        Assert.Equal("°C", sensor.GetProperty("unit_of_measurement").GetString());
+        Assert.Equal("temperature", sensor.GetProperty("device_class").GetString());
+        Assert.Equal("V", Component("ai5").GetProperty("unit_of_measurement").GetString());
+
+        // The file that runs keeps its sensor.
+        Engine.RemoveSensor(5);
+        Assert.True(Component("ai5_sensor").TryGetProperty("name", out _));
+        await Engine.StopAsync(default);
+        await TestSetup.Eventually(() => !Component("ai5_sensor").TryGetProperty("name", out _));
+    }
+
+    private JsonElement Component(string key) =>
+        JsonDocument.Parse(Kept(Settings.DiscoveryTopic(1))!).RootElement.GetProperty("components").GetProperty(key);
+
     [Fact(DisplayName = "INV-142: A new name does not make a second board, and a board that is removed goes")]
     public async Task A_board_that_is_removed_goes()
     {

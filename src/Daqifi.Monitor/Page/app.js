@@ -124,7 +124,8 @@ function render() {
   renderFleet();
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
-  if (m.board?.analogChannels) renderInputs(m.board.analogChannels);
+  if (m.board?.analogChannels) renderInputs(m.board.analogChannels, m.sensors ?? []);
+  renderSensors(m);
   renderEstimate();
   renderRecordings();
   renderCard(m);
@@ -215,9 +216,11 @@ function headline({ board, plan, current, activity, isUsb }) {
   return board ? 'Ready' : 'No contact yet';
 }
 
-function subline({ board, plan }) {
+function subline({ board, plan, current, sensors }) {
   if (plan) {
-    const inputs = plan.channels.map(c => `AI${c}`).join(', ');
+    // The names of the file that runs. Those of the next one can be others.
+    const named = current?.sensors ?? sensors ?? [];
+    const inputs = plan.channels.map(c => named.find(s => s.input === c)?.name ?? `AI${c}`).join(', ');
     return [plan.label, `${inputs}${plan.digital ? ' and digital' : ''} at ${plan.rateHz} Hz`].filter(Boolean).join(' · ');
   }
   if (!board) return '';
@@ -280,13 +283,77 @@ function renderActivity(activity) {
   else $('activity-bar').removeAttribute('value');
 }
 
-function renderInputs(count) {
-  if ($('inputs').childElementCount === count) return;
+function renderInputs(count, sensors) {
+  const names = JSON.stringify([count, sensors.map(s => [s.input, s.name])]);
+  if ($('inputs').dataset.shown === names) return;
+  const before = $('inputs').childElementCount === count ? chosen() : [0];
+  $('inputs').dataset.shown = names;
   $('inputs').replaceChildren(...Array.from({ length: count }, (_, i) => {
     const label = make('label');
     const box = make('input', null, { type: 'checkbox', value: i });
-    box.checked = i === 0;
-    label.append(box, make('span', `AI${i}`));
+    box.checked = before.includes(i);
+    const text = make('span', `AI${i}`);
+    const sensor = sensors.find(s => s.input === i);
+    if (sensor) text.append(make('small', sensor.name, { title: sensor.name }));
+    label.append(box, text);
+    return label;
+  }));
+}
+
+// The numbers that each kind of sensor needs: their names, the words on the page, and what to begin with.
+const supply = ['supply', 'Supply (V)', 3.3];
+const thermistor = [['r25', 'R25 (Ω)', 10000], ['beta', 'Beta (K)', 3950], ['resistor', 'Fixed resistor (Ω)', 10000], supply];
+const sensorKinds = {
+  twoPoints: { numbers: [['voltsA', 'First voltage (V)'], ['valueA', 'Its value'], ['voltsB', 'Second voltage (V)'], ['valueB', 'Its value']],
+    help: 'For a sensor with a straight line, such as a pressure sensor or a load cell with its amplifier. Take two voltages and what they mean from its data sheet, or measure them.' },
+  currentLoop: { numbers: [['resistor', 'Resistor (Ω)', 250], ['valueAt4', 'Value at 4 mA', 0], ['valueAt20', 'Value at 20 mA', 100]],
+    help: 'The resistor goes from the input to GND, and the current of the transmitter flows through it. With 250 Ω that is 1 to 5 V. A broken wire shows as a value below the one at 4 mA.' },
+  thermistorToGround: { numbers: thermistor, unit: '°C', help: 'The thermistor goes from the input to GND, and the fixed resistor from the input to the supply. R25 and Beta are in its data sheet.' },
+  thermistorToSupply: { numbers: thermistor, unit: '°C', help: 'The thermistor goes from the input to the supply, and the fixed resistor from the input to GND. R25 and Beta are in its data sheet.' },
+  voltage: { numbers: [], unit: 'V', help: 'The input gets a name, and its value stays in volts.' },
+};
+
+function renderSensors(m) {
+  const sensors = m.sensors ?? [];
+  $('sensors-section').hidden = !m.host;
+  $('sensors-now').textContent = sensors.length || '';
+  const count = m.board?.analogChannels || 16;
+  if ($('sensor-input').childElementCount !== count) $('sensor-input').replaceChildren(...Array.from({ length: count }, (_, i) => make('option', `AI${i}`, { value: i })));
+  list('sensors', sensors, s => s, s => {
+    const item = make('li', null, { class: 'row' });
+    const words = make('span');
+    words.append(make('strong', `AI${s.input}: ${s.name} (${s.unit})`), make('br'), make('span', s.text, { class: 'quiet' }));
+    const change = make('button', 'Change', { type: 'button', 'aria-label': `Change ${s.name}` });
+    change.addEventListener('click', () => {
+      fillSensor(s);
+      $('sensor-name').focus();
+    });
+    const remove = make('button', 'Remove', { type: 'button', 'aria-label': `Remove ${s.name}` });
+    remove.addEventListener('click', () => {
+      if (window.confirm(`Remove ${s.name}? The files that are here keep it.`)) act('sensors-answer', () => ask(at('api/no-sensor'), { input: s.input }));
+    });
+    const buttons = make('div', null, { class: 'actions' });
+    buttons.append(change, remove);
+    item.append(words, buttons);
+    return item;
+  });
+}
+
+// Writes a sensor into the form, or an empty one of its kind.
+function fillSensor({ input, name = '', unit, kind, calibratedOn, ...numbers }) {
+  const { numbers: wanted, help, unit: usual } = sensorKinds[kind] ?? sensorKinds.twoPoints;
+  if (input != null) $('sensor-input').value = input;
+  $('sensor-name').value = name;
+  $('sensor-kind').value = kind in sensorKinds ? kind : 'twoPoints';
+  $('sensor-unit').value = unit ?? usual ?? '';
+  $('sensor-unit').readOnly = kind === 'voltage';
+  $('sensor-date').value = calibratedOn ?? '';
+  $('sensor-help').textContent = help;
+  $('sensor-numbers').replaceChildren(...wanted.map(([key, words, first]) => {
+    const label = make('label', words);
+    const box = make('input', null, { type: 'number', step: 'any', required: '', 'data-key': key });
+    box.value = numbers[key] ?? first ?? '';
+    label.append(box);
     return label;
   }));
 }
@@ -476,6 +543,25 @@ $('start-form').addEventListener('submit', e => {
     label: $('label').value.trim() || null,
   }));
 });
+$('sensor-kind').addEventListener('change', () => {
+  const [kind, unit] = [$('sensor-kind').value, $('sensor-unit').value];
+  fillSensor({ name: $('sensor-name').value, kind, unit: sensorKinds[kind].unit ?? (unit === 'V' ? '' : unit), calibratedOn: $('sensor-date').value });
+});
+fillSensor({ kind: 'twoPoints' });
+$('sensor-form').addEventListener('submit', e => {
+  e.preventDefault();
+  act('sensors-answer', async () => {
+    await ask(at('api/sensors'), {
+      input: Number($('sensor-input').value),
+      name: $('sensor-name').value.trim(),
+      unit: $('sensor-unit').value.trim(),
+      kind: $('sensor-kind').value,
+      calibratedOn: $('sensor-date').value || null,
+      ...Object.fromEntries([...document.querySelectorAll('#sensor-numbers input')].map(box => [box.dataset.key, Number(box.value)])),
+    });
+    fillSensor({ kind: 'twoPoints' });
+  });
+});
 $('more').addEventListener('click', () => {
   showAll = true;
   renderRecordings();
@@ -645,8 +731,9 @@ function clearPage() {
   document.querySelector('main').hidden = true;
   $('start-form').reset();
   $('found').replaceChildren();
-  $('card-section').open = false;
-  for (const id of ['answer', 'start-answer', 'card-answer', 'address-answer']) say(id, null);
+  $('card-section').open = $('sensors-section').open = false;
+  fillSensor({ kind: 'twoPoints', input: 0 });
+  for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'address-answer']) say(id, null);
 }
 window.addEventListener('hashchange', () => {
   clearPage();

@@ -48,11 +48,24 @@ public sealed record MonitorView(
     /// <summary>The inputs at this moment. Null: no samples come straight here. The board gives no voltage while it records to its card.</summary>
     [JsonIgnore]
     public InputValues? Values { get; init; }
+
+    /// <summary>What the owner has set up on the analog inputs. A file has the sensors of its start.</summary>
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+
+    /// <summary>The sensors by which other programs get values now. During a live file, those of its start count for its inputs.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<Sensor> SensorsInUse => Current is { IsLive: true } file && Plan is { } plan
+        ? [.. file.Sensors, .. Sensors.Where(s => !plan.Channels.Contains(s.Input))]
+        : Sensors;
 }
 
 /// <param name="Volts">For each analog input of the recording, by its number.</param>
 /// <param name="Digital">For DIO0 and up. Empty if the recording has no digital inputs.</param>
-public sealed record InputValues(IReadOnlyDictionary<int, double> Volts, IReadOnlyList<bool> Digital);
+public sealed record InputValues(IReadOnlyDictionary<int, double> Volts, IReadOnlyList<bool> Digital)
+{
+    /// <summary>Each sensor of the recording with its value. Null: the sensor can't give this voltage.</summary>
+    public IReadOnlyList<(Sensor Sensor, double? Value)> Sensors { get; init; } = [];
+}
 
 /// <summary>How the card did since the start of the file, as far as the looks at it can tell.</summary>
 internal sealed record CardWatch(string File, StreamCounters Last, DateTimeOffset GoodSince)
@@ -85,6 +98,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>After this time without a sample, the last one is no value of this moment.</summary>
     private static readonly TimeSpan _valuesLast = TimeSpan.FromSeconds(10);
+
+    /// <summary>After a broken connection, the waits between the first tries to record on. Later ones come with the usual looks.</summary>
+    private static readonly TimeSpan[] _waitsAfterBreak = [.. new[] { 2, 4, 8, 16, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+
+    /// <summary>A recording that broke off sooner can break off each time, so its next file waits for the usual look.</summary>
+    private static readonly TimeSpan _ranWell = TimeSpan.FromMinutes(1);
 
     private const string Stopped = "Recording stopped.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
@@ -133,6 +152,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
+
+    /// <summary>How many of the short waits after a broken connection are over.</summary>
+    private int _waitsTaken = _waitsAfterBreak.Length;
 
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
@@ -229,6 +251,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
                 Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
                 Values = ValuesNow(),
+                Sensors = _saved.Sensors,
             };
         }
     }
@@ -254,7 +277,10 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         var digital = plan.Digital ? last.Digital.ToArray().SelectMany(b => Enumerable.Range(0, 8).Select(bit => (b >> bit & 1) == 1)).ToList() : [];
-        return new InputValues(volts, digital);
+        return new InputValues(volts, digital)
+        {
+            Sensors = (_saved.Current?.Sensors ?? []).Where(s => volts.ContainsKey(s.Input)).Select(s => (s, s.ToValue(volts[s.Input]))).ToList(),
+        };
     }
 
     /// <summary>
@@ -311,8 +337,35 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>The owner has removed the board. A request that came before can't start a recording any more.</summary>
     internal void Retire() => _isRetired = true;
 
-    /// <summary>The wait for the next look. It ends early when a stop left files to copy.</summary>
-    public Task WaitForNextLookAsync(TimeSpan every, CancellationToken ct) => _wake.WaitAsync(every, ct);
+    /// <summary>The wait for the next look. It ends early when a stop left files to copy, or when a recording straight to this computer broke off.</summary>
+    public Task WaitForNextLookAsync(TimeSpan every, CancellationToken ct) => _wake.WaitAsync(TakeWait(every), ct);
+
+    /// <summary>How long to wait after this look. Short while the board is away after a broken connection.</summary>
+    internal TimeSpan TakeWait(TimeSpan every)
+    {
+        lock (_lock)
+        {
+            if (_problem is null || _saved.Plan is null)
+            {
+                _waitsTaken = _waitsAfterBreak.Length;
+            }
+
+            return _waitsTaken < _waitsAfterBreak.Length && _waitsAfterBreak[_waitsTaken++] is var wait && wait < every ? wait : every;
+        }
+    }
+
+    private void Wake()
+    {
+        lock (_lock)
+        {
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+    }
+
+    private static bool BrokeOffAfterRunningWell(LiveRecording live) => live.Fault is not null && live.LastRow.At - live.FirstRow >= _ranWell;
 
     public Task ConnectAsync(string host, int port, CancellationToken ct) => WithBoardAsync(async () =>
     {
@@ -336,6 +389,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             Change(s => s with { Current = null, ToCollect = left.IsLive ? s.ToCollect : [.. s.ToCollect, left] });
             Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
+        }
+
+        if (_saved.Sensors.Count > 0 && _saved.Serial is not null && status.Serial != _saved.Serial)
+        {
+            Note("This is another board, and the sensors stay set up as they were. Check that they are connected to the same inputs.");
         }
 
         // The files stay on the card of their board, and no other board is asked for them.
@@ -362,6 +420,55 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             await UseBoardAsync(board => TryReadSpaceAsync(board, ct), ct);
         }
     }, ct);
+
+    /// <summary>Sets up what is connected to an input. The file that runs now keeps what it has. It needs no answer of the board.</summary>
+    public void SetSensor(Sensor sensor)
+    {
+        // The load comes from the board, not from the page.
+        sensor = sensor with { Name = sensor.Name?.Trim()!, Unit = sensor.Unit?.Trim()!, InputLoad = null };
+        lock (_lock)
+        {
+            if (_saved.Host is null)
+            {
+                throw new MonitorException("Choose the board first.");
+            }
+
+            if (sensor.FindFault(_status?.AnalogChannels is > 0 and var inputs ? inputs : 16) is { } fault)
+            {
+                throw new MonitorException(fault);
+            }
+
+            var others = _saved.Sensors.Where(s => s.Input != sensor.Input).ToList();
+            if (others.FirstOrDefault(s => s.Name.Equals(sensor.Name, StringComparison.OrdinalIgnoreCase)) is { } other)
+            {
+                throw new MonitorException($"AI{other.Input} has this name already.");
+            }
+
+            SaveChoice(s => s with { Sensors = [.. others.Append(sensor).OrderBy(o => o.Input)] });
+        }
+
+        Note($"AI{sensor.Input} is {sensor.Name} now: {sensor.Text}.{FromNextFile}");
+    }
+
+    public void RemoveSensor(int input)
+    {
+        lock (_lock)
+        {
+            if (_saved.Sensors.All(s => s.Input != input))
+            {
+                return;
+            }
+
+            SaveChoice(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)] });
+        }
+
+        Note($"AI{input} has no sensor any more.{FromNextFile}");
+    }
+
+    private string FromNextFile => _saved.Current is null ? "" : " That counts from the next file.";
+
+    private static List<Sensor> SensorsOf(SavedState saved, RecordingPlan plan, BoardStatus status) =>
+        [.. saved.Sensors.Where(s => plan.Channels.Contains(s.Input)).Select(s => s with { InputLoad = status.InputLoad })];
 
     public Task StartAsync(RecordingPlan plan, CancellationToken ct) => WithBoardAsync(async () =>
     {
@@ -530,9 +637,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             // The owner is here, so files that did not come before get new tries.
             Change(s => s with { ToCollect = s.ToCollect.Select(f => f with { BrokenDownloads = 0 }).ToList() });
-            if (_saved.ToCollect.Any(_copier.IsHere) && _wake.CurrentCount == 0)
+            if (_saved.ToCollect.Any(_copier.IsHere))
             {
-                _wake.Release();
+                Wake();
             }
 
             ThrowIfStopIsUnsaved();
@@ -969,12 +1076,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             var file = new StartedFile(name, now, plan.Label)
             {
                 RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? StreamTarget.Usb : StreamTarget.Wifi,
+                Sensors = SensorsOf(_saved, plan, status),
             };
             string path;
             try
             {
                 SaveFirst(s => s with { Current = file });
-                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []) { Sensors = file.Sensors }, status.Configuration, now);
             }
             catch
             {
@@ -990,6 +1098,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 _live = live;
             }
 
+            _ = WakeAfterBreakAsync(live);
             await Wait(_headStart, ct);
             for (var i = 0; i < 50 && live.Rows < _headStart.TotalSeconds * plan.RateHz && !live.HasEnded; i++)
             {
@@ -1019,6 +1128,15 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         finally
         {
             ShowNothing();
+        }
+    }
+
+    private async Task WakeAfterBreakAsync(LiveRecording live)
+    {
+        await live.Ended.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (BrokeOffAfterRunningWell(live))
+        {
+            Wake();
         }
     }
 
@@ -1054,6 +1172,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             Note($"The samples stopped coming. {live.Fault}", isProblem: true);
             _interrupted = _saved.Plan;
+            if (BrokeOffAfterRunningWell(live))
+            {
+                lock (_lock)
+                {
+                    _waitsTaken = 0;
+                }
+            }
         }
 
         ShowNothing();
@@ -1312,6 +1437,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var file = new StartedFile(name, now, plan.Label)
         {
             RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
+            Sensors = SensorsOf(_saved, plan, _status!),
         };
         SaveFirst(s => s with { Current = file });
         try
@@ -1601,7 +1727,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         int failures;
         lock (_lock)
         {
-            (_problem, failures) = (problem, ++_failures);
+            _problem = problem;
+            if (_waitsTaken < _waitsAfterBreak.Length)
+            {
+                // The usual looks count. A router that starts again is no reason to search yet.
+                return;
+            }
+
+            failures = ++_failures;
         }
 
         // Not each time: a board that is off for a night would fill the list.
@@ -1696,6 +1829,19 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             var next = change(_saved);
             _store.Save(next);
             (_saved, _isUnsaved) = (next, false);
+        }
+    }
+
+    /// <summary>For what the owner sets up. It counts only when the disk has it, and else the owner hears that.</summary>
+    private void SaveChoice(Func<SavedState, SavedState> change)
+    {
+        try
+        {
+            SaveFirst(change);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new MonitorException($"The monitor can't save this on the computer. Is the disk full? {e.Message}");
         }
     }
 

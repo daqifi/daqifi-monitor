@@ -48,7 +48,7 @@ legend, label { font-size: .92rem; color: var(--quiet); }
 #inputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 8px; margin-top: 6px; }
 #inputs label { position: relative; }
 #inputs input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-#inputs span { display: grid; place-items: center; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); font-weight: 600; }
+#inputs span { display: grid; place-items: center; align-content: center; min-height: 44px; min-width: 0; padding: 0 4px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); font-weight: 600; }
 #inputs input:checked + span { background: var(--accent); border-color: transparent; color: var(--on-accent); }
 #inputs input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 2px; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--ink); }
@@ -91,6 +91,13 @@ main.card { display: block; }
   align-items: center; border-radius: 9px; color: inherit; text-decoration: none; }
 #fleet a[aria-current] { background: var(--band); }
 #remove { margin-top: 14px; }
+#sensor-form { display: grid; gap: 12px; margin-top: 12px; }
+#sensor-form button { justify-self: start; }
+#sensors .row { flex-wrap: wrap; }
+#sensors .row > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+#sensor-numbers { grid-template-columns: 1fr 1fr; }
+#inputs small { display: block; font-weight: 400; font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.chart .note { margin: 0; }
 #alerts-off, #values-off { margin-top: 12px; }
 #values-form { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
 #values-done p { margin: 0 0 4px; }

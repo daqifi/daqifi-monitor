@@ -23,6 +23,13 @@ public sealed record BoardStatus(
     [JsonIgnore]
     public int? Interface { get; init; }
 
+    /// <summary>
+    /// The resistance from an analog input of a Nyquist 1 to GND: 10 kΩ to the converter, and 10 kΩ from there to GND (schematic
+    /// v2.0.0). A sensor that is a resistor gives a lower voltage with it. Null: not known for this board, so it does not count.
+    /// </summary>
+    [JsonIgnore]
+    public double? InputLoad => Model.StartsWith("Nq1", StringComparison.OrdinalIgnoreCase) ? 20_000 : null;
+
     /// <summary>The board refused to tell more than its stream, so the rest is from an earlier look, or not known.</summary>
     public bool IsOld { get; init; }
 }

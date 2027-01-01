@@ -104,6 +104,26 @@ public sealed class InfluxTests : IAsyncLifetime
         Assert.Equal(double.Parse(row[1], CultureInfo.InvariantCulture), double.Parse(first, CultureInfo.InvariantCulture), 6);
     }
 
+    [Fact(DisplayName = "INV-156, INV-160: A sensor is a field of its own with its name and unit, beside the volts")]
+    public async Task A_sensor_is_a_field_of_its_own()
+    {
+        await SetUpAsync();
+        await RestartAsync();
+        Engine.SetSensor(SensorTests.Oven() with { Name = "Oven, a=b" });
+        await Engine.StartAsync(TestSetup.Plan() with { RateHz = 1000, WithoutCard = true }, default);
+        await TestSetup.Eventually(() => Engine.View().LiveRows > 100);
+        await Engine.StopAsync(default);
+        await SentAsync();
+
+        Assert.NotEmpty(_influx.Points);
+        Assert.All(_influx.Points, p =>
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(p.Value, @"^AI0=[^,]+,AI5=([^,]+),Oven\\,\\ a\\=b\\ \(°C\)=([^,]+)$");
+            Assert.True(match.Success, p.Value);
+            Assert.Equal((double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) - 1) * 50, double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture), 6);
+        });
+    }
+
     [Fact(DisplayName = "INV-134, INV-137: After a break, each sample is there once, and a restart sends nothing again")]
     public async Task After_a_break_each_sample_is_there_once()
     {

@@ -445,6 +445,54 @@ storyline "Share a recording" after "See it on the web" {
   }
 }
 
+storyline "Give the inputs names and units" after "Record and collect" {
+  slice "Set Up Sensor" {
+    ui Sensor Form @Owner
+    command Set Up Sensor note "slices/set-up-sensor.md" {
+      input
+      name
+      unit
+      conversion
+      "calibration date"?
+    }
+    event Sensor Set Up @Board {
+      input
+      name
+      unit
+      conversion
+      "calibration date"?
+      time assigned
+    }
+  }
+
+  slice "Show Sensors" {
+    view Sensors from "Sensor Set Up" note "slices/set-up-sensor.md" {
+      input
+      name
+      unit
+      conversion
+      "calibration date"?
+    }
+    ui Sensor List @Owner
+  }
+
+  slice "Remove Sensor" {
+    ui Sensor List @Owner
+    command Remove Sensor note "slices/set-up-sensor.md" {
+      input
+    }
+    event Sensor Removed @Board {
+      input
+      time assigned
+    }
+  }
+
+  slice "Sensors after a removal" {
+    view Sensors again from "Sensor Removed"
+    ui Sensor List @Owner
+  }
+}
+
 storyline "Look after several boards" after "Record and collect" {
   slice "Add Board" {
     ui Boards List @Owner
