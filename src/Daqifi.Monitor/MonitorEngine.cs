@@ -162,6 +162,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the time for the next file has come, but this computer can't save anything.</summary>
     private bool _takesNoFile;
 
+    /// <summary>The recordings whose check waits, because its result could not be saved. The log has them already.</summary>
+    private readonly HashSet<string> _waitingChecks = [];
+
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
 
@@ -1370,7 +1373,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             .Distinct();
         foreach (var recording in waiting.ToList())
         {
-            var health = await _library.CheckAsync(recording, isWhole: _saved.ToCollect.All(f => f.Name != recording), ct);
+            RecordingHealth health;
+            try
+            {
+                health = await _library.CheckAsync(recording, isWhole: _saved.ToCollect.All(f => f.Name != recording), ct);
+                _waitingChecks.Remove(recording);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The page shows that the recording is not checked yet. The next look tries again. It can be this file only.
+                if (_waitingChecks.Add(recording))
+                {
+                    _log.LogWarning("The check of {Recording} has to wait, because its result can't be saved: {Message}", recording, OneLine(e.Message));
+                }
+
+                continue;
+            }
+
             var note = $"{recording} has gaps. {health.Text}";
             if (health.State == HealthState.Gaps && _saved.Events.All(e => e.Text != note))
             {
@@ -2105,6 +2124,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     void ICopyHost.Change(Func<SavedState, SavedState> change) => Change(change);
 
     void ICopyHost.Note(string text, bool isProblem) => Note(text, isProblem);
+
+    void ICopyHost.Log(string text) => _log.LogWarning("{Message}", OneLine(text));
 
     void ICopyHost.Show(string text, long done, long total) => Show(text, done, total);
 

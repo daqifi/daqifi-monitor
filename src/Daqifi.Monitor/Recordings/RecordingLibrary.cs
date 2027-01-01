@@ -460,6 +460,13 @@ public sealed partial class RecordingLibrary
     public async Task<RecordingHealth> CheckAsync(string recording, bool isWhole, CancellationToken ct)
     {
         var parts = List().Where(i => i.Recording == recording).OrderBy(PartOf).ToList();
+
+        // A large recording takes long to read. So a disk that can't keep the result has to say so first.
+        foreach (var part in parts)
+        {
+            SetHealth(part, part.Health);
+        }
+
         long rows = 0, missing = 0;
         string? unreadable = null;
         (int Part, uint Stamp)? end = null;

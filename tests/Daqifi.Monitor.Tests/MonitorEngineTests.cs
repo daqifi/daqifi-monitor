@@ -241,10 +241,38 @@ public sealed class MonitorEngineTests
 
         Assert.True(setup.Board.Streaming);
         Assert.Empty(setup.Library.List());
-        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal));
+        var said = Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal)).Text;
+        Assert.DoesNotContain(setup.Library.Folder, said);
+        Assert.Contains(setup.Log.Lines, l => l.Contains(inTheWay, StringComparison.Ordinal));
         Directory.Delete(inTheWay);
         await setup.PassAsync(_hour);
         Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Theory(DisplayName = "INV-022, INV-150: The check of a recording waits while its result can't be kept, the log says so once, and the others are checked")]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task The_check_waits_while_its_result_can_not_be_kept(int blocked)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_hour);
+        await setup.PassAsync(_hour);
+        var names = setup.Library.List().OrderByDescending(r => r.SamplesFrom).Select(r => r.Name).ToList();
+        Assert.Equal(2, names.Count);
+        names.ForEach(setup.Library.ForgetHealth);
+        var inTheWay = names.Take(blocked).Select(n => setup.Library.PathOf(n) + ".info.json.new").ToList();
+        inTheWay.ForEach(f => Directory.CreateDirectory(f));
+
+        await setup.PassMinutesAsync(3);
+        Assert.Equal(names.Skip(blocked), setup.Library.List().Where(r => r.Health?.State == HealthState.Complete).Select(r => r.Name));
+        Assert.Equal(names.Take(blocked), names.Where(n => setup.Log.Lines.Count(l => l.Contains($"The check of {n}", StringComparison.Ordinal)) == 1));
+        Assert.True(setup.Board.Streaming);
+
+        inTheWay.ForEach(Directory.Delete);
+        await setup.PassMinutesAsync(1);
+        Assert.All(setup.Library.List(), r => Assert.Equal(HealthState.Complete, r.Health!.State));
     }
 
     [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]
