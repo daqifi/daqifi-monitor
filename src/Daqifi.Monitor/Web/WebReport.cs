@@ -98,7 +98,8 @@ public sealed class WebDesk
             }
         }
 
-        _settled = report.Mark is { } mark && missing.Count == 0 ? Tuple.Create(mark, _library.Look().Mark) : null;
+        // The mark of the list that was compared, not of a new look: a file can be gone since then.
+        _settled = report.Mark is { } mark && missing.Count == 0 ? Tuple.Create(mark, list.Mark) : null;
         return new WebWishes(missing, _settled?.Item1);
     }
 
