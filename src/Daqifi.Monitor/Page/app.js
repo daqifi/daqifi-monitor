@@ -195,7 +195,10 @@ function renderWeb() {
     $('headline').textContent = 'The monitor is silent';
     $('activity').hidden = true;
     $('facts').replaceChildren();
-    say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${m.plan && m.current ? ' At that time the board was recording, and it goes on without the computer.' : ''}`);
+    const then = !m.plan || !m.current ? ''
+      : m.current.isLive ? ' At that time the board was recording straight to that computer. Without the computer, it records nothing.'
+        : ' At that time the board was recording to its SD card, and it goes on without the computer.';
+    say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${then}`);
   }
   $('collect').hidden = $('stop').hidden = $('stop-anyway').hidden = true;
   $('start-form').hidden = $('card-section').hidden = $('address-section').hidden = true;
@@ -705,7 +708,7 @@ const search = (listId, answerId, verb, use) => act(answerId, async () => {
     }
     return item;
   }));
-  if (!boards.length) throw new Error('No board answered. Check that it is on and in this network, or type its address.');
+  if (!boards.length) throw new Error('No board answered. Check that it is on, and on a USB cable of this computer or in the same network. You can also type its address.');
 });
 $('find').addEventListener('click', () => search('found', 'address-answer', 'Connect', board => ask(at('api/board'), board)));
 $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
