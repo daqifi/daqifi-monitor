@@ -91,3 +91,4 @@ main.card { display: block; }
   align-items: center; border-radius: 9px; color: inherit; text-decoration: none; }
 #fleet a[aria-current] { background: var(--band); }
 #remove { margin-top: 14px; }
+#alerts-off { margin-top: 12px; }

@@ -13,7 +13,9 @@ public sealed class WebhookAlertSender(string? address, HttpClient http, ILogger
         log.LogWarning("{Alert}", text);
         if (address is not null)
         {
-            using var answer = await http.PostAsJsonAsync(address, new { text }, ct);
+            // Nobody reads the body of the answer, so it can be as long as it likes.
+            using var message = new HttpRequestMessage(HttpMethod.Post, address) { Content = JsonContent.Create(new { text }) };
+            using var answer = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
             answer.EnsureSuccessStatusCode();
         }
     }

@@ -64,7 +64,7 @@ public static class WebApp
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton<WebDoor>();
         builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
-            settings.AlertAddress, new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, s.GetRequiredService<ILogger<WebhookAlertSender>>()));
+            settings.AlertAddress, AlertHttp.Create(), s.GetRequiredService<ILogger<WebhookAlertSender>>()));
         builder.Services.AddSingleton(s => new WebFleet(options.Folder, s.GetRequiredService<IAlertSender>(), s.GetRequiredService<TimeProvider>()));
         builder.Services.AddHostedService(s => new Watchman(
             s.GetRequiredService<WebFleet>(), watchEvery ?? TimeSpan.FromMinutes(1), s.GetRequiredService<ILogger<Watchman>>()));

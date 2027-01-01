@@ -149,6 +149,21 @@
       </form>
       <p id="add-answer" class="notice problem" role="alert" hidden></p>
     </details>
+
+    <details id="alerts-section" class="card" hidden>
+      <summary>Messages when something is wrong <span id="alerts-now" class="quiet"></span></summary>
+      <p class="quiet">The monitor sends a message when an SD card fails, or when a board that should record does not or is out of reach for 15 minutes. If this computer has no power or no internet, no message can come from it.</p>
+      <p id="alerts-elsewhere" class="quiet" hidden>You can change this only on the computer of the monitor, at <code>http://localhost:8787</code>.</p>
+      <form id="alerts-form" class="pair">
+        <label>Webhook address, for example from Slack
+          <input id="alerts-address" type="url" placeholder="https://hooks.slack.com/services/…" autocomplete="off" required>
+        </label>
+        <button type="submit">Send a test and save</button>
+      </form>
+      <button id="alerts-off" type="button" hidden>Turn messages off</button>
+      <p id="alerts-done" class="notice" role="status" hidden></p>
+      <p id="alerts-answer" class="notice problem" role="alert" hidden></p>
+    </details>
     <p id="removed" class="notice" role="status" hidden></p>
     <p id="web-end" class="row quiet" hidden><span id="reported"></span> <button id="logout" type="button">Log out</button></p>
   </main>

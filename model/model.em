@@ -193,6 +193,24 @@ storyline "Go on when the card fails" after "Record and collect" {
     ui Monitor Page @Owner
   }
 
+  slice "Set Up Alerts" {
+    ui Alert Form @Owner
+    command Set Up Alerts note "slices/set-up-alerts.md" {
+      "alert address"?
+    }
+    event Alerts Set Up @Recording {
+      "alert address"?
+      "server of the alerts" assigned
+    }
+  }
+
+  slice "Show Alert Settings" {
+    view Alert Settings from "Alerts Set Up" note "slices/set-up-alerts.md" {
+      "server of the alerts"
+    }
+    ui Alert Form @Owner
+  }
+
   slice "Alert from Monitor" {
     processor Card Alarm from "Card Trouble"
     command Alert from Monitor note "slices/alert-from-monitor.md" {

@@ -17,6 +17,9 @@ public sealed record NewBoard(string? Host, int? Port, string? Name);
 
 public sealed record BoardName(string? Name);
 
+/// <param name="Address">Empty: send no alerts.</param>
+public sealed record AlertAddress(string? Address);
+
 /// <summary>A board in the list of all boards.</summary>
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
@@ -37,6 +40,9 @@ public static class MonitorApp
     /// <summary>Marks what is about one board.</summary>
     private static readonly object NeedsBoard = new();
 
+    /// <summary>What a proxy adds. Tailscale always adds the first one.</summary>
+    private static readonly string[] _forwarded = ["X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Forwarded", "Via", "Tailscale-User-Login"];
+
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
@@ -47,17 +53,17 @@ public static class MonitorApp
         TimeSpan? lookEvery = null,
         TimeSpan? reportEvery = null,
         IAlertSender? alerts = null,
-        KeepAwake? awake = null)
+        KeepAwake? awake = null,
+        Func<IPAddress, bool>? mayGetAlerts = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(options.NoSearch ? new NoFinder() : finder ?? new BoardFinder());
         builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
-        builder.Services.AddSingleton(s => alerts ?? new WebhookAlertSender(
-            PrivateFile.Read<AlertSettings>(MonitorAlerts.SettingsPath(options))?.Address,
-            new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
-            s.GetRequiredService<ILogger<WebhookAlertSender>>()));
+        builder.Services.AddSingleton(s => new AlertDesk(
+            MonitorAlerts.SettingsPath(options), s.GetRequiredService<ILogger<WebhookAlertSender>>(), mayGetAlerts));
+        builder.Services.AddSingleton(s => alerts ?? s.GetRequiredService<AlertDesk>());
         builder.Services.AddSingleton(s => new Fleet(
             data,
             s.GetRequiredService<IBoardFinder>(),
@@ -174,6 +180,14 @@ public static class MonitorApp
         await next(context);
     }
 
+    /// <summary>
+    /// Whether the page is open on this computer. The monitor listens nowhere else, so a request from another device comes
+    /// through a program like Tailscale, which adds a header with the address of that device.
+    /// </summary>
+    private static bool IsFromHere(HttpContext context) =>
+        context.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]"
+        && !_forwarded.Any(context.Request.Headers.ContainsKey);
+
     internal static void MapPage(WebApplication app)
     {
         foreach (var (path, file, type) in new[]
@@ -208,6 +222,11 @@ public static class MonitorApp
         app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View()))));
         app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
             (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
+        app.MapGet("/api/alerts", (HttpContext context, AlertDesk alerts) => Results.Ok(new { alerts.Host, CanChange = IsFromHere(context) }));
+        app.MapPost("/api/alerts", (AlertAddress address, HttpContext context, AlertDesk alerts) => IsFromHere(context)
+            ? DoAsync(() => alerts.SetAsync(address.Address, running))
+            : Task.FromResult(Results.Json(
+                new { Message = "The address for messages can be changed only on the computer of the monitor." }, statusCode: StatusCodes.Status403Forbidden)));
         app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
         {
             Station? added = null;

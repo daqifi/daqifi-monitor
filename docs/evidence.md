@@ -103,7 +103,9 @@ Not checked: a real board on Windows, on Linux or on a Raspberry Pi, a computer 
 
 On 2026-12-31, only with simulated boards: two boards recorded side by side, one went silent and the other was collected as before, and a stop reached only the board that it named. A removed board had its recordings again after it was added again. The web version kept both apart.
 
-Not checked: two real boards on one computer, a real search while another board records over USB, and more than two boards.
+On 2026-12-31, a build of version 0.4.0 ran for 20 minutes with two real boards over USB on a Mac with an Apple chip, beside another monitor that recorded a third board. Both boards recorded for 16.5 minutes, 3 files each. Six files were downloaded, and the other board recorded during each. After the program was killed and started again, both recordings went on without a question. A stop reached only the board that it named. A removed board had its four recordings again after it was added again. The monitor called every checked file complete. The samples in them were not compared with anything else. The published 0.4.0 has other words for a lost board than that build.
+
+Not checked: two real boards on Windows, on Linux or over WiFi, a real search while another board records over USB, and more than two boards for one monitor.
 
 ## From tests that others ran
 
