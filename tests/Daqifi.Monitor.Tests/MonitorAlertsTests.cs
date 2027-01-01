@@ -80,7 +80,9 @@ public sealed class MonitorAlertsTests
         await LookAsync(31_000_000);
         await LookAsync(30_000_000);
         Assert.Contains("31.0 MB free. This recording needs up to 12.1 MB a day", Assert.Single(messages.Sent));
+        Assert.Contains("31.0 MB free", alerts.Told);
         await LookAsync(500_000_000);
+        Assert.Null(alerts.Told);
         Assert.Contains("room again", messages.Sent[1]);
         Assert.Equal(2, messages.Sent.Count);
         folder.Delete(recursive: true);

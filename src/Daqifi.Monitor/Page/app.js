@@ -10,7 +10,6 @@ let fleet = [];
 let alerts = null; // The server that gets the messages, and whether this device can change it.
 let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
-let values = null; // Whether other programs can read the values, and whether this device can change it.
 let shown = null; // The number of the board on the page.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -96,7 +95,7 @@ async function refresh() {
     [state, fleet, shown] = [news, boards, board];
     if (!news.web && !alerts) await askForAlerts();
     if (!news.web) {
-      await askForValues();
+      for (const offer of offers) await offer.ask();
       [influx, mqtt] = await Promise.all(['api/influx', 'api/mqtt'].map(path => fetch(path).then(answer => answer.ok ? answer.json() : null).catch(() => null)));
     }
     $('lost').hidden = true;
@@ -135,11 +134,11 @@ function render() {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
   renderAlerts();
-  renderValues();
+  for (const offer of offers) offer.render();
   renderInflux();
   renderMqtt();
   // A long file of one board is no reason to wait with another one.
-  for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button')) button.disabled = busy > 0 || lost;
+  for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button, #opcua-section button')) button.disabled = busy > 0 || lost;
 }
 
 const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && (b.cardTrouble || b.roomTrouble)));
@@ -559,23 +558,68 @@ $('alerts-off').addEventListener('click', () => {
   if (window.confirm('Send no more messages when something is wrong?')) setAlerts(null, 'The monitor sends no more messages.');
 });
 
-async function askForValues() {
-  const answer = await fetch('api/values').catch(() => null);
-  values = answer?.ok ? await answer.json().catch(() => null) : null;
-  // Not while the owner fills in the form.
-  if (!values || $('values-section').open) return;
-  $('values-port').value = values.port;
-  $('values-others').checked = values.forOthers;
+// A port for other programs: closed at first, and its secret is on the page only once.
+// With spaces, so that a long fingerprint breaks on a phone and is easy to compare.
+const inPairs = hex => hex?.match(/../g).join(' ') ?? '';
+function makeOffer(id, { onceMore, askNew, askOff }) {
+  const the = part => $(`${id}-${part}`);
+  let offer = null; // Whether the port is open, and whether this device can change it.
+  const self = {
+    async ask() {
+      const answer = await fetch(`api/${id}`).catch(() => null);
+      offer = answer?.ok ? await answer.json().catch(() => null) : null;
+      // Not while the owner fills in the form.
+      if (!offer || the('section').open) return;
+      the('port').value = offer.port;
+      the('others').checked = offer.forOthers;
+    },
+    render() {
+      the('section').hidden = !offer;
+      the('now').textContent = offer?.problem ? 'problem' : offer?.isOn ? `on, port ${offer.port}` : 'off';
+      say(`${id}-problem`, offer?.problem);
+      the('elsewhere').hidden = !!offer?.canChange;
+      the('form').hidden = !offer?.canChange;
+      the('on').textContent = offer?.isOn ? onceMore : 'Turn on';
+      the('off').hidden = !offer?.canChange || !offer.isOn;
+      if (!the('fingerprint')) return;
+      the('fingerprint').hidden = !offer?.fingerprint;
+      the('sha256').textContent = inPairs(offer?.fingerprint?.sha256);
+      the('sha1').textContent = inPairs(offer?.fingerprint?.sha1);
+    },
+  };
+  const change = wanted => act(`${id}-answer`, async () => {
+    the('done').hidden = true;
+    const { token, password } = await ask(`api/${id}`, wanted);
+    await self.ask();
+    self.render();
+    if (!wanted.isOn) return;
+    the('done-port').textContent = wanted.port;
+    the('secret').value = token ?? password;
+    the('done').hidden = false;
+    the('secret').select();
+  });
+  the('secret').addEventListener('focus', () => the('secret').select());
+  the('form').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!offer.isOn || window.confirm(askNew)) change({ isOn: true, port: Number(the('port').value), forOthers: the('others').checked });
+  });
+  the('off').addEventListener('click', () => {
+    if (window.confirm(askOff)) change({ isOn: false });
+  });
+  return self;
 }
-function renderValues() {
-  $('values-section').hidden = !values;
-  $('values-now').textContent = !values?.isOn ? 'off' : values.problem ? 'problem' : `on, port ${values.port}`;
-  say('values-problem', values?.problem);
-  $('values-elsewhere').hidden = !!values?.canChange;
-  $('values-form').hidden = !values?.canChange;
-  $('values-on').textContent = values?.isOn ? 'Save and make a new token' : 'Turn on';
-  $('values-off').hidden = !values?.canChange || !values.isOn;
-}
+const offers = [
+  makeOffer('values', {
+    onceMore: 'Save and make a new token',
+    askNew: 'Make a new token? Prometheus can\'t read anything until it has the new one.',
+    askOff: 'Turn it off? Prometheus then gets no more values.',
+  }),
+  makeOffer('opcua', {
+    onceMore: 'Save and make a new password',
+    askNew: 'Make a new password? No program can read anything until it has the new one.',
+    askOff: 'Turn it off? No program can then read the boards with OPC UA.',
+  }),
+];
 function renderMqtt() {
   $('mqtt-section').hidden = !mqtt?.host && !mqtt?.problem;
   if ($('mqtt-section').hidden) return;
@@ -593,28 +637,6 @@ function renderInflux() {
   $('influx-refused').hidden = !refused.length;
   $('influx-files').replaceChildren(...refused.map(text => make('li', text)));
 }
-const setValues = offer => act('values-answer', async () => {
-  $('values-done').hidden = true;
-  const { token } = await ask('api/values', offer);
-  await askForValues();
-  renderValues();
-  if (!token) return;
-  $('values-done-port').textContent = offer.port;
-  $('values-token').value = token;
-  $('values-done').hidden = false;
-  $('values-token').select();
-});
-$('values-token').addEventListener('focus', () => $('values-token').select());
-$('values-form').addEventListener('submit', e => {
-  e.preventDefault();
-  if (!values.isOn || window.confirm('Make a new token? Prometheus can\'t read anything until it has the new one.')) {
-    setValues({ isOn: true, port: Number($('values-port').value), forOthers: $('values-others').checked });
-  }
-});
-$('values-off').addEventListener('click', () => {
-  if (window.confirm('Turn it off? Prometheus then gets no more values.')) setValues({ isOn: false });
-});
-
 // Nothing of the board before may stay on the page.
 function clearPage() {
   state = shown = null;
