@@ -73,7 +73,9 @@ public static class MonitorApp
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
         builder.Services.AddSingleton(time ?? TimeProvider.System);
-        builder.Services.AddSingleton(options.NoSearch ? new NoFinder() : finder ?? new BoardFinder());
+        builder.Services.AddSingleton(services => options.NoSearch
+            ? new NoFinder()
+            : finder ?? new BoardFinder(services.GetRequiredService<ILogger<BoardFinder>>()));
         builder.Services.AddSingleton(_ => awake ?? new KeepAwake());
         builder.Services.AddSingleton(s => new AlertDesk(
             MonitorAlerts.SettingsPath(options), s.GetRequiredService<ILogger<WebhookAlertSender>>(), mayGetAlerts));
