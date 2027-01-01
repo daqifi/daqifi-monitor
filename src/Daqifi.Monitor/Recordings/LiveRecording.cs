@@ -146,7 +146,7 @@ public sealed class LiveRecording
         {
             _fault = _end.IsCancellationRequested ? null : $"The board sent an error between two samples: {e.Error}";
         }
-        catch (Exception e) when (e is BoardUnreachableException or IOException)
+        catch (Exception e) when (e is BoardUnreachableException or IOException or UnauthorizedAccessException)
         {
             // The connection also ends when the board closes it right after a stop.
             _fault = _end.IsCancellationRequested ? null : e.Message;
@@ -157,7 +157,7 @@ public sealed class LiveRecording
             {
                 _toDisk(_file);
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 _fault ??= e.Message;
             }
@@ -167,7 +167,7 @@ public sealed class LiveRecording
             {
                 await _file.DisposeAsync();
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 _fault ??= e.Message;
             }
