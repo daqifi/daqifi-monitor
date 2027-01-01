@@ -15,6 +15,7 @@ internal sealed class SampleFilter
 
     /// <summary>A sample begins with its time, field 1 as a number.</summary>
     private const byte TimeTag = 0x08;
+    private const int ShortLength = TimeTag;
 
     private readonly StringBuilder _text = new();
     private byte[] _rest = [];
@@ -71,9 +72,18 @@ internal sealed class SampleFilter
             return null;
         }
 
-        if (bytes[prefix + 1] == TimeTag && SampleAt(bytes[prefix..]) is not 0 and var next)
+        if (bytes[prefix + 1] == TimeTag)
         {
-            return next is null ? null : 0;
+            var next = bytes[(prefix + 1)..];
+            if (next.Length < ShortLength)
+            {
+                return null;
+            }
+
+            if (IsSample(next[..ShortLength]))
+            {
+                return 0;
+            }
         }
 
         if (bytes.Length < prefix + length)
@@ -81,13 +91,18 @@ internal sealed class SampleFilter
             return null;
         }
 
+        return IsSample(bytes.Slice(prefix, length)) ? prefix + length : 0;
+    }
+
+    private static bool IsSample(ReadOnlySpan<byte> bytes)
+    {
         try
         {
-            return DaqifiOutMessage.Parser.ParseFrom(bytes.Slice(prefix, length)).MsgTimeStamp != 0 ? prefix + length : 0;
+            return DaqifiOutMessage.Parser.ParseFrom(bytes).MsgTimeStamp != 0;
         }
         catch (InvalidProtocolBufferException)
         {
-            return 0;
+            return false;
         }
     }
 }

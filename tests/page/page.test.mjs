@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
@@ -36,6 +37,21 @@ beforeEach(async () => {
   page = await browser.newPage({ viewport: { width: 390, height: 800 } });
 });
 afterEach(() => page.close());
+
+// A port that nobody uses now. Another monitor can run on this computer.
+const freePort = () => new Promise((resolve, reject) => {
+  const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+
+// Without the answer of the monitor, a refusal would only be a wait that ends.
+const waitForSecret = async section => {
+  const refusal = section.getByRole('alert').filter({ visible: true });
+  await section.getByText('It is not shown again').or(refusal).first().waitFor();
+  if (await refusal.count()) assert.fail(await refusal.first().textContent());
+};
 
 // Shows the page a state that the simulated board does not reach by itself.
 const change = (edit, editAll = () => {}) => page.route('**/api/state', async route => {
@@ -350,12 +366,11 @@ test('INV-125, INV-126: the values for other programs are off at first, and the 
   const section = page.locator('#values-section');
   await section.getByText('off', { exact: true }).waitFor();
   await section.locator('summary').click();
-  // Any port that is free: another monitor can run on this computer.
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await freePort();
   await section.getByLabel('Port').fill(String(port));
   assert.equal(await section.getByRole('checkbox', { name: /Other computers/ }).isChecked(), false);
   await section.getByRole('button', { name: 'Turn on' }).click();
-  await section.getByText('It is not shown again').waitFor();
+  await waitForSecret(section);
   const token = await section.getByLabel('Token').inputValue();
   const answer = await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { Authorization: `Bearer ${token}` } });
   assert.match(await answer.text(), /daqifi_board_online\{id="1",board="Board 1"\} 1/);
@@ -375,11 +390,11 @@ test('INV-144, INV-145: OPC UA is off at first, and the password is shown once',
   const section = page.locator('#opcua-section');
   await section.getByText('off', { exact: true }).waitFor();
   await section.locator('summary').click();
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await freePort();
   await section.getByLabel('Port').fill(String(port));
   assert.equal(await section.getByRole('checkbox', { name: /Other computers/ }).isChecked(), false);
   await section.getByRole('button', { name: 'Turn on' }).click();
-  await section.getByText('It is not shown again').waitFor();
+  await waitForSecret(section);
   assert.match(await section.getByLabel('Password for OPC UA').inputValue(), /^[0-9a-f]{32}$/);
   assert.match(await section.locator('#opcua-sha256').textContent(), /^([0-9A-F]{2} ){31}[0-9A-F]{2}$/);
   assert.match(await section.locator('#opcua-sha1').textContent(), /^([0-9A-F]{2} ){19}[0-9A-F]{2}$/);

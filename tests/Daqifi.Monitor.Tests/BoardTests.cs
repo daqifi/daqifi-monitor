@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Daqifi.Monitor.Boards;
 
@@ -98,5 +100,16 @@ public sealed class BoardTests
         await setup.Board.GoOfflineAsync();
 
         await Assert.ThrowsAsync<BoardUnreachableException>(() => setup.SessionAsync());
+    }
+
+    [Fact(DisplayName = "INV-094: A board that is silent is reported with what the owner can check")]
+    public async Task A_silent_board_is_reported_with_what_to_check()
+    {
+        using var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+
+        var fault = await Assert.ThrowsAsync<BoardUnreachableException>(() => BoardSession.OpenAsync("127.0.0.1", ((IPEndPoint)silent.LocalEndpoint).Port, default));
+
+        Assert.Matches("^Nothing came from the board for [0-9]+ seconds. Check its power, and its cable or WiFi.$", fault.Message);
     }
 }

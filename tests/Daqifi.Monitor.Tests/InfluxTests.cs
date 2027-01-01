@@ -35,6 +35,8 @@ public sealed class InfluxTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        // First its writing to the folder has to end.
+        await _app.StopAsync();
         await _app.DisposeAsync();
         await _board.DisposeAsync();
         await _influx.DisposeAsync();

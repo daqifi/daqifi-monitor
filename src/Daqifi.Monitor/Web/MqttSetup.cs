@@ -82,7 +82,7 @@ public sealed record MqttSettings(string Address, string? User, string? Password
     };
 
     /// <summary>In a network without the internet, the question whether a certificate was revoked can take 15 seconds.</summary>
-    private static readonly TimeSpan _connectTimeout = TimeSpan.FromSeconds(30);
+    internal TimeSpan ConnectLimit { get; init; } = TimeSpan.FromSeconds(30);
 
     private const X509ChainStatusFlags NobodyKnows = X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation;
 
@@ -91,7 +91,7 @@ public sealed record MqttSettings(string Address, string? User, string? Password
     {
         MqttClientConnectResult? answer;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(_connectTimeout);
+        limit.CancelAfter(ConnectLimit);
         try
         {
             answer = await client.ConnectAsync(ToOptions(isTry), limit.Token);
@@ -100,6 +100,8 @@ public sealed record MqttSettings(string Address, string? User, string? Password
         {
             throw new MonitorException((e as AuthenticationException ?? e.InnerException) is AuthenticationException
                 ? $"The certificate of {Host} is not accepted. Check that this computer trusts the authority that signed it, that it is for the name {new Uri(Address).Host}, and that it has not expired or been revoked."
+                : limit.IsCancellationRequested
+                ? string.Create(CultureInfo.InvariantCulture, $"{Host} gave no answer for {ConnectLimit.TotalSeconds:0} seconds. Check that the broker uses this port {(IsSecure ? "with" : "without")} TLS.")
                 : $"{Host} can't be reached. {(e.InnerException ?? e).Message}");
         }
 
