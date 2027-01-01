@@ -284,9 +284,20 @@ public sealed partial class BoardSession : IAsyncDisposable
         catch (Exception e) when (e is SocketException || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
             client.Dispose();
-            throw new BoardUnreachableException($"No board answers at {host}:{port}.", e);
+            throw new BoardUnreachableException(NoAnswer(host, port, e, OperatingSystem.IsMacOSVersionAtLeast(15)), e);
         }
     }
+
+    /// <summary>
+    /// macOS 15 and later can block the local network for one program. The error is then the same as for an address that
+    /// nobody has, and a program can't ask which of the two it is. So this names the setting and no cause.
+    /// </summary>
+    internal static string NoAnswer(string host, int port, Exception e, bool isOnMac) =>
+        $"No board answers at {host}:{port}."
+        + (isOnMac && e is SocketException { SocketErrorCode: SocketError.HostUnreachable }
+            ? " If it is on, open System Settings, Privacy & Security, Local Network on this Mac, and check that the monitor is on there. "
+                + "If it is on already, restarting the Mac can help."
+            : "");
 
     private static (IDisposable, Stream) OpenPort(string name)
     {
