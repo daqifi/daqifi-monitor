@@ -755,7 +755,8 @@ public sealed partial class RecordingLibrary
         try
         {
             await using var stream = File.OpenRead(saved);
-            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { } known)
+            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { Series: { } series } known
+                && series.All(s => s is { Name: not null, Low: not null, High: not null }))
             {
                 return known;
             }

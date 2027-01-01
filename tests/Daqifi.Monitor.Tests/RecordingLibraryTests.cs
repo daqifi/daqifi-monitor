@@ -73,9 +73,12 @@ public sealed class RecordingLibraryTests
         Assert.False(File.Exists(saved));
 
         Directory.Delete(saved + ".new");
-        await File.WriteAllTextAsync(saved, "{\"rows\": ");
-        Assert.Equal(2, (await setup.Library.GetPreviewAsync(info, default)).Rows);
-        Assert.Contains("\"rows\": 2", await File.ReadAllTextAsync(saved));
+        foreach (var broken in new[] { "{\"rows\": ", "{}", "{\"series\": [{\"name\": \"AI0\"}]}" })
+        {
+            await File.WriteAllTextAsync(saved, broken);
+            Assert.Equal(2, (await setup.Library.GetPreviewAsync(info, default)).Rows);
+            Assert.Contains("\"rows\": 2", await File.ReadAllTextAsync(saved));
+        }
     }
 
     [Theory(DisplayName = "INV-030: A name from the card stays in the folder")]
