@@ -411,7 +411,7 @@ test('INV-107: a second board is added from the page, and the same one is refuse
 
 test('INV-119, INV-120, INV-122: messages are set up on the page, and an address that fails says why', async () => {
   await page.goto(address);
-  await page.getByText('Messages when something is wrong').click();
+  await page.locator('#alerts-section summary').click();
   assert.equal(await page.locator('#alerts-now').textContent(), 'off');
   await page.locator('#alerts-address').fill(`${address}/hook`);
   await page.getByRole('button', { name: 'Send a test and save' }).click();
@@ -466,7 +466,7 @@ test(`INV-120: after a save the page never shows the old address, also if the qu
     }
   });
   await page.goto(address);
-  await page.getByText('Messages when something is wrong').click();
+  await page.locator('#alerts-section summary').click();
   await page.locator('#alerts-address').fill('https://new.example.com/secret');
   await page.getByRole('button', { name: 'Send a test and save' }).click();
   await page.getByText('Saved. A test message is on its way').waitFor();
@@ -476,7 +476,7 @@ test(`INV-120: after a save the page never shows the old address, also if the qu
 test('INV-121: on another device the page only shows where messages go', async () => {
   await page.route('**/api/alerts', route => route.fulfill({ json: { host: 'hooks.example.com', canChange: false } }));
   await page.goto(address);
-  await page.getByText('Messages when something is wrong').click();
+  await page.locator('#alerts-section summary').click();
   await page.getByText('You can change this only on the computer of the monitor').waitFor();
   assert.equal(await page.locator('#alerts-now').textContent(), 'hooks.example.com');
   assert.equal(await page.locator('#alerts-form').isVisible(), false);
