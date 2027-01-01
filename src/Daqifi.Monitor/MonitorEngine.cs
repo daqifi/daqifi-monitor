@@ -414,6 +414,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             Change(s => s with { Current = null, ToCollect = left.IsLive ? s.ToCollect : [.. s.ToCollect, left] });
             Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
         }
+        else if (_owesStop && status.Serial != _saved.Serial)
+        {
+            // Its file is finished, but this board can't tell whether the earlier one has stopped.
+            Note("The last stop did not reach the earlier board, so that one can still record.", isProblem: true);
+        }
 
         if (_saved.Sensors.Count > 0 && _saved.Serial is not null && status.Serial != _saved.Serial)
         {
@@ -421,6 +426,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         // The files stay on the card of their board, and no other board is asked for them.
+        var owesStop = _owesStop && status.Serial == _saved.Serial;
         var leftThere = status.Serial == _saved.Serial ? 0 : _saved.ToCollect.Count(_copier.IsHere);
         SaveFirst(s => s with
         {
@@ -431,6 +437,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             CardFolder = status.Serial == s.Serial ? s.CardFolder : 0,
             ToCollect = s.ToCollect.Select(f => f.Serial is null && s.Serial != status.Serial ? f with { Serial = s.Serial } : f).ToList(),
         });
+        _owesStop = owesStop;
         Note(IsUsb ? $"Connected to the board on the USB cable, {host}." : $"Connected to the board at {host}.");
         if (leftThere > 0)
         {

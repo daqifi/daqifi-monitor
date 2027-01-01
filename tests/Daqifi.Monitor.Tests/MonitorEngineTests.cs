@@ -621,6 +621,42 @@ public sealed class MonitorEngineTests
         Assert.NotEqual(name, setup.Engine.View().Current!.Name);
     }
 
+    [Theory(DisplayName = "INV-032: Another board does not confirm the stop of the earlier one, and the owner hears that that one can still record")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Another_board_does_not_confirm_a_stop(bool withoutCard)
+    {
+        TestSetup setup;
+        var makeRoom = () => { };
+        if (withoutCard)
+        {
+            (setup, _, makeRoom) = await FillDiskAsync();
+        }
+        else
+        {
+            setup = new TestSetup();
+            await setup.ConnectAsync();
+            await setup.Engine.StartAsync(TestSetup.Plan(), default);
+            await setup.PassAsync(_minute);
+        }
+
+        await using var running = setup;
+        setup.Opening = () => throw new BoardUnreachableException("The board is out of reach.");
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Engine.StopAsync(default));
+        makeRoom();
+        await setup.PassAsync(_minute);
+
+        setup.Opening = () => { };
+        await using var other = new SimulatedBoard(setup.Time) { SerialNumber = 99 };
+        await setup.Engine.ConnectAsync("127.0.0.1", other.Port, default);
+        await setup.PassAsync(_minute);
+        await setup.PassAsync(_minute);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("did not reach the earlier board, so that one can still record", StringComparison.Ordinal));
+    }
+
     [Fact(DisplayName = "INV-099, INV-100, INV-154: With a full disk, a stream in doubt ends only when the owner says so")]
     public async Task With_a_full_disk_a_stream_in_doubt_ends_only_for_the_owner()
     {
