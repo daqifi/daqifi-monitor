@@ -23,6 +23,9 @@ public sealed record Confirmation(long Id, string? Name);
 
 public sealed record InputNumber(int Input);
 
+/// <summary>A sensor to save, and the one that the page knows on this input, or null.</summary>
+public sealed record SensorSetup(Sensor? Sensor, Sensor? Before);
+
 /// <param name="Address">Empty: send no alerts.</param>
 public sealed record AlertAddress(string? Address);
 
@@ -335,7 +338,23 @@ public static class MonitorApp
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
-        app.MapPost("/api/sensors", (Sensor sensor, Station station) => Do(() => station.Engine.SetSensor(sensor)));
+        app.MapPost("/api/sensors", async (SensorSetup setup, Station station) =>
+        {
+            if (setup.Sensor is not { } sensor)
+            {
+                return Results.BadRequest();
+            }
+
+            try
+            {
+                return await Do(() => station.Engine.SetSensor(sensor, now => now == setup.Before));
+            }
+            catch (SensorChangedException e)
+            {
+                // The page asks the owner about the sensor of this moment, which its own list may not have yet.
+                return Results.Conflict(new { e.Message, IsSensorChanged = true, e.Now });
+            }
+        });
         app.MapPost("/api/no-sensor", (InputNumber input, Station station) => Do(() => station.Engine.RemoveSensor(input.Input)));
         app.MapPost("/api/limit", (ValueLimit limit, Station station) => Do(() => station.Engine.SetLimit(limit)));
         app.MapPost("/api/no-limit", (InputNumber input, Station station) => Do(() => station.Engine.RemoveLimit(input.Input)));
