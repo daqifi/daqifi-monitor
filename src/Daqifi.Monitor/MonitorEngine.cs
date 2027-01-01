@@ -273,6 +273,12 @@ public sealed class MonitorEngine : IDisposable
         {
             // It is on the page, and the next look tries again.
             _log.LogInformation("{Problem}", OneLine(e.Message));
+            ShowProblem(e.Message);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            ShowProblem($"The monitor failed: {e.Message}");
+            throw;
         }
         finally
         {
@@ -976,12 +982,12 @@ public sealed class MonitorEngine : IDisposable
 
         if (!live.HasEnded && _saved.Plan is not null && IsAroundCard && !(NextCollectionAt() <= _time.GetUtcNow()))
         {
+            SeeLive(live);
             lock (_lock)
             {
-                _lastSeenAt = _time.GetUtcNow();
+                (_lastSeenAt, _problem) = (_time.GetUtcNow(), null);
             }
 
-            SeeLive(live);
             return true;
         }
 
@@ -1820,6 +1826,15 @@ public sealed class MonitorEngine : IDisposable
         if (failures == FailuresBeforeSearch)
         {
             Note(problem, isProblem: true);
+        }
+    }
+
+    /// <summary>A look can also fail without the board, for example on a full disk. Without this, the last good state would stay.</summary>
+    private void ShowProblem(string problem)
+    {
+        lock (_lock)
+        {
+            _problem = problem;
         }
     }
 
