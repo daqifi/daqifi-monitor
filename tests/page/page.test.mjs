@@ -206,7 +206,7 @@ test('INV-017: during a recording the page shows the next collection, and a reco
 
   const errors = [];
   page.on('console', message => message.type() === 'error' && errors.push(message.text()));
-  await page.locator('#recordings li').last().getByRole('button', { name: 'View' }).click();
+  await page.locator('#recordings li').last().getByRole('button', { name: 'Hide' }).click();
   await page.locator('.chart').first().waitFor({ state: 'hidden' });
   await page.waitForTimeout(100);
   assert.deepEqual(errors, []);
