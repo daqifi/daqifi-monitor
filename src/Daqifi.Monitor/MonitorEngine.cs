@@ -162,8 +162,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the time for the next file has come, but this computer can't save anything.</summary>
     private bool _takesNoFile;
 
-    /// <summary>Whether the disk did not take the result of the last check.</summary>
-    private bool _isCheckWaiting;
+    /// <summary>The recordings whose check waits, because its result could not be saved. The log has them already.</summary>
+    private readonly HashSet<string> _waitingChecks = [];
 
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
@@ -1377,18 +1377,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             try
             {
                 health = await _library.CheckAsync(recording, isWhole: _saved.ToCollect.All(f => f.Name != recording), ct);
-                _isCheckWaiting = false;
+                _waitingChecks.Remove(recording);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // The page shows that the recording is not checked yet. The next look tries again.
-                if (!_isCheckWaiting)
+                // The page shows that the recording is not checked yet. The next look tries again. It can be this file only.
+                if (_waitingChecks.Add(recording))
                 {
                     _log.LogWarning("The check of {Recording} has to wait, because its result can't be saved: {Message}", recording, OneLine(e.Message));
                 }
 
-                _isCheckWaiting = true;
-                return;
+                continue;
             }
 
             var note = $"{recording} has gaps. {health.Text}";
