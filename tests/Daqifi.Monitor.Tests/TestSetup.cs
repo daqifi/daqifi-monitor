@@ -19,6 +19,9 @@ internal sealed class ManualTime : TimeProvider
     /// <summary>Whether the computer says that its clock follows a time server.</summary>
     public bool IsSynced { get; set; } = true;
 
+    /// <summary>How far the clock of the board has run ahead.</summary>
+    public TimeSpan BoardAhead { get; set; }
+
     /// <summary>The time as it is, for the board.</summary>
     public TimeProvider Real => new RealTime(this);
 
@@ -52,7 +55,7 @@ internal sealed class ManualTime : TimeProvider
     {
         public override TimeZoneInfo LocalTimeZone => time.LocalTimeZone;
 
-        public override DateTimeOffset GetUtcNow() => time._now;
+        public override DateTimeOffset GetUtcNow() => time._now + time.BoardAhead;
     }
 }
 

@@ -92,6 +92,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>How late the answer with the samples of a stream may come. The greeting over USB can take some seconds.</summary>
     private static readonly TimeSpan _slack = TimeSpan.FromSeconds(10);
 
+    /// <summary>A clock that Linux calls synchronized is off by less than this.</summary>
+    private static readonly TimeSpan _syncedWithin = TimeSpan.FromSeconds(16);
+
     /// <summary>For so long a start keeps its connection, until the recording is older than each later stream can be.</summary>
     private static readonly TimeSpan _headStart = TimeSpan.FromSeconds(5);
 
@@ -731,7 +734,7 @@ public sealed class MonitorEngine : IDisposable
     /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
     /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
     /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when it
-    /// followed a time server at both looks. Then it is off by 32 s at most, and with the error here that is less than a turn.
+    /// followed a time server at both looks. Then that time is off by 32 s at most.
     /// </summary>
     private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
     {
@@ -741,8 +744,10 @@ public sealed class MonitorEngine : IDisposable
         }
 
         var moment = Now();
+        var clocks = TimeSpan.Zero;
         if (moment.Since(seenAt)?.Most is not { } passed)
         {
+            clocks = 2 * _syncedWithin;
             if (!moment.IsSynced || !seenAt.IsSynced)
             {
                 return null;
@@ -751,8 +756,10 @@ public sealed class MonitorEngine : IDisposable
             passed = moment.At - seenAt.At;
         }
 
+        // All errors can come together and make the other stream look right. So they count twice: in what we accept, and in what it shows.
         var error = _slack + (passed * ClockError);
-        return passed >= TimeSpan.Zero && error < clock.Turn / 2 && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
+        var canBeOff = (2 * error) + clocks + TimeSpan.FromSeconds(StreamClock.MostSeconds);
+        return passed >= TimeSpan.Zero && canBeOff < clock.Turn && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
     }
 
     /// <summary>The counters of a stream in doubt can be those of another program, so they tell nothing about our file.</summary>

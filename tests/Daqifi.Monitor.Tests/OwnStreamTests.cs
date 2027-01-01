@@ -337,12 +337,12 @@ public class OwnStreamTests
     }
 
     [Theory(DisplayName = "INV-005, INV-123: With a clock that is wrong by just the missing time, a recording that began one turn later is not ours")]
-    [InlineData(72_000, -60, false, false)]
+    [InlineData(40_000, -60, false, false)]
     [InlineData(60, -95, false, false)]
     [InlineData(60, 102, false, false)]
-    [InlineData(72_000, -60, false, true)]
-    [InlineData(72_000, -60, true, false)]
-    [InlineData(72_000, -32, true, true)]
+    [InlineData(40_000, -60, false, true)]
+    [InlineData(40_000, -60, true, false)]
+    [InlineData(40_000, -32, true, true)]
     public async Task With_a_clock_wrong_by_the_missing_time_a_recording_one_turn_later_is_not_ours(
         int seconds, int off, bool wasSynced, bool isSynced)
     {
@@ -378,6 +378,50 @@ public class OwnStreamTests
                 await AssertNothingEndsItAsync(setup, stops: what == "stop");
             }
         }
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: A recording one turn later is not ours when both clocks of the computer and the board's own are as wrong as they can be")]
+    [InlineData(80_000, 14, 30)]
+    [InlineData(47_000, 16, 23)]
+    [InlineData(10_000, 16, 5)]
+    public async Task With_all_errors_together_a_recording_one_turn_later_is_not_ours(int seconds, int off, int boardAhead)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        var start = setup.Time.GetUtcNow();
+        setup.Started = () => start = setup.Time.GetUtcNow();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Engine.Dispose();
+        setup.Time.Skip(start + TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000) - setup.Time.GetUtcNow());
+        setup.Board.StreamTo(2);
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+        setup.Time.BoardAhead = TimeSpan.FromSeconds(boardAhead);
+        setup.Time.Off = TimeSpan.FromSeconds(-off);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+    }
+
+    [Theory(DisplayName = "INV-123: After 13 hours without a look and a restart, the clock proves nothing any more")]
+    [InlineData(13, false)]
+    [InlineData(14, true)]
+    public async Task After_a_long_time_and_a_restart_the_clock_proves_nothing(int hours, bool isInDoubt)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(hours * _hour);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await setup.PassAsync(TimeSpan.Zero);
+
+        Assert.Equal(isInDoubt, setup.Engine.View().Current!.IsInDoubt);
     }
 
     [Theory(DisplayName = "INV-123: After a slow answer the monitor asks again, up to three times at one look")]

@@ -52,7 +52,7 @@ public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSamp
     /// So much of the stream may pass during two looks. A stream that began less than this after ours could fit, so it has to
     /// be clearly less than the time for which each start keeps its connection.
     /// </summary>
-    private const double MostSeconds = 2;
+    public const double MostSeconds = 2;
 
     /// <summary>After this time the counter begins again. A stream that began exactly so much later has the same values.</summary>
     public TimeSpan Turn => TimeSpan.FromSeconds(4_294_967_296.0 / Hz);
