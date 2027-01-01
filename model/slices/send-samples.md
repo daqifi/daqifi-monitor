@@ -36,8 +36,6 @@ The samples of a recording go to the database after their file is here and check
 
 The clock of the board is off by up to 0.005%, about 4 seconds in a day. Each file that the monitor starts begins at the right time again.
 
-Over WiFi at 1,000 samples a second, a board with firmware 3.10.0 fell 4.4 ms behind in 18 seconds. Over USB at the same rate it did not. The firmware can miss a sample while it is busy with WiFi. It counts no loss then, and gives the later samples a time that is too early ([firmware issue 1723](https://github.com/daqifi/daqifi-nyquist-firmware/issues/1723)). That this is the cause here is not proven yet.
-
 If the monitor itself stopped during a live recording, or the connection broke right after a start, only the moment of the command is known. Then all samples of the file are a few seconds early.
 
 The stamps of the board begin again after about 102 seconds. If more than that is missing between two files of one recording, the later file is too early by a multiple of it.

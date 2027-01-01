@@ -192,7 +192,7 @@ On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 and a build of t
 - During a recording to the card, neither had a voltage.
 - Every sample in the files was in the database with the same time and values: 30,137 from a recording to the computer, 73,436 from three files of the card, and 44,289 from a recording over USB at 1,000 samples a second.
 - The same wire shows how good the times are. At 1,000 samples a second over USB, a switch was in the file 5 to 12 ms after the command. At 100 a second it was 12 to 30 ms.
-- Over WiFi at 1,000 samples a second, it was 8 ms before the command, and 12.5 ms before it 18 seconds later. So the times of the file fell behind. The likely cause is [firmware issue 1723](https://github.com/daqifi/daqifi-nyquist-firmware/issues/1723). A longer test has to show it.
+- Over WiFi at 1,000 samples a second, the first test had the switch 8 ms before the command, and 12.5 ms before it 18 seconds later. Nobody knows why. In a second test of 10 minutes it was 14 ms after the command at the start and 11 ms after it at the end, as two ordinary clocks differ.
 
 ## Not known yet
 
