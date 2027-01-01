@@ -135,8 +135,18 @@
     <section class="card">
       <h2>Recordings</h2>
       <p id="no-recordings" class="quiet">Nothing here yet. Files come from the board at each collection.</p>
-      <ul id="recordings"></ul>
-      <button id="more" type="button" hidden>Show all</button>
+      <ul id="recordings" class="recordings"></ul>
+      <div id="earlier" hidden>
+        <h3>All recordings</h3>
+        <p id="space" class="quiet"></p>
+        <label>Go to a day
+          <input type="date" id="day">
+        </label>
+        <p id="no-day" class="notice" role="status" hidden>No recording began on that day.</p>
+        <ul id="day-recordings" class="recordings"></ul>
+        <ul id="months"></ul>
+        <p class="quiet">A ZIP has the original files of a month. To see them here again later, put them back into the folder of the recordings.</p>
+      </div>
     </section>
 
     <section id="shares-section" class="card" hidden>

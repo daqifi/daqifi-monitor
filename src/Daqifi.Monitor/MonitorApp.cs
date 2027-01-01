@@ -323,6 +323,7 @@ public static class MonitorApp
             return Results.Ok(new
             {
                 Monitor = station.Engine.View(),
+                FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
             });
@@ -383,6 +384,29 @@ public static class MonitorApp
                 : Results.NotFound());
         app.MapGet("/api/recordings/{name}/csv", (string name, HttpContext context) =>
             libraryOf(context) is { } library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
+        app.MapGet("/api/months/{month}/zip", (string month, HttpContext context) => SendZipAsync(month, libraryOf(context), context));
+    }
+
+    /// <summary>A failure after the first bytes breaks the connection off, so that the browser says that the download failed.</summary>
+    private static async Task SendZipAsync(string month, RecordingLibrary? library, HttpContext context)
+    {
+        if (library?.InMonth(month) is not { Count: > 0 } recordings)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.ContentType = "application/zip";
+        context.Response.Headers.ContentDisposition = $"attachment; filename=\"recordings-{recordings[0].Month}.zip\"";
+        LetWriteWithoutWaiting(context);
+        try
+        {
+            await library.WriteZipAsync(recordings, context.Response.Body, context.RequestAborted);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            context.Abort();
+        }
     }
 
     internal static async Task SendCsvAsync(RecordingInfo? info, RecordingLibrary library, HttpContext context)
@@ -397,11 +421,7 @@ public static class MonitorApp
         context.Response.Headers.ContentDisposition = string.Create(
             CultureInfo.InvariantCulture, $"attachment; filename=\"{Path.GetFileNameWithoutExtension(info.Name)}.csv\"");
 
-        // The exporter writes some of its lines without waiting, and a long recording does not fit in memory.
-        if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
-        {
-            body.AllowSynchronousIO = true;
-        }
+        LetWriteWithoutWaiting(context);
 
         try
         {
@@ -413,6 +433,15 @@ public static class MonitorApp
             // Another recording took the name at this moment.
             context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+        }
+    }
+
+    /// <summary>The exporter and the ZIP write some of their bytes without waiting, and neither fits in memory.</summary>
+    private static void LetWriteWithoutWaiting(HttpContext context)
+    {
+        if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
+        {
+            body.AllowSynchronousIO = true;
         }
     }
 

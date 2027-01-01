@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Monitor.Recordings;
 using Google.Protobuf;
@@ -213,7 +214,69 @@ public sealed class RecordingLibraryTests
     private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";
 
     /// <summary>A file of samples at 10 Hz, after the message about the board that begins each file.</summary>
-    private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000)
+    [Fact(DisplayName = "INV-182, INV-184, INV-185: The ZIP of a month has its whole files, and they can go back")]
+    public async Task The_zip_of_a_month_has_its_whole_files_and_they_can_go_back()
+    {
+        await using var setup = new TestSetup();
+
+        // The last half hour of July in Denver is August in Berlin.
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2, startedAt: new DateTimeOffset(2026, 7, 1, 0, 0, 0, TimeSpan.FromHours(-6)));
+        await ReceiveAsync(setup.Library, "b.bin", [100, 200, 300], 3, startedAt: new DateTimeOffset(2026, 7, 31, 23, 30, 0, TimeSpan.FromHours(-6)));
+        await ReceiveAsync(setup.Library, "c.bin", [100], 1, startedAt: new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.FromHours(-6)));
+        await setup.Library.CheckAsync("b.bin", true, default);
+        var july = setup.Library.InMonth("2026-07");
+        Assert.Equal(["a.bin", "b.bin"], july.Select(r => r.Name));
+
+        using var bytes = new MemoryStream();
+        await setup.Library.WriteZipAsync(july, bytes, default);
+
+        var folder = Directory.CreateTempSubdirectory("monitor-zip-").FullName;
+        try
+        {
+            using (var zip = new ZipArchive(bytes, ZipArchiveMode.Read))
+            {
+                zip.ExtractToDirectory(folder);
+            }
+
+            var back = new RecordingLibrary(folder);
+            Assert.Equal(["b.bin", "a.bin"], back.List().Select(r => r.Name));
+            Assert.Equal(HealthState.Complete, back.Find("b.bin")!.Health!.State);
+            Assert.All(july, r => Assert.Equal(File.ReadAllBytes(setup.Library.PathOf(r.Name)), File.ReadAllBytes(back.PathOf(r.Name))));
+            Assert.Equal(3, (await back.GetPreviewAsync(back.Find("b.bin")!, default)).Rows);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory(DisplayName = "INV-184: A ZIP without one of its files never looks whole")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_zip_without_one_of_its_files_never_looks_whole(bool isGone)
+    {
+        await using var setup = new TestSetup();
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2);
+        await ReceiveAsync(setup.Library, "b.bin", [100, 200], 2);
+        var all = setup.Library.List();
+        var last = setup.Library.PathOf(all[^1].Name);
+        if (isGone)
+        {
+            File.Delete(last);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(last, (await File.ReadAllBytesAsync(last))[..^3]);
+        }
+
+        using var bytes = new MemoryStream();
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Library.WriteZipAsync(all, bytes, default));
+
+        Assert.NotEqual(0, bytes.Length);
+        Assert.Throws<InvalidDataException>(() => new ZipArchive(bytes, ZipArchiveMode.Read).Entries.Count);
+    }
+
+    private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000, DateTimeOffset? startedAt = null)
     {
         using var file = new MemoryStream();
         new DaqifiOutMessage { MsgTimeStamp = 77, TimestampFreq = ticksPerSecond, AnalogInPortNum = 16, AnalogInRes = 4096 }.WriteDelimitedTo(file);
@@ -232,7 +295,7 @@ public sealed class RecordingLibraryTests
             Crc32 = CrcOf(bytes),
             RateHz = 10,
             Counted = counted,
-            StartedAt = name.Contains('-', StringComparison.Ordinal) ? null : _start,
+            StartedAt = startedAt ?? (name.Contains('-', StringComparison.Ordinal) ? null : _start),
         };
         await library.ReceiveAsync(info, new MemoryStream(bytes), default);
     }

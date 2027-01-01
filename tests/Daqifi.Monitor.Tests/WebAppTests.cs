@@ -311,7 +311,7 @@ public sealed class WebAppTests : IAsyncLifetime
         var sender = Sender();
         var name = Assert.Single(await sender.ReportAsync(default));
         await sender.SendAsync(name, default);
-        string[] paths = ["/api/state", $"/api/recordings/{name}", $"/api/recordings/{name}/csv", $"/api/recordings/{name}/preview", "/api/recordings/none.bin"];
+        string[] paths = ["/api/state", $"/api/recordings/{name}", $"/api/recordings/{name}/csv", $"/api/recordings/{name}/preview", $"/api/months/{Library.List()[0].Month}/zip", "/api/recordings/none.bin"];
         foreach (var path in paths)
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await _http.GetAsync(path)).StatusCode);
