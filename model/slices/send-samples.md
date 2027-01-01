@@ -14,6 +14,7 @@ The samples of a recording go to the database after their file is here and check
 ## Invariants
 
 - INV-134 — Send every sample of each file at least once. A second sending of the same file changes nothing in the database, so give each sample the same time and the same names again.
+- INV-170 — Give each voltage the name of the input that it came from, as the table of the recording does, whichever inputs the recording has.
 - INV-135 — Give each sample its time by the clock of the board, counted from the first sample. Take the time of the first sample from the count of the board a few seconds after the start, or from the arrival of a live sample, and not from the moment of the command. The table of the recording has the same times.
 - INV-136 — Place a later file of a recording by the stamps of the board, so that samples lost between two files leave a gap. If the file before it is not here, don't send it.
 - INV-137 — No failure of the database holds up a recording or the board. Go on after it with the same file, also after a restart. A file that the database refuses for its content does not hold up the others, and the page names it.
