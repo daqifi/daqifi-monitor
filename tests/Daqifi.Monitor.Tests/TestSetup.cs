@@ -209,7 +209,7 @@ internal sealed class TestSetup : IAsyncDisposable
                 Time.Wait(time);
                 return Task.CompletedTask;
             },
-            Open = async (host, port, isOurs, ct) =>
+            Open = async (host, port, isOurs, canStream, ct) =>
             {
                 Opening();
 
@@ -227,7 +227,7 @@ internal sealed class TestSetup : IAsyncDisposable
 
                 if (host != UsbPort)
                 {
-                    return await BoardSession.OpenAsync(host, port, ct);
+                    return await BoardSession.OpenAsync(host, port, ct, isOurs, canStream);
                 }
 
                 // The cable of the simulated board is a TCP connection too, with the rules of a cable.
