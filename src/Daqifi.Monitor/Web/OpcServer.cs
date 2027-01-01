@@ -24,7 +24,21 @@ internal sealed class OpcServer : IAsyncDisposable
     private readonly ApplicationInstance _application;
     private readonly BoardServer _server;
 
-    private OpcServer(ApplicationInstance application, BoardServer server) => (_application, _server) = (application, server);
+    // What is left to do at the end. A step that failed stays here for the next try.
+    private readonly List<Func<Task>> _ends;
+    private volatile bool _isEnding;
+
+    private OpcServer(ApplicationInstance application, BoardServer server, Func<Task> beforeStop)
+    {
+        (_application, _server) = (application, server);
+        _ends = [StopAsync, () => _application.DisposeAsync().AsTask(), () => _server.DisposeAsync().AsTask()];
+
+        async Task StopAsync()
+        {
+            await beforeStop();
+            await _application.StopAsync(CancellationToken.None);
+        }
+    }
 
     /// <summary>The addresses of this computer that the server names in its answers.</summary>
     public required IReadOnlyCollection<string> Addresses { get; init; }
@@ -33,7 +47,7 @@ internal sealed class OpcServer : IAsyncDisposable
     public OpcFingerprint? Fingerprint { get; private set; }
 
     /// <param name="keys">The folder of the certificate and its private key.</param>
-    public static async Task<OpcServer> StartAsync(OpcSettings settings, string keys, IReadOnlyCollection<string> addresses, Fleet fleet, Func<string, bool> isPassword, ILoggerFactory logs, CancellationToken ct)
+    public static async Task<OpcServer> StartAsync(OpcSettings settings, string keys, IReadOnlyCollection<string> addresses, Fleet fleet, Func<string, bool> isPassword, Func<Task> beforeStop, ILoggerFactory logs, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -43,8 +57,9 @@ internal sealed class OpcServer : IAsyncDisposable
         var host = Dns.GetHostName();
         var telemetry = new Telemetry(logs);
         var application = new ApplicationInstance(telemetry) { ApplicationName = "DAQiFi Monitor", ApplicationType = ApplicationType.Server };
-        var server = new BoardServer(telemetry, fleet, isPassword);
-        var opened = new OpcServer(application, server) { Addresses = addresses };
+        OpcServer? opened = null;
+        var server = new BoardServer(telemetry, fleet, p => opened is { _isEnding: false } && isPassword(p));
+        opened = new OpcServer(application, server, beforeStop) { Addresses = addresses };
         try
         {
             using var certificate = await GetCertificateAsync(keys, [host, "localhost", "127.0.0.1", .. addresses], telemetry, ct);
@@ -77,18 +92,49 @@ internal sealed class OpcServer : IAsyncDisposable
         }
         catch
         {
-            await opened.DisposeAsync();
+            try
+            {
+                await opened.DisposeAsync();
+            }
+            catch (AggregateException)
+            {
+                // Why it did not start tells more.
+            }
+
             throw;
         }
     }
 
     public Task UpdateAsync(CancellationToken ct) => _server.Nodes?.UpdateAsync(ct) ?? Task.CompletedTask;
 
+    /// <summary>Does every step, also after one that fails. If it throws, the port can still be open, and a second call tries the rest again.</summary>
     public async ValueTask DisposeAsync()
     {
-        await _application.StopAsync(CancellationToken.None);
-        await _application.DisposeAsync();
-        await _server.DisposeAsync();
+        // From now on, no password is right.
+        _isEnding = true;
+        var faults = new List<Exception>();
+        foreach (var end in _ends.ToList())
+        {
+            try
+            {
+                await end();
+                _ends.Remove(end);
+            }
+            catch (ObjectDisposedException)
+            {
+                // An earlier try got this far.
+                _ends.Remove(end);
+            }
+            catch (Exception e)
+            {
+                faults.Add(e);
+            }
+        }
+
+        if (faults.Count > 0)
+        {
+            throw new AggregateException(faults);
+        }
     }
 
     /// <summary>

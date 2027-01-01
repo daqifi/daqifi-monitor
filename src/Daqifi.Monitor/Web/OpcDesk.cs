@@ -22,10 +22,15 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
     public const int UsualPort = 4840;
     public const string User = "daqifi";
 
+    private const string NotStopped = "The OPC UA server did not stop, so its port can still be open. It takes no password any more, and the monitor tries again every minute. A restart of the monitor closes it at once.";
+
     private readonly SemaphoreSlim _change = new(1, 1);
     private volatile OpcSettings? _settings;
     private volatile string? _problem;
     private volatile OpcServer? _server;
+
+    // It did not stop yet. It takes no password any more, but its port can be open.
+    private volatile OpcServer? _ending;
 
     public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "opcua.json");
 
@@ -34,7 +39,13 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
 
     public Func<IReadOnlyCollection<string>> FindAddresses { get; set; } = OpcServer.AddressesOfThisComputer;
 
+    /// <summary>Runs before each stop of the server, so that a test can let one fail.</summary>
+    public Func<Task> BeforeStop { get; set; } = () => Task.CompletedTask;
+
     public OpcSettings? Settings => _settings;
+
+    /// <summary>Also true while a server does not stop, because its port can still be open.</summary>
+    public bool IsOn => _settings is not null || _ending is not null;
 
     public OpcFingerprint? Fingerprint => _server?.Fingerprint;
 
@@ -56,15 +67,15 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         await _change.WaitAsync(ct);
         try
         {
-            await CloseAsync();
             try
             {
+                await CloseAsync();
                 await OpenAsync(settings, ct);
                 PrivateFile.Write(path, settings);
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
-                await CloseAsync();
+                await TryCloseAsync();
                 await TryOpenAsync(ct);
                 throw new MonitorException($"The OPC UA server can't start on port {port}. {ReasonOf(e)}");
             }
@@ -85,7 +96,11 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         {
             File.Delete(path);
             (_settings, _problem) = (null, null);
-            await CloseAsync();
+            await TryCloseAsync();
+            if (_ending is not null)
+            {
+                throw new MonitorException(_problem = NotStopped);
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -135,7 +150,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            await ChangeAsync(_ => CloseAsync(), CancellationToken.None);
+            await ChangeAsync(_ => TryCloseAsync(), CancellationToken.None);
         }
     }
 
@@ -166,7 +181,7 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
             // Better no server than one with old values. It starts again in a minute.
-            await CloseAsync();
+            await TryCloseAsync();
             _problem = $"The OPC UA server stopped. {ReasonOf(e)}";
             log.LogError(e, "The OPC UA server stopped.");
         }
@@ -177,6 +192,12 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
     {
         if (_settings is not { } settings)
         {
+            if (_ending is not null)
+            {
+                await TryCloseAsync();
+                _problem = _ending is null ? null : NotStopped;
+            }
+
             return;
         }
 
@@ -208,24 +229,34 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
     }
 
     private async Task OpenAsync(OpcSettings settings, CancellationToken ct) =>
-        _server = await OpcServer.StartAsync(settings, Keys, AddressesFor(settings), fleet, p => IsPassword(p, settings), LoggerFactory.Create(_ => { }), ct);
+        _server = await OpcServer.StartAsync(settings, Keys, AddressesFor(settings), fleet, p => IsPassword(p, settings), () => BeforeStop(), LoggerFactory.Create(_ => { }), ct);
 
     private IReadOnlyCollection<string> AddressesFor(OpcSettings settings) => settings.ForOthers ? FindAddresses() : [];
 
+    /// <summary>If it throws, the server is kept for the next try.</summary>
     private async Task CloseAsync()
     {
         if (_server is { } server)
         {
-            _server = null;
-            try
-            {
-                await server.DisposeAsync();
-            }
-            catch (Exception e)
-            {
-                // If it still has the port, the next start says so.
-                log.LogWarning(e, "The OPC UA server did not stop properly.");
-            }
+            (_ending, _server) = (server, null);
+        }
+
+        if (_ending is { } ending)
+        {
+            await ending.DisposeAsync();
+            _ending = null;
+        }
+    }
+
+    private async Task TryCloseAsync()
+    {
+        try
+        {
+            await CloseAsync();
+        }
+        catch (Exception e)
+        {
+            log.LogWarning(e, "The OPC UA server did not stop.");
         }
     }
 

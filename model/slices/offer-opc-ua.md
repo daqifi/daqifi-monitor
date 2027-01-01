@@ -25,6 +25,7 @@ A factory has a control system or a historian that reads its machines with OPC U
 | The owner turns it on | A program connects with the name and the password, encrypted | Let it in. |
 | It is on | A program connects without a name, with a wrong password, or with a connection that is not encrypted | Refuse it. |
 | The page is open on a phone, through Tailscale | Somebody turns it on or off | Refuse it and change nothing. |
+| It is on, and the server does not stop | The owner turns it off | Say that the port can still be open. Take no password any more, and try the stop again every minute, or when the owner does. |
 | Another program has the port | The owner turns it on | Say why, and keep the settings as they were. |
 | Another program has the port | The monitor starts | Record as before, and open the port when it is free. |
 | A program trusts the certificate | The monitor restarts | The certificate is the same. |

@@ -221,6 +221,41 @@ public sealed class OpcTests : IAsyncLifetime
         Assert.Equal(fingerprint, desk.Fingerprint);
     }
 
+    [Fact(DisplayName = "INV-144, INV-146: A server that does not stop is no success for the owner, takes no password, and a second try stops it")]
+    public async Task A_server_that_does_not_stop_is_no_success()
+    {
+        var password = await TurnOnAsync();
+        var desk = _app.Services.GetRequiredService<OpcDesk>();
+        desk.BeforeStop = () => throw new IOException("as the test wants it");
+
+        var answer = await _page.PostAsJsonAsync(Url("api/opcua"), new { IsOn = false });
+        Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
+        Assert.Contains("did not stop", await answer.Content.ReadAsStringAsync());
+        var state = await _page.GetStringAsync(Url("api/opcua"));
+        Assert.Contains("\"isOn\":true", state);
+        Assert.Contains("did not stop", state);
+        await Assert.ThrowsAnyAsync<Exception>(() => ConnectAsync(password));
+        Assert.True(Engine.View().Online);
+
+        desk.BeforeStop = () => Task.CompletedTask;
+        Assert.Equal(HttpStatusCode.OK, (await _page.PostAsJsonAsync(Url("api/opcua"), new { IsOn = false })).StatusCode);
+        Assert.Contains("\"isOn\":false", await _page.GetStringAsync(Url("api/opcua")));
+        Assert.DoesNotContain("did not stop", await _page.GetStringAsync(Url("api/opcua")));
+        using (var tcp = new TcpClient())
+        {
+            await Assert.ThrowsAsync<SocketException>(() => tcp.ConnectAsync(IPAddress.Loopback, _port));
+        }
+
+        // The monitor tries again by itself too.
+        await TurnOnAsync();
+        desk.BeforeStop = () => throw new IOException("as the test wants it");
+        await _page.PostAsJsonAsync(Url("api/opcua"), new { IsOn = false });
+        desk.BeforeStop = () => Task.CompletedTask;
+        desk.LookEvery = TimeSpan.Zero;
+        await EventuallyAsync(async () => (await _page.GetStringAsync(Url("api/opcua"))).Contains("\"isOn\":false", StringComparison.Ordinal));
+        await (await ConnectAsync(await TurnOnAsync())).DisposeAsync();
+    }
+
     [Fact(DisplayName = "INV-146: A broken certificate does not stop the server for good")]
     public async Task A_broken_certificate_is_replaced()
     {
