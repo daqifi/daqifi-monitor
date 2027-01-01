@@ -217,7 +217,8 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         {
             if (PrivateFile.Read<SentFiles>(SentPath(station)) is { Files: not null } sent && sent.Target == settings.Target)
             {
-                return sent.Files.DistinctBy(f => f.Name);
+                // A file that somebody changed by hand can have an entry without a name. Only that recording is sent again.
+                return sent.Files.Where(f => f is { Name: not null }).DistinctBy(f => f.Name);
             }
         }
         catch (JsonException)
