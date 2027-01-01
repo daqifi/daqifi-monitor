@@ -217,21 +217,32 @@ On 2027-01-01, on Linux, with three simulated boards and the real programs in co
 - 70 seconds after each disturbance, Prometheus, the OPC UA client and the broker had new values again, and Home Assistant showed the boards.
 - The monitor used 191 to 263 MB of memory and 251 to 276 open files, with no growth over the hours.
 - Once, the monitor could not prove after a break that a recording was its own, and asked the owner. That is the rule, and a person had to answer.
-- When a connection broke during a recording straight to the computer, the next file began at the next look, up to a minute later (INV-076). In most cycles it was about 55 seconds. Since version 0.6.0 the monitor tries again after 2 seconds (INV-155). That ran only with the simulated board.
+- When a connection broke during a recording straight to the computer, the next file began at the next look, up to a minute later (INV-076). In most cycles it was about 55 seconds. Since version 0.6.0 the monitor tries again after 2 seconds (INV-155). With a real board the pause was 1 to 43 seconds, by the kind of break (see [A full disk and broken connections](#a-full-disk-and-broken-connections-with-a-real-board)).
+- This run did not find that some choices of inputs went to InfluxDB under a wrong name, for example AI1 and AI2 both as AI2 (INV-170). Its inputs were AI0 and AI1, AI0 and AI3, and AI2 alone, and none of them shows it. A real board has passed since then with AI1 and AI2, with AI1 and AI3, and with AI0, AI1, AI3 and AI5.
 
-Not checked: real boards, and a run of days.
+Not checked: real boards for hours, and a run of days.
 
 ## Sensors with names and units
 
-Only with the simulated board so far, for version 0.6.0. The tests compare each kind with values calculated by hand: two points, 4 to 20 mA, and a thermistor to GND and to the supply, with and without the 20 kΩ of a Nyquist 1 input. They also read the names, units and values from the table, the chart and each of the four connections to other programs.
+The tests compare each kind with values calculated by hand: two points, 4 to 20 mA, and a thermistor to GND and to the supply, with and without the 20 kΩ of a Nyquist 1 input. They also read the names, units and values from the table, the chart and each of the four connections to other programs.
 
 - The 20 kΩ come from the schematic of the Nyquist 1. A measurement at one input of one board gave about 19.4 kΩ. Known resistors in both thermistor circuits and a known current were not compared with a board yet.
+- On 2027-01-01, on a Mac, a real board on firmware 3.10.0 had a wire from a digital output to AI0, set up with two points. In all 3,458 rows of the table, the value fit the volts. AI1 was open and set up as a thermistor: it gave about -60 °C, and never an empty value. A change during a recording to the card counted from the next file.
 - No thermistor and no transmitter was connected to a board yet.
 - With the demo board, both dashboards showed two sensors in Grafana 13.4.1, from Prometheus 3.17.0 and InfluxDB 2.
 
 ## Alarms on values
 
 Only with the simulated board so far. The tests let a value leave its limits during a recording to the computer and to the card, and check the times, the messages, the restart and the list. No message went to a real phone, and no board was part of it.
+
+## A full disk and broken connections, with a real board
+
+On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of version 0.6.0 before its last correction.
+
+- Time without a recording after a break, straight to the computer: 0.9 and 1.5 seconds after the WiFi connection was cut, 31 seconds after it went silent, 5 seconds after the USB port was off for 3 seconds, and 43 seconds after it was off for 40. Each time the next file began by itself, and the first one was marked with its gap.
+- With a full disk during a recording to the card, the stop reached the board, and the file came when there was room.
+- With a full disk during a recording straight to the computer, a stop 8 seconds later did not reach the board, twice. The page said that the recording had stopped, and the board streamed until there was room again. Now the monitor asks the board first (INV-032, INV-154). That correction ran only with the simulated board so far.
+- The last sample in the file was 3 to 4 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
 ## Not known yet
 

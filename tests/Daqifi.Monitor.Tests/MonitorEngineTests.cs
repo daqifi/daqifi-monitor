@@ -470,6 +470,109 @@ public sealed class MonitorEngineTests
         Assert.False(setup.Board.Streaming);
     }
 
+    /// <summary>A recording straight to the computer whose disk has been full for some seconds. The board streams on to nobody.</summary>
+    private static async Task<(TestSetup Setup, string Name, Action MakeRoom)> FillDiskAsync(bool isUsb = true)
+    {
+        var setup = new TestSetup(isUsb: isUsb);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(1);
+        var name = setup.Engine.View().Current!.Name;
+        List<string> inTheWay = [setup.Library.PathOf(name) + ".info.json.new", setup.StatePath + ".new"];
+        inTheWay.ForEach(path => Directory.CreateDirectory(path));
+        setup.IsDiskFull = true;
+        setup.Time.Pass(TimeSpan.FromSeconds(8));
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
+        Assert.True(setup.Board.Streaming);
+        return (setup, name, () =>
+        {
+            setup.IsDiskFull = false;
+            inTheWay.ForEach(Directory.Delete);
+        });
+    }
+
+    [Theory(DisplayName = "INV-032, INV-154: A stop some seconds after the disk got full reaches the board, and the file comes when there is room")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_after_the_disk_got_full_reaches_the_board(bool isUsb)
+    {
+        var (setup, name, makeRoom) = await FillDiskAsync(isUsb);
+        await using var _ = setup;
+
+        var error = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Contains("has stopped, but the monitor can't save that", error.Message);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Null(setup.Engine.View().Activity);
+        await setup.PassAsync(_minute);
+        Assert.Empty(setup.Library.List());
+        Assert.DoesNotContain(".live", setup.Engine.View().Problem);
+
+        makeRoom();
+        await setup.PassAsync(_minute);
+        var recording = Assert.Single(setup.Library.List());
+        Assert.Equal(name, recording.Name);
+        Assert.InRange((await setup.Library.GetPreviewAsync(recording, default)).Rows, 600, 700);
+        Assert.Equal(HealthState.Gaps, recording.Health!.State);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("could not save all samples", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains(".live", StringComparison.Ordinal));
+        Assert.False(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-032, INV-154: When the disk is full and the stop does not reach the board, the page says so, and the next look stops it")]
+    public async Task A_stop_that_does_not_reach_the_board_is_not_called_one()
+    {
+        var (setup, _, makeRoom) = await FillDiskAsync();
+        await using var _ = setup;
+        setup.Opening = () => throw new BoardUnreachableException("No cable.");
+
+        var error = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.Contains("did not reach the board", error.Message);
+        Assert.True(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+
+        // The disk is still full.
+        setup.Opening = () => { };
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        makeRoom();
+        await setup.PassAsync(_minute);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Fact(DisplayName = "INV-154: While the disk is full the board does not stream to nobody, and the recording goes on when there is room")]
+    public async Task A_recording_goes_on_when_the_disk_has_room()
+    {
+        var (setup, name, makeRoom) = await FillDiskAsync();
+        await using var _ = setup;
+
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+
+        makeRoom();
+        await setup.PassAsync(_minute);
+        Assert.Equal(name, Assert.Single(setup.Library.List()).Name);
+        Assert.True(setup.Board.Streaming);
+        Assert.NotEqual(name, setup.Engine.View().Current!.Name);
+    }
+
+    [Fact(DisplayName = "INV-099, INV-100, INV-154: With a full disk, a stream in doubt ends only when the owner says so")]
+    public async Task With_a_full_disk_a_stream_in_doubt_ends_only_for_the_owner()
+    {
+        var (setup, _, _) = await FillDiskAsync();
+        await using var _ = setup;
+        setup.Board.StreamTo(0);
+
+        Assert.Contains("nothing proves", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default))).Message);
+        Assert.True(setup.Board.Streaming);
+
+        Assert.Contains("has stopped", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default, isCertain: true))).Message);
+        Assert.False(setup.Board.Streaming);
+    }
+
     [Theory(DisplayName = "INV-154, INV-075: A start or another choice of the board right after such a stop finishes the recording first")]
     [InlineData("live")]
     [InlineData("card")]
