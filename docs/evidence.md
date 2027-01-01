@@ -118,7 +118,8 @@ Not checked: two real boards on Windows, on Linux or over WiFi, a real search wh
 On 2027-01-01, from the source of firmware 3.10.0 and with the simulated board only:
 
 - The board tells the count of its own 42 MHz counter at the last sample, the counts between two samples and how many samples were due. No stream resets that counter, so these numbers show where a stream began (INV-123).
-- With them, the monitor knew its recording after a restart of the computer, also with a clock that was 10 hours slow or almost 3 years fast. It left alone a recording that another program had started meanwhile.
+- With them and the clock, the monitor knew its recording after a restart of the computer. With a wrong clock it asked the owner, and went on once the clock was right. It left alone a recording that another program had started meanwhile, also exactly one turn of the counter later.
+- A virtual computer with Ubuntu 24.04 really restarted during a recording. The simulated board ran outside it. The new version went on after the restart, and the version before it asked the owner. When another program replaced the recording during the restart, the new version left it alone.
 - By the source, the event register of the board misses a start over a running stream. The monitor does not use it.
 
 The same day, a script asked the same questions of a real board over USB (firmware 3.10.0, 3 inputs, recording to its card, 30 looks in about two minutes). The monitor itself did not run.
@@ -127,7 +128,7 @@ The same day, a script asked the same questions of a real board over USB (firmwa
 - At 1,000 Hz, up to 120 samples passed during one look. The first version of the rule allowed 0.2 ms, and so only 255 samples for two looks. It now allows 0.02 ms, and 2,555 samples.
 - While it recorded to its card, the board refused a new file name, another target and a second start. The first recording went on.
 
-Not checked: these questions over WiFi, and a real restart of a computer during a recording. When the numbers don't fit, the monitor asks the owner as before.
+Not checked: these questions over WiFi, and a restart of a computer with a real board. When the numbers don't fit, the monitor asks the owner as before.
 
 ## Not known yet
 

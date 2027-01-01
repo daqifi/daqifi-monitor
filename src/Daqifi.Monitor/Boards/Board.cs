@@ -51,9 +51,15 @@ public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSamp
     /// <summary>Another stream may fit by chance once in so many cases.</summary>
     private const double Certainty = 1000;
 
+    /// <summary>After this time the counter begins again. A stream that began exactly so much later has the same values.</summary>
+    public TimeSpan Turn => TimeSpan.FromSeconds(4_294_967_296.0 / Hz);
+
+    /// <summary>The time from an earlier moment of the same stream until this one, by the board.</summary>
+    public TimeSpan Since(StreamClock earlier) => TimeSpan.FromSeconds((double)(First - earlier.First) * PerSample / Hz);
+
     /// <summary>
-    /// The same values with the numbers of samples that are still possible, when this is a later moment of the same
-    /// stream. Null when it is another stream, or when that is not certain.
+    /// The same values with the numbers of samples that are still possible, when this can be a later moment of the same
+    /// stream. Null when it is another stream, or when the values are not exact enough.
     /// </summary>
     public StreamClock? After(StreamClock earlier)
     {

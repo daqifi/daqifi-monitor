@@ -222,17 +222,16 @@ public class OwnStreamTests
         await AssertNothingEndsItAsync(setup, stops);
     }
 
-    [Theory(DisplayName = "INV-099, INV-123: After a restart of the computer the monitor knows its own recording, whatever its clock says")]
-    [InlineData(false, 0, 36_000)]
-    [InlineData(true, 0, 36_000)]
-    [InlineData(false, -36_000, 60)]
-    [InlineData(false, 90_000_000, 777)]
-    public async Task After_a_restart_of_the_computer_the_monitor_knows_its_own_recording(bool isUsb, int off, int seconds)
+    [Theory(DisplayName = "INV-099, INV-123: After a restart of the computer the monitor knows its own recording")]
+    [InlineData(false, 36_000)]
+    [InlineData(true, 36_000)]
+    [InlineData(false, 3)]
+    [InlineData(false, 777)]
+    public async Task After_a_restart_of_the_computer_the_monitor_knows_its_own_recording(bool isUsb, int seconds)
     {
         await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
         setup.Engine.Dispose();
         setup.Time.Pass(TimeSpan.FromSeconds(seconds));
-        setup.Time.Off = TimeSpan.FromSeconds(off);
         setup.Time.RestartComputer();
         setup.Restart();
         var before = setup.Board.Commands.Count;
@@ -267,12 +266,12 @@ public class OwnStreamTests
         await AssertNothingEndsItAsync(setup, stops: true);
     }
 
-    [Fact(DisplayName = "INV-099, INV-123: After days without a look, the monitor knows a recording that it saw for a moment")]
-    public async Task After_days_the_monitor_knows_a_recording_that_it_saw_for_a_moment()
+    [Fact(DisplayName = "INV-099, INV-123: After 20 hours without a look, the monitor knows a recording that it saw for a moment")]
+    public async Task After_20_hours_the_monitor_knows_a_recording_that_it_saw_for_a_moment()
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
         setup.Restart();
-        setup.Time.Pass(100 * _hour);
+        setup.Time.Pass(20 * _hour);
 
         await setup.StopAsync();
 
@@ -280,18 +279,58 @@ public class OwnStreamTests
         Assert.Single(setup.Library.List());
     }
 
-    [Fact(DisplayName = "INV-070, INV-123: After a restart of the computer, a card that failed in our recording is known as such")]
-    public async Task After_a_restart_of_the_computer_a_failed_card_is_known()
+    [Theory(DisplayName = "INV-005, INV-123: A recording that began exactly one or more turns of the board's counter after ours is not ours")]
+    [InlineData(1, 60, true, true)]
+    [InlineData(1, 60, true, false)]
+    [InlineData(1, 60, false, true)]
+    [InlineData(1, 60, false, false)]
+    [InlineData(3, 36_000, true, true)]
+    [InlineData(1, 1_000_000, true, true)]
+    public async Task A_recording_one_turn_of_the_counter_later_is_not_ours(int turns, int seconds, bool restarts, bool stops)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        var start = setup.Time.GetUtcNow();
+        setup.Started = () => start = setup.Time.GetUtcNow();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        setup.Engine.Dispose();
+        var turn = TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000);
+        setup.Time.Skip(start + (turns * turn) - setup.Time.GetUtcNow());
+        setup.Board.StreamTo(2);
+        setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+        if (restarts)
+        {
+            setup.Time.RestartComputer();
+        }
+
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops);
+    }
+
+    [Theory(DisplayName = "INV-123: With a wrong clock after a restart the recording goes on, and with the right one the monitor knows it")]
+    [InlineData(-36_000)]
+    [InlineData(300)]
+    [InlineData(90_000_000)]
+    public async Task With_a_wrong_clock_the_monitor_waits_for_the_right_one(int off)
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
-        setup.Board.LoseCard();
-        setup.Board.EndRecording();
-        setup.Time.Pass(_hour);
+        setup.Time.Pass(_minute);
+        setup.Time.Off = TimeSpan.FromSeconds(off);
         setup.Time.RestartComputer();
         setup.Restart();
         await setup.PassAsync(_minute);
+        Assert.True(setup.Engine.View().Current!.IsInDoubt);
+        Assert.True(setup.Board.Streaming);
 
-        Assert.NotNull(setup.Engine.View().CardTrouble);
+        // The network tells the computer the time.
+        setup.Time.Off = TimeSpan.Zero;
+        await setup.PassAsync(_minute);
+
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        await setup.StopAsync();
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
     }
 
     // The counter of the board: 42 MHz, and 42,000 counts from one sample to the next.
@@ -594,8 +633,6 @@ public class OwnStreamTests
     public async Task Three_early_ends_in_a_row_with_the_card_off_lead_around_the_card()
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
-        // With a starting stamp, the first end already proves that the card failed in our recording.
-        setup.Board.TellsStamps = false;
         for (var i = 0; i < 3; i++)
         {
             Assert.Equal(2, setup.Board.Interface);

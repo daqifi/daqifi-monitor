@@ -674,7 +674,7 @@ public sealed class MonitorEngine : IDisposable
 
         // A program that sets no largest file leaves our mark there. So the stream has to have begun where ours did, or it must
         // have more samples than one that began after the last look. Lost samples don't count here: the board can count one in two places.
-        var clock = current.Clock is { } earlier ? facts.Clock?.After(earlier) : null;
+        var clock = SameStart(current, facts.Clock, seenAt);
         if (Now().Since(seenAt) is var (least, most))
         {
             var numbers = string.Create(
@@ -697,11 +697,11 @@ public sealed class MonitorEngine : IDisposable
         }
         else if (clock is null)
         {
-            // After a restart of the computer, only its clock tells how long that took, and the clock can be wrong.
-            return IsUnproven("the time since the last look is not certain, and the starting stamp does not prove it");
+            // After a restart of the computer, only its clock tells how long that took. A wrong one can be right at a later look.
+            return IsUnproven("the computer restarted, and the starting stamp does not prove it together with the clock");
         }
 
-        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock ?? current.Clock } });
+        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock } });
         return true;
 
         // Another stream, so ours has ended. Later its samples could fit by chance.
@@ -722,6 +722,24 @@ public sealed class MonitorEngine : IDisposable
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
+    /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
+    /// After a restart that time is from the clock of the computer. A wrong clock does not fit, and then the owner decides.
+    /// </summary>
+    private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
+    {
+        if (file.Clock is not { } earlier || now?.After(earlier) is not { } clock)
+        {
+            return null;
+        }
+
+        var moment = Now();
+        var passed = moment.Since(seenAt)?.Most ?? moment.At - seenAt.At;
+        var error = _slack + (passed * ClockError);
+        return passed >= TimeSpan.Zero && error < clock.Turn / 2 && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
     }
 
     /// <summary>The counters of a stream in doubt can be those of another program, so they tell nothing about our file.</summary>
@@ -764,7 +782,7 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// The counters that the board has after a stream, if they are those of our file. A stream of another program can begin
-    /// and end between two looks and leave our mark there. So the same proof is needed as for a stream that still runs.
+    /// and end between two looks and leave our mark there. So there have to be more samples than it could have.
     /// </summary>
     private async Task<StreamCounters?> OwnCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
@@ -775,8 +793,7 @@ public sealed class MonitorEngine : IDisposable
 
         var facts = await board.GetStreamFactsAsync(null, ct);
         return facts.Mark == mark && facts.RateHz == file.RateHz && facts.Counters is { } counters && counters.Samples + 1 >= seen
-            && ((file.Clock is { } earlier && facts.Clock?.After(earlier) is not null)
-                || (Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)))
+            && Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)
             ? counters
             : null;
     }
