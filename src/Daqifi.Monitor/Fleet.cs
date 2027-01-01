@@ -273,9 +273,9 @@ public sealed class Fleet : BackgroundService
             {
                 await station.Engine.TickAsync(ct);
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (Exception e) when (!ct.IsCancellationRequested)
             {
-                // A fault of the monitor must not end it: nobody is there to start it again.
+                // A fault of the monitor must not end it: nobody is there to start it again. A wait that was broken off is one too.
                 _log.LogError(e, "This look at board {Id} failed.", station.Id);
             }
 
