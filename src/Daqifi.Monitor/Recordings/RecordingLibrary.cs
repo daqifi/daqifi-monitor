@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
+using Google.Protobuf;
 using Daqifi.Core.Export;
 using Daqifi.Monitor.Boards;
 
@@ -425,26 +426,46 @@ public sealed partial class RecordingLibrary
     /// </summary>
     public async Task<RecordingHealth> CheckAsync(string recording, bool isWhole, CancellationToken ct)
     {
-        var parts = List().Where(i => i.Recording == recording).ToList();
-        long rows = 0, missing = 0;
+        var parts = List().Where(i => i.Recording == recording).OrderBy(PartOf).ToList();
+        long rows = 0, missing = 0, cuts = 0;
         string? unreadable = null;
+        (int Part, uint Stamp)? end = null;
         foreach (var part in parts)
         {
             try
             {
                 var step = TimeSpan.FromSeconds(1.0 / part.RateHz!.Value);
-                DateTime? last = null;
+                DateTime? from = null, last = null;
                 await using var file = OpenFile(part);
-                await foreach (var entry in (await ParseAsync(part, file, ct)).Samples.WithCancellation(ct))
+                var session = await ParseAsync(part, file, ct);
+                await foreach (var entry in session.Samples.WithCancellation(ct))
                 {
-                    if (last is { } before && (entry.Timestamp - before) / step is > 1.5 and var steps)
+                    if (last is { } before)
                     {
-                        missing += (long)Math.Round(steps) - 1;
+                        missing += MissingIn(entry.Timestamp - before, step);
                     }
 
+                    from ??= entry.Timestamp;
                     last = entry.Timestamp;
                     rows++;
                 }
+
+                if (last is null || session.TimestampFrequencyHz == 0 || FirstStampOf(part) is not { } start)
+                {
+                    continue;
+                }
+
+                // The clock of the board goes on between two files.
+                if (end is { } other && other.Part + 1 == PartOf(part))
+                {
+                    // A sample that the board cut in two is in no file as a whole, but the board lost nothing.
+                    var lost = MissingIn(PauseBetween(other.Stamp, start.Stamp, session.TimestampFrequencyHz), step);
+                    var cut = start.IsCut && lost > 0 ? 1 : 0;
+                    missing += lost - cut;
+                    cuts += cut;
+                }
+
+                end = (PartOf(part), EndStamp(start.Stamp, last.Value - from!.Value, session.TimestampFrequencyHz));
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -456,7 +477,7 @@ public sealed partial class RecordingLibrary
         if (isWhole && first.Counted is { } counted)
         {
             // The board counts a sample a moment before it writes it. A second at the end is not a gap.
-            var atEnd = counted - rows - missing;
+            var atEnd = counted - rows - missing - cuts;
             missing += atEnd > Math.Max(2, first.RateHz!.Value) ? atEnd : 0;
         }
 
@@ -478,6 +499,16 @@ public sealed partial class RecordingLibrary
         await PlacePartsAsync(recording, ct);
         return health;
     }
+
+    /// <summary>How many samples are missing between two that are this far apart.</summary>
+    private static long MissingIn(TimeSpan distance, TimeSpan step) => distance / step is > 1.5 and var steps ? (long)Math.Round(steps) - 1 : 0;
+
+    /// <summary>The stamp of the last sample of a file. The clock of the board begins again after 2^32 ticks.</summary>
+    private static uint EndStamp(uint start, TimeSpan length, uint ticksPerSecond) =>
+        unchecked(start + (uint)(ulong)(length.TotalSeconds * ticksPerSecond));
+
+    private static TimeSpan PauseBetween(uint end, uint next, uint ticksPerSecond) =>
+        TimeSpan.FromSeconds(unchecked(next - end) / (double)ticksPerSecond);
 
     /// <summary>
     /// Finds the time of the first sample of each later file, from the stamps at the end of the file before it and at its
@@ -516,8 +547,7 @@ public sealed partial class RecordingLibrary
                 }
 
                 var length = last.Value - first!.Value;
-                var end = unchecked(start + (uint)(ulong)(length.TotalSeconds * session.TimestampFrequencyHz));
-                var pause = TimeSpan.FromSeconds(unchecked(next - end) / (double)session.TimestampFrequencyHz);
+                var pause = PauseBetween(EndStamp(start.Stamp, length, session.TimestampFrequencyHz), next.Stamp, session.TimestampFrequencyHz);
                 parts[i] = part with { FirstSampleAt = from + length + pause };
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -542,20 +572,67 @@ public sealed partial class RecordingLibrary
         : PartNumber().Match(info.Name) is { Success: true } match ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)
         : 0;
 
-    /// <summary>The stamp of the first sample, as the board wrote it.</summary>
-    private uint? FirstStampOf(RecordingInfo info)
+    /// <summary>
+    /// The stamp of the first whole sample, as the board wrote it. A later file can begin with the rest of a sample that
+    /// the file before it has the start of.
+    /// </summary>
+    private (uint Stamp, bool IsCut)? FirstStampOf(RecordingInfo info)
     {
         using var file = OpenFile(info);
-        while (file.Position < file.Length)
+        var start = new byte[Math.Min(file.Length, 1 << 15)];
+        file.ReadExactly(start);
+        var isCut = false;
+        for (var at = 0; at < start.Length;)
         {
-            var message = DaqifiOutMessage.Parser.ParseDelimitedFrom(file);
+            var (next, message) = MessageAt(start, at);
+            // Some bytes of a cut sample can look like a message. Then what follows does not.
+            if (message is null || (next < start.Length && MessageAt(start, next) is { Next: > 0, Message: null }))
+            {
+                isCut = true;
+                at++;
+                continue;
+            }
+
             if (message.MsgTimeStamp != 0 && (message.AnalogInData.Count > 0 || message.DigitalData.Length > 0))
             {
-                return message.MsgTimeStamp;
+                return (message.MsgTimeStamp, isCut);
             }
+
+            at = next;
         }
 
         return null;
+    }
+
+    /// <summary>The message at a place, and where the next one is. That is 0 when the bytes end before the message does, and 1 when no message is there.</summary>
+    private static (int Next, DaqifiOutMessage? Message) MessageAt(byte[] bytes, int at)
+    {
+        // The length is in one byte, or in two with 7 bits each.
+        var from = at + (bytes[at] >= 0x80 ? 2 : 1);
+        if (from >= bytes.Length)
+        {
+            return (0, null);
+        }
+
+        var length = (bytes[at] & 0x7F) | (from - at == 2 ? bytes[at + 1] << 7 : 0);
+        if (length is 0 or > 4096)
+        {
+            return (1, null);
+        }
+
+        if (from + length > bytes.Length)
+        {
+            return (0, null);
+        }
+
+        try
+        {
+            return (from + length, DaqifiOutMessage.Parser.ParseFrom(bytes, from, length));
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            return (1, null);
+        }
     }
 
     /// <summary>The samples of a file with their times.</summary>
