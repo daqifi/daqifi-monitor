@@ -354,6 +354,26 @@ public sealed class ValueAlarmTests
         Assert.Single(setup.Engine.View().ValueAlarms);
     }
 
+    [Theory(DisplayName = "INV-161, INV-166: The alarm is about its own input, also with unused inputs before it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_alarm_is_about_its_own_input(bool withoutCard)
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (input, _) => input == 1 ? 3 : 1;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven() with { Input = 1 });
+        setup.Engine.SetSensor(Oven() with { Input = 2, Name = "Oven 3" });
+        setup.Engine.SetLimit(Limit() with { Input = 1 });
+        setup.Engine.SetLimit(Limit() with { Input = 2 });
+        await setup.Engine.StartAsync(TestSetup.Plan() with { Channels = [1, 2], WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(withoutCard ? 3 : 62);
+
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count > 0);
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.Equal((1, 300d), (alarm.Input, Math.Round(alarm.Last!.Value)));
+    }
+
     [Fact(DisplayName = "INV-166: An alarm goes on from one file of the card to the next, and the stop ends it")]
     public async Task An_alarm_goes_on_in_the_next_file()
     {
