@@ -14,7 +14,12 @@ namespace Daqifi.Monitor.Web;
 /// <summary>The broker that gets the state of the boards.</summary>
 /// <param name="Id">Tells this monitor from another one at the same broker. It stays the same for the same broker.</param>
 /// <param name="IsLeaving">The owner wants no MQTT any more, and the broker still has the boards.</param>
-public sealed record MqttSettings(string Address, string? User, string? Password, string Id, bool IsLeaving = false)
+/// <param name="IsVersion5">
+/// The broker knows version 5, in which it says when it refuses a message. In version 3.1.1 it can't, and everything looks fine here.
+/// </param>
+/// <param name="HasHomeAssistant">False if the broker refused the messages for Home Assistant in the setup. Then none go there.</param>
+public sealed record MqttSettings(
+    string Address, string? User, string? Password, string Id, bool IsLeaving = false, bool IsVersion5 = false, bool HasHomeAssistant = true)
 {
     public const string HomeAssistant = "homeassistant";
 
@@ -49,7 +54,7 @@ public sealed record MqttSettings(string Address, string? User, string? Password
     {
         var options = new MqttClientOptionsBuilder()
             .WithTcpServer(new Uri(Address).Host, Port)
-            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithProtocolVersion(IsVersion5 ? MqttProtocolVersion.V500 : MqttProtocolVersion.V311)
             .WithClientId($"daqifi-monitor-{Id}{(isTry ? "-setup" : "")}")
             .WithCleanSession()
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
@@ -112,6 +117,23 @@ public sealed record MqttSettings(string Address, string? User, string? Password
                 : $"The broker refused the connection: {answer.ResultCode}.");
         }
     }
+
+    /// <summary>Returns false if the broker refuses the message. A broker without version 5 can't say so.</summary>
+    public static async Task<bool> TrySendAsync(IMqttClient client, string topic, string content, bool isKept, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(10));
+        return (await client.PublishStringAsync(topic, content, MqttQualityOfServiceLevel.AtLeastOnce, isKept, limit.Token)).IsSuccess;
+    }
+
+    /// <summary>Sends a message, or says what the owner has to allow.</summary>
+    public async Task SendAsync(IMqttClient client, string topic, string content, bool isKept, CancellationToken ct)
+    {
+        if (!await TrySendAsync(client, topic, content, isKept, ct))
+        {
+            throw new MonitorException($"{Host} accepts the name and the password, but refuses the messages. Allow this user to write to daqifi-monitor/#, and for Home Assistant also to {HomeAssistant}/#.");
+        }
+    }
 }
 
 /// <summary>Asks for the broker on the command line, like for InfluxDB.</summary>
@@ -171,18 +193,58 @@ public static class MqttSetup
             user.Length == 0 ? null : user,
             password,
             before is not null && before.Address == address ? before.Id : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4)));
-        using var client = new MqttClientFactory().CreateMqttClient();
         try
         {
-            await settings.ConnectAsync(client, isTry: true, default);
+            using (var client = new MqttClientFactory().CreateMqttClient())
+            {
+                await settings.ConnectAsync(client, isTry: true, default);
+                await client.DisconnectAsync();
+            }
+
+            settings = await TryVersion5Async(settings);
         }
         catch (MonitorException e)
         {
             throw new MonitorException($"{e.Message} Nothing was changed.");
         }
 
-        await client.DisconnectAsync();
         PrivateFile.Write(SettingsPath(options), settings);
         output.WriteLine($"\nThe broker accepts the monitor. From its next start, it sends the state of the boards there, under {settings.Topic}.");
+        if (!settings.HasHomeAssistant)
+        {
+            output.WriteLine($"Home Assistant will not find the boards, because the broker does not let this user write to {MqttSettings.HomeAssistant}/#. Other programs get all messages. To change that, allow it and run --mqtt again."
+                + (before is { HasHomeAssistant: true } && before.Id == settings.Id ? " Boards that are there from earlier stay until you delete them in Home Assistant." : ""));
+        }
+    }
+
+    /// <summary>
+    /// Uses version 5 if the broker knows it, and then finds out whether this user may write. An old broker can refuse the
+    /// version, hang up, or say nothing at all. So this comes after a connection that worked, and is no fault.
+    /// </summary>
+    private static async Task<MqttSettings> TryVersion5Async(MqttSettings settings)
+    {
+        var newer = settings with { IsVersion5 = true, ConnectLimit = TimeSpan.FromSeconds(5) };
+        using var client = new MqttClientFactory().CreateMqttClient();
+        try
+        {
+            await newer.ConnectAsync(client, isTry: true, default);
+        }
+        catch (Exception e) when (e is MonitorException or MqttProtocolViolationException)
+        {
+            return settings;
+        }
+
+        try
+        {
+            // Empty and not kept, so nobody takes them for news. They only show whether this user may write there.
+            await newer.SendAsync(client, $"{settings.Topic}/setup", "", false, default);
+            var hasHomeAssistant = await MqttSettings.TrySendAsync(client, settings.DiscoveryTopic(0), "", false, default);
+            await client.DisconnectAsync();
+            return settings with { IsVersion5 = true, HasHomeAssistant = hasHomeAssistant };
+        }
+        catch (Exception e) when (e is MqttCommunicationException or OperationCanceledException)
+        {
+            throw new MonitorException($"The connection to {settings.Host} broke at the first message. {e.Message}");
+        }
     }
 }

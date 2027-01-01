@@ -28,6 +28,7 @@ The broker has the newest state of each board at any time. Home Assistant shows 
 | The computer of the monitor loses its power | The broker notices it | The broker tells everyone that the monitor is offline. |
 | A recording is in trouble for so long that the owner gets a message | The monitor sends its alert | The state has the same text, until the trouble is over. |
 | The broker restarts without its memory | The monitor connects again | Send everything again. |
+| The broker begins to refuse the messages | The monitor sends the state | Say on the page which topics to allow, and try again. |
 | The next recording has other inputs | The first sample arrives | Home Assistant has the new inputs, and not the old ones. |
 
 ## Limits

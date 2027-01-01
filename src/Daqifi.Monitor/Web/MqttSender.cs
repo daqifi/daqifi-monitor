@@ -163,7 +163,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
 
             if (settings.IsLeaving)
             {
-                await SendAsync(client, settings.StatusTopic, "", true, ct);
+                await settings.SendAsync(client, settings.StatusTopic, "", true, ct);
                 return;
             }
         }
@@ -185,7 +185,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         // Last, so that the broker never calls a state from before the connection a new one.
         if (!_isAnnounced)
         {
-            await SendAsync(client, settings.StatusTopic, "online", true, ct);
+            await settings.SendAsync(client, settings.StatusTopic, "online", true, ct);
             _isAnnounced = true;
         }
     }
@@ -200,7 +200,11 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         // Without the inputs there is none: it would take them out of Home Assistant.
         if (known is not null && Describe(settings, station, view, known) is var description && _described.GetValueOrDefault(station.Id) != description)
         {
-            await SendAsync(client, settings.DiscoveryTopic(station.Id), description, true, ct);
+            if (settings.HasHomeAssistant)
+            {
+                await settings.SendAsync(client, settings.DiscoveryTopic(station.Id), description, true, ct);
+            }
+
             _described[station.Id] = description;
         }
 
@@ -209,14 +213,14 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         var now = time.GetUtcNow();
         if (!_states.TryGetValue(station.Id, out var sent) || sent.State != state || (now - sent.At).Duration() >= _stateAtLeast)
         {
-            await SendAsync(client, topic, state, true, ct);
+            await settings.SendAsync(client, topic, state, true, ct);
             _states[station.Id] = (state, now);
         }
 
         if (values is not null)
         {
             // Not kept by the broker: who comes later must not take it for a new one.
-            await SendAsync(client, topic + "/values", JsonSerializer.Serialize(values, _json), false, ct);
+            await settings.SendAsync(client, topic + "/values", JsonSerializer.Serialize(values, _json), false, ct);
         }
     }
 
@@ -381,18 +385,15 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
     }
 
-    /// <summary>An empty message takes what the broker kept away.</summary>
+    /// <summary>An empty message takes what the broker kept away. If the broker refuses it, the monitor tries again later.</summary>
     private static async Task ForgetAsync(IMqttClient client, MqttSettings settings, int board, CancellationToken ct)
     {
-        await SendAsync(client, settings.DiscoveryTopic(board), "", true, ct);
-        await SendAsync(client, settings.BoardTopic(board), "", true, ct);
-    }
+        if (settings.HasHomeAssistant)
+        {
+            await settings.SendAsync(client, settings.DiscoveryTopic(board), "", true, ct);
+        }
 
-    private static async Task SendAsync(IMqttClient client, string topic, string content, bool isKept, CancellationToken ct)
-    {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(10));
-        await client.PublishStringAsync(topic, content, MqttQualityOfServiceLevel.AtLeastOnce, isKept, limit.Token);
+        await settings.SendAsync(client, settings.BoardTopic(board), "", true, ct);
     }
 
     /// <summary>A broker sends the last will only if the connection breaks, and not after a proper end.</summary>
@@ -406,7 +407,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         try
         {
             using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await SendAsync(client, settings.StatusTopic, "offline", true, patience.Token);
+            await settings.SendAsync(client, settings.StatusTopic, "offline", true, patience.Token);
             await client.DisconnectAsync(cancellationToken: patience.Token);
         }
         catch (Exception)

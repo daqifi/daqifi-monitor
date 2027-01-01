@@ -6,6 +6,7 @@ using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
+using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
 
@@ -22,6 +23,8 @@ public sealed class MqttTests : IAsyncLifetime
     private readonly ConcurrentQueue<(string Topic, string Text, bool IsKept)> _messages = new();
     private readonly ConcurrentQueue<string> _subscriptions = new();
     private Func<string, Task> _whenItArrives = _ => Task.CompletedTask;
+    private volatile Func<string, bool> _isRefused = _ => false;
+    private volatile bool _isOld;
     private MqttServer _broker = null!;
     private WebApplication _app = null!;
 
@@ -219,9 +222,8 @@ public sealed class MqttTests : IAsyncLifetime
         await _app.DisposeAsync();
         await StartAsync();
 
-        await TestSetup.Eventually(() => !File.Exists(SettingsPath));
+        await TestSetup.Eventually(() => !File.Exists(SettingsPath) && View.Host is null);
         Assert.Empty(await _broker.GetRetainedMessagesAsync());
-        Assert.Null(View.Host);
     }
 
     [Fact(DisplayName = "INV-138: A broker that the owner sets up while the monitor still leaves the old one is kept")]
@@ -252,6 +254,79 @@ public sealed class MqttTests : IAsyncLifetime
         _whenItArrives = _ => Task.CompletedTask;
         await RestartAsync();
         Assert.Equal("online", Kept(next.StatusTopic));
+    }
+
+    [Fact(DisplayName = "INV-138: A broker that refuses the messages is no broker that works, and the setup says what to allow")]
+    public async Task A_broker_that_refuses_the_messages_is_named_in_the_setup()
+    {
+        _isRefused = _ => true;
+
+        var fault = await Assert.ThrowsAsync<MonitorException>(() => SetUpAsync());
+
+        Assert.Contains("write to daqifi-monitor/#", fault.Message);
+        Assert.False(File.Exists(SettingsPath));
+    }
+
+    [Fact(DisplayName = "INV-138, INV-143: A broker without a right for Home Assistant gets the state, and the setup says so")]
+    public async Task A_broker_without_a_right_for_Home_Assistant_gets_the_state()
+    {
+        _isRefused = topic => topic.StartsWith(MqttSettings.HomeAssistant, StringComparison.Ordinal);
+
+        Assert.Contains("will not find the boards", await SetUpAsync());
+        await RestartAsync();
+
+        await TestSetup.Eventually(() => View is { IsConnected: true, Problem: null } && Kept(Settings.BoardTopic(1)) is not null);
+        Assert.Null(Kept(Settings.DiscoveryTopic(1)));
+    }
+
+    [Fact(DisplayName = "INV-143: The page says when the broker begins to refuse the messages, and the boards leave the broker when it allows them again")]
+    public async Task The_page_says_when_the_broker_refuses_the_messages()
+    {
+        await ConnectAsync();
+        _isRefused = _ => true;
+
+        await TestSetup.Eventually(() => View is { IsConnected: false, Problem: { } problem } && problem.Contains("refuses the messages", StringComparison.Ordinal));
+
+        await MqttSetup.RunAsync(new MonitorOptions { DataFolder = _folder }, new StringReader("\n"), new StringWriter());
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        await StartAsync();
+        await TestSetup.Eventually(() => View.Problem?.Contains("refuses the messages", StringComparison.Ordinal) == true);
+        Assert.NotEmpty(await _broker.GetRetainedMessagesAsync());
+        Assert.True(Settings.IsLeaving);
+
+        _isRefused = _ => false;
+        await TestSetup.Eventually(() => !File.Exists(SettingsPath) && View.Host is null);
+        Assert.Empty(await _broker.GetRetainedMessagesAsync());
+    }
+
+    [Fact(DisplayName = "INV-142, INV-143: A removed board that the broker refuses to forget goes when it allows it again")]
+    public async Task A_removed_board_goes_when_the_broker_allows_it_again()
+    {
+        await ConnectAsync();
+        await using var other = new SimulatedBoard { SerialNumber = 99 };
+        var added = await Fleet.AddAsync("127.0.0.1", other.Port, "Other", default);
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is not null && Kept(Settings.BoardTopic(added.Id)) is not null);
+
+        _isRefused = topic => topic.StartsWith(MqttSettings.HomeAssistant, StringComparison.Ordinal);
+        await Fleet.RemoveAsync(added, default);
+        await TestSetup.Eventually(() => View.Problem?.Contains("homeassistant/#", StringComparison.Ordinal) == true);
+        Assert.NotNull(Kept(Settings.DiscoveryTopic(added.Id)));
+
+        _isRefused = _ => false;
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is null && Kept(Settings.BoardTopic(added.Id)) is null);
+        await TestSetup.Eventually(() => View is { IsConnected: true, Problem: null });
+    }
+
+    [Fact(DisplayName = "INV-138: A broker that knows only version 3.1.1 works too")]
+    public async Task A_broker_that_knows_only_the_older_version_works()
+    {
+        _isOld = true;
+
+        await ConnectAsync();
+
+        Assert.False(Settings.IsVersion5);
+        Assert.Equal("online", Kept(Settings.StatusTopic));
     }
 
     [Theory(DisplayName = "INV-143: Broken settings do not end the monitor")]
@@ -318,11 +393,18 @@ public sealed class MqttTests : IAsyncLifetime
             .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointBoundIPV6Address(IPAddress.None).WithDefaultEndpointPort(_port).Build());
         _broker.ValidatingConnectionAsync += c =>
         {
-            c.ReasonCode = c is { UserName: "monitor", Password: Password } ? MqttConnectReasonCode.Success : MqttConnectReasonCode.BadUserNameOrPassword;
+            c.ReasonCode = _isOld && c.ProtocolVersion == MqttProtocolVersion.V500 ? MqttConnectReasonCode.UnsupportedProtocolVersion : c is { UserName: "monitor", Password: Password } ? MqttConnectReasonCode.Success : MqttConnectReasonCode.BadUserNameOrPassword;
             return Task.CompletedTask;
         };
         _broker.InterceptingPublishAsync += p =>
         {
+            if (_isRefused(p.ApplicationMessage.Topic))
+            {
+                p.ProcessPublish = false;
+                p.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized;
+                return Task.CompletedTask;
+            }
+
             _messages.Enqueue((p.ApplicationMessage.Topic, p.ApplicationMessage.ConvertPayloadToString() ?? "", p.ApplicationMessage.Retain));
             return _whenItArrives(p.ApplicationMessage.Topic);
         };
