@@ -215,6 +215,37 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.True(line.Took > 2 * sender.GiveUpAfter, $"It took {line.Took}.");
     }
 
+    [Fact(DisplayName = "INV-047, INV-052: A file that another program holds ends neither the reports nor the transfers")]
+    public async Task A_file_that_another_program_holds_ends_neither_the_reports_nor_the_transfers()
+    {
+        await RecordAsync();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(new HeldTwice()),
+            TimeSpan.FromMilliseconds(100), NullLogger<WebSender>.Instance);
+
+        await sender.StartAsync(default);
+
+        await UntilAsync(() => Library.List().Count == 1);
+        Assert.False(sender.ExecuteTask!.IsCompleted);
+        await sender.StopAsync(default);
+    }
+
+    /// <summary>Fails the first report and the first transfer as Windows does while a virus scanner has the file.</summary>
+    private sealed class HeldTwice() : DelegatingHandler(new HttpClientHandler())
+    {
+        private readonly HashSet<HttpMethod> _failed = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            lock (_failed)
+            {
+                return _failed.Add(request.Method)
+                    ? throw new UnauthorizedAccessException("Access to the path is denied.")
+                    : base.SendAsync(request, cancellationToken);
+            }
+        }
+    }
+
     [Fact(DisplayName = "INV-054, INV-056: Without a login there is nothing to see, and the logout ends it")]
     public async Task Without_a_login_there_is_nothing_to_see_and_the_logout_ends_it()
     {

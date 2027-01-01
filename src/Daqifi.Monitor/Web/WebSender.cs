@@ -107,13 +107,14 @@ public sealed class WebSender(
             await action();
             _wasRefused = false;
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or JsonException or TimeoutException
-                                      or OperationCanceledException && !ct.IsCancellationRequested)
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
+            // Every fault, because nobody sees the end of these loops: a virus scanner that holds a file for a moment would
+            // end the reports until the next start of the monitor.
             // Once, and not each minute of a night without internet.
             if (!_wasRefused)
             {
-                log.LogWarning("The web version could not be reached: {Reason}", e.Message);
+                log.LogWarning("The web version did not get everything, and the monitor tries again: {Reason}", e.Message);
             }
 
             _wasRefused = true;
