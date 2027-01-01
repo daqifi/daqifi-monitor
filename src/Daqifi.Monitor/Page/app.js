@@ -65,7 +65,8 @@ async function refresh() {
     let answer = await fetch('api/fleet');
     const boards = answer.ok ? await answer.json() : [];
     const board = Number(address ?? shown ?? boards[0]?.id);
-    if (answer.ok) answer = await fetch(`at/${board}/api/state`);
+    const before = shown === board ? state : null;
+    if (answer.ok) answer = await fetch(`at/${board}/api/state`, { headers: before?.recordingsMark ? { 'X-DAQiFi-Recordings': before.recordingsMark } : {} });
     if (answer.status === 404) {
       // Another page has removed this board. The next one must not take its place without a word.
       if (address !== chosenBoard()) return;
@@ -87,6 +88,8 @@ async function refresh() {
     }
     if (!answer.ok) throw new Error();
     const news = await answer.json();
+    // The monitor leaves out a list that the page has already.
+    news.recordings ??= before.recordings;
     // The owner can have chosen another board since the question.
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];

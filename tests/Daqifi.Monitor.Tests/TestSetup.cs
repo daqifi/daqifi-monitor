@@ -165,9 +165,10 @@ internal sealed class TestSetup : IAsyncDisposable
         }
     }
 
+    /// <summary>Half a minute, because a busy computer of GitHub needed more than 5 seconds for what takes a moment here.</summary>
     public static async Task Eventually(Func<bool> isTrue)
     {
-        for (var i = 0; i < 500 && !isTrue(); i++)
+        for (var i = 0; i < 3000 && !isTrue(); i++)
         {
             await Task.Delay(10);
         }
