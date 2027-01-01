@@ -171,6 +171,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
     private bool _isStopCertain;
+
+    /// <summary>Whether the owner has heard that the last stop did not reach the board, and not yet that it stopped.</summary>
+    private bool _owesStop;
     private volatile bool _isRetired;
 
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
@@ -627,9 +630,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             catch (MonitorException)
             {
                 _isStopCertain = false;
-                if (_live is { IsBoardStopped: false } live)
+                if (_live is { IsBoardStopped: false })
                 {
-                    live.OwesStop |= isRunning;
+                    _owesStop |= isRunning;
                     if (isRunning && _saved.Current is not { IsInDoubt: true })
                     {
                         Note(StopNotReached, isProblem: true);
@@ -668,6 +671,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             catch (Exception e) when (isRunning && IsExpected(e))
             {
                 // A recording that came straight here has ended without the board.
+                _owesStop = _saved.Current is not null;
                 Note(_saved.Current is null ? Stopped : StopNotReached,
                     isProblem: _saved.Current is not null);
                 throw;
@@ -769,6 +773,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             if (_saved.Plan is null)
             {
+                if (!status.Recording)
+                {
+                    NoteLateStop();
+                }
+
                 // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
                 if (current is not null
                     || (!status.Recording && _saved.ToCollect.Any(_copier.IsDue)))
@@ -777,6 +786,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     {
                         await EndFileAsync(board, ct);
                         Note(Stopped);
+                        _owesStop = false;
                     }
 
                     await CollectAsync(board, retryBroken: false, ct);
@@ -1293,8 +1303,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             _log.LogWarning("The stop did not reach the board: {Message}", OneLine(e.Message));
         }
 
-        if (live is { IsBoardStopped: true, OwesStop: true })
+        if (live.IsBoardStopped)
         {
+            NoteLateStop();
+        }
+    }
+
+    private void NoteLateStop()
+    {
+        if (_owesStop)
+        {
+            _owesStop = false;
             Note(Stopped);
         }
     }
@@ -1528,6 +1547,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         Change(s => s with { Plan = null });
+        _owesStop = false;
         return true;
     }
 

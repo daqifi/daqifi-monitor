@@ -568,8 +568,10 @@ public sealed class MonitorEngineTests
         Assert.False(setup.Board.Streaming);
     }
 
-    [Fact(DisplayName = "INV-032, INV-154: When the disk is full and the stop does not reach the board, the page says so, and the next look stops it")]
-    public async Task A_stop_that_does_not_reach_the_board_is_not_called_one()
+    [Theory(DisplayName = "INV-032, INV-154: When the disk is full and the stop does not reach the board, the page says so, and says when it stopped")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_that_does_not_reach_the_board_is_not_called_one(bool hasRoomFirst)
     {
         var (setup, _, makeRoom) = await FillDiskAsync();
         await using var _ = setup;
@@ -581,13 +583,25 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
 
-        // The disk is still full.
+        if (hasRoomFirst)
+        {
+            makeRoom();
+            await setup.PassAsync(_minute);
+            Assert.True(setup.Board.Streaming);
+            Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        }
+
         setup.Opening = () => { };
         await setup.PassAsync(_minute);
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
-        makeRoom();
+        if (!hasRoomFirst)
+        {
+            makeRoom();
+        }
+
         await setup.PassAsync(_minute);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
         Assert.Single(setup.Library.List());
     }
 
