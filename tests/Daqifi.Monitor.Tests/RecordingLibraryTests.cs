@@ -137,6 +137,19 @@ public sealed class RecordingLibraryTests
         Assert.Equal("13 samples are missing.", library.Look().Recordings[2].Health!.Text);
         Assert.NotEqual(third.Mark, library.Look().Mark);
 
+        // Another program holds a file for a moment. On Linux and Mac nothing can lock it, so its text is cut off instead.
+        var info = library.PathOf("c.bin") + ".info.json";
+        var text = File.ReadAllText(info);
+        File.WriteAllText(info, text[..10]);
+        Age("c.bin");
+        var partial = library.Look();
+        Assert.Equal(["b.bin", "a.bin"], partial.Recordings.Select(r => r.Name));
+        Assert.Equal(partial.Mark, library.Look().Mark);
+        File.WriteAllText(info, text);
+        File.SetLastWriteTimeUtc(info, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(writes - 1));
+        Assert.Equal(3, library.Look().Recordings.Count);
+        Assert.NotEqual(partial.Mark, library.Look().Mark);
+
         // The owner deletes a file by hand.
         File.Delete(library.PathOf("b.bin"));
         Assert.Equal(["c.bin", "a.bin"], library.Look().Recordings.Select(r => r.Name));
