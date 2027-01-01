@@ -136,6 +136,18 @@ Over WiFi, a second real board answered the same questions (30 looks at each rat
 
 Not checked: a restart of a computer with a real board. When the numbers don't fit, the monitor asks the owner as before.
 
+## Values for Prometheus and Grafana
+
+On 2027-01-01, on Linux, with the simulated board and the real programs in containers (Prometheus 3.17.0, Grafana 13.4.1):
+
+- `promtool` accepted the format and the example configuration. Prometheus read the monitor every 15 seconds with the token.
+- The dashboard showed the state, the battery and the voltages of a recording that came straight to the computer. Its rate was 10 samples per second, as chosen.
+- After a change to a recording on the card, the voltages were gone and the state stayed.
+
+From the firmware source, version 3.10.0: the board answers only some questions during a stream. They carry `SCPI_TAG_STREAM_OK` in `SCPIInterface.c`, and `MEASure:VOLTage:DC?` does not. So there is no voltage during a recording to the card.
+
+Not checked: a real board, Prometheus on another computer, and the firewall of Windows.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
