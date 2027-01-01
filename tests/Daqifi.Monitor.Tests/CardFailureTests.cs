@@ -1,3 +1,4 @@
+using System.Text;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 
@@ -350,6 +351,28 @@ public sealed class CardFailureTests
 
         Assert.False(written!.CanWrite);
         Assert.Equal(6001, (await setup.Library.GetPreviewAsync(Assert.Single(setup.Library.List()), default)).Rows);
+    }
+
+    [Theory(DisplayName = "INV-075, INV-076: When something else comes between the samples, what arrived stays and the next file starts")]
+    [InlineData("**ERROR: -200,\"Execution error\"\r\n")]
+    [InlineData("**")]
+    [InlineData("\0\0\0")]
+    public async Task When_something_else_comes_between_the_samples_the_next_file_starts(string something)
+    {
+        await using var setup = await RecordingAsync(isUsb: true, TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        setup.Board.BetweenSamples = Encoding.ASCII.GetBytes(something);
+        await setup.PassAsync(_minute);
+        await Task.Delay(100);
+
+        await setup.PassMinutesAsync(2);
+
+        Assert.True(setup.Engine.View().Current!.IsLive);
+        Assert.InRange(setup.Engine.View().LiveRows!.Value, 601, 1801);
+        var first = Assert.Single(setup.Library.List());
+        Assert.InRange((await setup.Library.GetPreviewAsync(first, default)).Rows, 6001, 7801);
+        Assert.Equal(HealthState.Gaps, first.Health!.State);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("samples stopped coming", StringComparison.Ordinal));
     }
 
     [Fact(DisplayName = "INV-075: A restart of the monitor keeps what arrived")]
