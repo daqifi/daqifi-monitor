@@ -12,6 +12,7 @@ public sealed record MonitorOptions
           --data <folder>    Where recordings and settings are kept ("DAQiFi Monitor" in your home folder)
           --alerts           Ask for a webhook address, for example of Slack, and send a message there when
                              a recording is in trouble
+          --influx           Ask for an InfluxDB, and send the samples of each finished recording there
           --demo             Use a simulated board and a folder of its own
 
         The web version, on a server:
@@ -34,6 +35,7 @@ public sealed record MonitorOptions
     public string? DataFolder { get; init; }
     public bool Demo { get; init; }
     public bool AlertSetup { get; init; }
+    public bool InfluxSetup { get; init; }
     public bool Web { get; init; }
     public bool WebSetup { get; init; }
     public string? PublicName { get; init; }
@@ -67,6 +69,9 @@ public sealed record MonitorOptions
                     break;
                 case "--alerts":
                     options = options with { AlertSetup = true };
+                    break;
+                case "--influx":
+                    options = options with { InfluxSetup = true };
                     break;
                 case "--web":
                     options = options with { Web = true };

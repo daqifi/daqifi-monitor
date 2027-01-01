@@ -52,6 +52,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 
     public int RateHz { get; init; }
 
+    /// <summary>The time of its first sample, by the count of the board. Null: the board did not tell it, and the start was a little before it.</summary>
+    public DateTimeOffset? FirstSampleAt { get; init; }
+
     /// <summary>Whether it comes straight to this computer, and not to the card.</summary>
     public bool IsLive { get; init; }
 

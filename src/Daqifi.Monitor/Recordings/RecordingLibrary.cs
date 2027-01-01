@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.IO.Hashing;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Daqifi.Monitor.Boards;
@@ -19,6 +21,13 @@ public sealed record RecordingInfo
     public string? Label { get; init; }
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset DownloadedAt { get; init; }
+
+    /// <summary>The time of the first sample. Null: only the time of the start is known, or nothing for a later file of a recording.</summary>
+    public DateTimeOffset? FirstSampleAt { get; init; }
+
+    /// <summary>The best that is known for the time of the first sample.</summary>
+    [JsonIgnore]
+    public DateTimeOffset? SamplesFrom => FirstSampleAt ?? StartedAt;
 
     /// <summary>The recording that this file is a part of, by the name of its first file. Null for a file that another program made.</summary>
     public string? Recording { get; init; }
@@ -56,7 +65,10 @@ public enum HealthState
 public sealed record RecordingHealth(HealthState State, string? Text = null);
 
 /// <summary>What the monitor knows of a recording before its files come: who asked for it, and how it went.</summary>
-public sealed record RecordingOrigin(string Recording, int RateHz, string? Label, DateTimeOffset? StartedAt, long? Counted, IReadOnlyList<string> Faults);
+public sealed record RecordingOrigin(string Recording, int RateHz, string? Label, DateTimeOffset? StartedAt, long? Counted, IReadOnlyList<string> Faults)
+{
+    public DateTimeOffset? FirstSampleAt { get; init; }
+}
 
 /// <summary>The part of the board state that turns the raw numbers of a file into volts.</summary>
 public sealed record BoardScaling(
@@ -100,6 +112,10 @@ public sealed record BoardScaling(
         return FullScale == 0 ? null : (raw / (double)FullScale * Of(Range, 1) * Of(CalM, 1) * Of(InternalM, 1)) + Of(CalB, 0);
     }
 }
+
+/// <summary>One moment of a recording.</summary>
+/// <param name="Digital">One bit for each of the digital inputs. Null: the file has none.</param>
+public sealed record Sample(DateTimeOffset At, IReadOnlyList<(int Input, double Volts)> Volts, uint? Digital, int DigitalInputs);
 
 public sealed record PreviewSeries(string Name, double?[] Low, double?[] High);
 
@@ -215,6 +231,7 @@ public sealed partial class RecordingLibrary
                 Crc32 = result.Crc32.ToString("X8", CultureInfo.InvariantCulture),
                 Label = origin?.Label,
                 StartedAt = origin?.StartedAt ?? DateFromName(name),
+                FirstSampleAt = origin?.FirstSampleAt,
                 DownloadedAt = now,
                 // A file that version 0.1.1 started has no rate, and without it there is no check.
                 Recording = origin is { RateHz: > 0 } ? origin.Recording : null,
@@ -296,7 +313,7 @@ public sealed partial class RecordingLibrary
         return PathOf(info.Name) + LiveEnd;
     }
 
-    public RecordingInfo? FinishLive(string name, string? fault)
+    public RecordingInfo? FinishLive(string name, string? fault, DateTimeOffset? firstSampleAt = null)
     {
         var live = PathOf(name) + LiveEnd;
         if (!File.Exists(live) || ReadInfo(InfoPathOf(name)) is not { } info)
@@ -315,6 +332,7 @@ public sealed partial class RecordingLibrary
         {
             Size = new FileInfo(live).Length,
             Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
+            FirstSampleAt = firstSampleAt?.ToOffset(info.StartedAt?.Offset ?? TimeSpan.Zero),
             Faults = fault is null ? info.Faults : [.. info.Faults, fault],
         };
         lock (_pairs)
@@ -382,7 +400,114 @@ public sealed partial class RecordingLibrary
             SetHealth(part, health);
         }
 
+        await PlacePartsAsync(recording, ct);
         return health;
+    }
+
+    /// <summary>
+    /// Finds the time of the first sample of each later file, from the stamps at the end of the file before it and at its
+    /// own start. The clock of the board goes on between two files, also if samples are lost there.
+    /// </summary>
+    public async Task PlacePartsAsync(string recording, CancellationToken ct)
+    {
+        var parts = List().Where(i => i.Recording == recording).OrderBy(PartOf).ToList();
+        for (var i = 1; i < parts.Count; i++)
+        {
+            var (before, part) = (parts[i - 1], parts[i]);
+            if (part.SamplesFrom is not null)
+            {
+                continue;
+            }
+
+            if (before.SamplesFrom is not { } from || PartOf(part) != PartOf(before) + 1)
+            {
+                return;
+            }
+
+            try
+            {
+                await using var file = OpenFile(before);
+                var session = await ParseAsync(before, file, ct);
+                DateTime? first = null, last = null;
+                await foreach (var entry in session.Samples.WithCancellation(ct))
+                {
+                    first ??= entry.Timestamp;
+                    last = entry.Timestamp;
+                }
+
+                if (session.TimestampFrequencyHz == 0 || last is null || FirstStampOf(before) is not { } start || FirstStampOf(part) is not { } next)
+                {
+                    return;
+                }
+
+                var length = last.Value - first!.Value;
+                var end = unchecked(start + (uint)(ulong)(length.TotalSeconds * session.TimestampFrequencyHz));
+                var pause = TimeSpan.FromSeconds(unchecked(next - end) / (double)session.TimestampFrequencyHz);
+                parts[i] = part with { FirstSampleAt = from + length + pause };
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // The check has said already that it can't be read.
+                return;
+            }
+
+            lock (_pairs)
+            {
+                if (Find(part.Name) is { } now && now.IsSameFileAs(part))
+                {
+                    SaveInfo(now with { FirstSampleAt = parts[i].FirstSampleAt });
+                }
+            }
+        }
+    }
+
+    /// <summary>0 for the first file of a recording, 1 for log_…-1.bin, and so on.</summary>
+    private static int PartOf(RecordingInfo info) =>
+        info.Name.EndsWith(info.Recording!, StringComparison.Ordinal) ? 0
+        : PartNumber().Match(info.Name) is { Success: true } match ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)
+        : 0;
+
+    /// <summary>The stamp of the first sample, as the board wrote it.</summary>
+    private uint? FirstStampOf(RecordingInfo info)
+    {
+        using var file = OpenFile(info);
+        while (file.Position < file.Length)
+        {
+            var message = DaqifiOutMessage.Parser.ParseDelimitedFrom(file);
+            if (message.MsgTimeStamp != 0 && (message.AnalogInData.Count > 0 || message.DigitalData.Length > 0))
+            {
+                return message.MsgTimeStamp;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The samples of a file with their times.</summary>
+    public async IAsyncEnumerable<Sample> ReadAsync(RecordingInfo info, [EnumeratorCancellation] CancellationToken ct)
+    {
+        await using var file = OpenFile(info);
+        var session = await ParseAsync(info, file, ct);
+        if (!session.RawAdcCodesScaled)
+        {
+            throw new InvalidDataException("Its numbers can't be turned into volts.");
+        }
+
+        var from = info.SamplesFrom ?? throw new InvalidDataException("Its time is not known.");
+        var inputs = session.AnalogChannelNumbers;
+        var digitalInputs = info.Scaling?.DigitalPorts ?? 0;
+        await foreach (var entry in session.Samples.WithCancellation(ct))
+        {
+            var analog = new (int, double)[entry.AnalogValues.Count];
+            for (var i = 0; i < analog.Length; i++)
+            {
+                var place = entry.AnalogChannelNumbers is { } places && i < places.Count ? places[i] : i;
+                analog[i] = (inputs is not null && place < inputs.Count ? inputs[place] : place, entry.AnalogValues[i]);
+            }
+
+            // Not by the local time itself: an hour of it comes twice in autumn.
+            yield return new Sample(from + (entry.Timestamp - from.DateTime), analog, entry.HasDigitalData ? entry.DigitalData : null, digitalInputs);
+        }
     }
 
     /// <summary>The next check looks at this recording again, because more of it is known now.</summary>
@@ -468,7 +593,7 @@ public sealed partial class RecordingLibrary
             writer,
             new CsvExportOptions
             {
-                UseRelativeTime = info.StartedAt is null,
+                UseRelativeTime = info.SamplesFrom is null,
                 ColumnHeader = (channel, unit) => unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
             },
             cancellationToken: ct);
@@ -552,7 +677,7 @@ public sealed partial class RecordingLibrary
             info.Name,
             new SdCardParseOptions
             {
-                SessionStartTime = info.StartedAt?.DateTime,
+                SessionStartTime = info.SamplesFrom?.DateTime,
                 ConfigurationOverride = info.Scaling?.ToConfiguration(),
             },
             ct);
@@ -598,4 +723,7 @@ public sealed partial class RecordingLibrary
 
     [GeneratedRegex(@"^log_(\d{8}_\d{6})\.bin$", RegexOptions.IgnoreCase)]
     private static partial Regex DatedName();
+
+    [GeneratedRegex(@"-(\d{1,6})\.bin$", RegexOptions.IgnoreCase)]
+    private static partial Regex PartNumber();
 }

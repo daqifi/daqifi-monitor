@@ -34,6 +34,12 @@ try
         return 0;
     }
 
+    if (options.InfluxSetup)
+    {
+        await InfluxSetup.RunAsync(options, Console.In, Console.Out);
+        return 0;
+    }
+
     if (options.LinkTo is not null)
     {
         WebApp.Link(options, Console.In, Console.Out);

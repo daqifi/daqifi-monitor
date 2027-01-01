@@ -148,6 +148,17 @@ From the firmware source, version 3.10.0: the board answers only some questions 
 
 Not checked: a real board, Prometheus on another computer, and the firewall of Windows.
 
+## Samples in InfluxDB
+
+On 2027-01-01, on Linux, with the simulated board and the real programs in containers (InfluxDB 2, Grafana 13.4.1):
+
+- The setup refused a wrong token and kept nothing. InfluxDB answered 401, 403 or 404 to a wrong token, a token without the right to write, and a bucket that does not exist. The setup left no point in the bucket.
+- Two files from the card with 36,000 samples each and a recording to the computer came into the bucket: 74,004 points for each analog input. After the list of sent files was deleted, the monitor sent them again, and the number stayed the same.
+- InfluxDB answered 422 to samples older than the bucket keeps them, and took the others of the same request.
+- The dashboard showed the voltages and digital inputs of these files.
+
+Not checked: a real board, InfluxDB Cloud, InfluxDB 3, and how well the time of the first sample fits a signal with a known time.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
