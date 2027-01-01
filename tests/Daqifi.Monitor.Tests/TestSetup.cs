@@ -104,7 +104,8 @@ internal sealed class TestSetup : IAsyncDisposable
     public RecordingLibrary Library { get; private set; }
     public MonitorEngine Engine { get; private set; }
 
-    public static RecordingPlan Plan(int? collectEvery = 60) => new() { Channels = [0, 5], RateHz = 10, CollectEveryMinutes = collectEvery, Label = "Greenhouse" };
+    /// <summary>With the choice to go on after a restart of the computer, so that the tests reach the checks behind it.</summary>
+    public static RecordingPlan Plan(int? collectEvery = 60) => new() { Channels = [0, 5], RateHz = 10, CollectEveryMinutes = collectEvery, Label = "Greenhouse", GoesOnAfterRestart = true };
 
     /// <summary>The monitor starts again: only what is on the disk is left.</summary>
     public void Restart()

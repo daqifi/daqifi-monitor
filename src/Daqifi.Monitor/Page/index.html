@@ -84,6 +84,10 @@
       <label>Name (optional)
         <input id="label" maxlength="80" placeholder="Greenhouse, week 1" autocomplete="off">
       </label>
+      <div id="restart-choice">
+        <label class="check"><input id="goes-on" type="checkbox" aria-describedby="goes-on-text"> Go on by itself after a restart of this computer (Linux only)</label>
+        <p id="goes-on-text" class="quiet">If this is off, the board records on after a restart, but nothing is collected until you decide on this page. If it is on, the monitor trusts the clock of the computer. In a rare case, with a wrong clock, it can stop the recording of another program, and that program then loses the samples that follow.</p>
+      </div>
       <p id="estimate" class="quiet"></p>
       <button id="start" class="primary" type="submit">Start recording</button>
       <p id="start-answer" class="notice problem" role="alert" hidden></p>

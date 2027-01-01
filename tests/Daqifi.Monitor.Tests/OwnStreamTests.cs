@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -406,6 +407,47 @@ public class OwnStreamTests
 
         Assert.True(setup.Engine.View().Current!.IsInDoubt);
         Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+    }
+
+    [Theory(DisplayName = "INV-124: Without the choice of the owner, nothing ends a recording after a restart of the computer")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Without_the_choice_nothing_ends_a_recording_after_a_restart(bool isOldPlan)
+    {
+        foreach (var what in new[] { "collection", "stop", "collect now" })
+        {
+            await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan() with { GoesOnAfterRestart = false });
+            setup.Engine.Dispose();
+            if (isOldPlan)
+            {
+                var state = JsonNode.Parse(await File.ReadAllTextAsync(setup.StatePath))!;
+                Assert.True(state["plan"]!.AsObject().Remove("goesOnAfterRestart"));
+                Assert.True(state["current"]!.AsObject().Remove("goesOnAfterRestart"));
+                await File.WriteAllTextAsync(setup.StatePath, state.ToJsonString());
+            }
+
+            setup.Time.Pass(2 * _hour);
+            setup.Time.RestartComputer();
+            setup.Restart();
+            if (what == "collection")
+            {
+                var before = setup.Board.Commands.Count;
+                await setup.PassAsync(TimeSpan.Zero);
+                await setup.PassAsync(_hour);
+
+                Assert.True(setup.Board.Streaming);
+                Assert.True(setup.Engine.View().Current!.IsInDoubt);
+                Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+            }
+            else
+            {
+                await AssertNothingEndsItAsync(setup, stops: what == "stop");
+            }
+
+            await setup.Engine.StopAsync(default, isCertain: true);
+            await setup.PassAsync(TimeSpan.Zero);
+            Assert.Single(setup.Library.List());
+        }
     }
 
     [Theory(DisplayName = "INV-123: After 13 hours without a look and a restart, the clock proves nothing any more")]

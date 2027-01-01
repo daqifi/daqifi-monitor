@@ -53,12 +53,14 @@ storyline "Record and collect" {
       rate
       "collection interval"?
       label?
+      "goes on after a restart"?
     }
     event Recording Started @Recording {
       inputs
       rate
       "collection interval"?
       label?
+      "goes on after a restart"?
       file assigned
       time assigned
     }

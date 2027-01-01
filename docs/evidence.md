@@ -118,7 +118,7 @@ Not checked: two real boards on Windows, on Linux or over WiFi, a real search wh
 On 2027-01-01, from the source of firmware 3.10.0 and with the simulated board only:
 
 - The board tells the count of its own 42 MHz counter at the last sample, the counts between two samples and how many samples were due. No stream resets that counter, so these numbers show where a stream began (INV-123).
-- With them and the clock, the monitor knew its recording after a restart of the computer. It used the clock only while the system said that it follows a time server. Until then it asked the owner, and after that it went on. It left alone a recording that another program had started meanwhile, also exactly one turn of the counter later, and with a clock that was wrong by just that time.
+- If the owner chose it, the monitor knew its recording by them and the clock after a restart of the computer. Without that choice it asked the owner. It used the clock only while the system said that it follows a time server. Until then it asked the owner, and after that it went on. It left alone a recording that another program had started meanwhile, also exactly one turn of the counter later, and with a clock that was wrong by just that time.
 - A virtual computer with Ubuntu 24.04 really restarted during a recording. The simulated board ran outside it. The new version went on after the restart, and the version before it asked the owner. When another program replaced the recording during the restart, the new version left it alone.
 - By the source, the event register of the board misses a start over a running stream. The monitor does not use it.
 

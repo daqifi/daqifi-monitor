@@ -704,7 +704,9 @@ public sealed class MonitorEngine : IDisposable
         else if (clock is null)
         {
             // After a restart of the computer, only its clock tells how long that took. A wrong one can be right at a later look.
-            return IsUnproven("the computer restarted, and the starting stamp does not prove it together with a clock that follows a time server");
+            return IsUnproven(!current.GoesOnAfterRestart
+                ? "the computer restarted, and the owner has not allowed to go on alone then"
+                : "the computer restarted, and the starting stamp does not prove it together with a clock that follows a time server");
         }
 
         Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock } });
@@ -733,7 +735,7 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>
     /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
     /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
-    /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when it
+    /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when the owner allowed it, and when it
     /// followed a time server at both looks. Then that time is off by 32 s at most.
     /// </summary>
     private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
@@ -748,7 +750,7 @@ public sealed class MonitorEngine : IDisposable
         if (moment.Since(seenAt)?.Most is not { } passed)
         {
             clocks = 2 * _syncedWithin;
-            if (!moment.IsSynced || !seenAt.IsSynced)
+            if (!file.GoesOnAfterRestart || !moment.IsSynced || !seenAt.IsSynced)
             {
                 return null;
             }
@@ -1471,7 +1473,10 @@ public sealed class MonitorEngine : IDisposable
         var name = NewName("log", now);
 
         // Before the start: if the connection ends right after it, the file is still known.
-        var file = new StartedFile(name, now, plan.Label) { RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = CardInterface };
+        var file = new StartedFile(name, now, plan.Label)
+        {
+            RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = CardInterface, GoesOnAfterRestart = plan.GoesOnAfterRestart,
+        };
         Change(s => s with { Current = file });
         try
         {
