@@ -60,6 +60,8 @@ form p { margin: 0; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { border-top: 1px solid var(--line); padding: 12px 0; }
 li:first-child { border-top: 0; }
+/* The browser lays out a row only when it comes into view. The list can have thousands. */
+#recordings li { content-visibility: auto; contain-intrinsic-size: auto 130px; }
 #recordings li:last-child { padding-bottom: 0; }
 li strong { overflow-wrap: anywhere; }
 li p { margin: 0 0 8px; }

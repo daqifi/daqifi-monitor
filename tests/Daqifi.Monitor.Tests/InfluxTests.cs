@@ -181,6 +181,41 @@ public sealed class InfluxTests : IAsyncLifetime
         Assert.Equal(writes, _influx.Writes);
     }
 
+    [Fact(DisplayName = "INV-134, INV-137: When the database goes away between two files, the monitor remembers the first one")]
+    public async Task When_the_database_goes_away_the_monitor_remembers_the_first_file()
+    {
+        await FetchAsync(hoursAgo: 6);
+        await FetchAsync(hoursAgo: 3);
+        await SetUpAsync();
+
+        // Each file is two requests.
+        _influx.EndsAfter = _influx.Writes + 2;
+        await RestartAsync();
+        await TestSetup.Eventually(() => View.Problem is not null);
+        Assert.Equal(1, View.Waiting);
+        Assert.Equal(Library.List()[^1].Name, Assert.Single(PrivateFile.Read<SentFiles>(Path.Combine(_folder, "influx-sent.json"))!.Files).Name);
+
+        _influx.EndsAfter = int.MaxValue;
+        await SentAsync();
+        Assert.Equal(2 * 7200, _influx.Points.Count);
+    }
+
+    [Theory(DisplayName = "INV-134, INV-137: A broken entry in the list of sent files holds up nothing")]
+    [InlineData("""{"size":1,"crc32":"0"}""")]
+    [InlineData("null")]
+    public async Task A_broken_entry_in_the_list_of_sent_files_holds_up_nothing(string entry)
+    {
+        await FetchAsync(hoursAgo: 3);
+        await SetUpAsync();
+        var target = PrivateFile.Read<InfluxSettings>(SettingsPath)!.Target;
+        await File.WriteAllTextAsync(Path.Combine(_folder, "influx-sent.json"), $$"""{"target":"{{target}}","files":[{{entry}},{{entry}}]}""");
+        await RestartAsync();
+
+        await SentAsync();
+
+        Assert.Equal(7200, _influx.Points.Count);
+    }
+
     [Theory(DisplayName = "INV-133: Earlier recordings go there only if the owner says so")]
     [InlineData(true, 2)]
     [InlineData(false, 1)]
@@ -333,7 +368,7 @@ public sealed class InfluxTests : IAsyncLifetime
         View is { Waiting: 0, Problem: null } && File.Exists(Path.Combine(_folder, "influx-sent.json"))
         && Library.List().All(f => f.Recording is null || f.Health is not null)
         && Library.List().All(f => f.DownloadedAt < (PrivateFile.Read<InfluxSettings>(SettingsPath)!.From ?? default)
-                                   || PrivateFile.Read<SentFiles>(Path.Combine(_folder, "influx-sent.json"))!.Files.Any(s => s.Is(f))));
+                                   || PrivateFile.Read<SentFiles>(Path.Combine(_folder, "influx-sent.json"))!.Files.Any(s => s?.Is(f) == true)));
 
     /// <summary>A file of another program, with two hours at one sample a second.</summary>
     private async Task FetchAsync(int hoursAgo)

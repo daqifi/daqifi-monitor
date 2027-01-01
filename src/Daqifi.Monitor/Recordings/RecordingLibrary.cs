@@ -752,17 +752,30 @@ public sealed partial class RecordingLibrary
     public async Task<Preview> GetPreviewAsync(RecordingInfo info, CancellationToken ct)
     {
         var saved = PreviewPathOf(info);
-        if (File.Exists(saved))
+        try
         {
             await using var stream = File.OpenRead(saved);
-            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { } known)
+            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { Series: { } series } known
+                && series.All(s => s is { Name: not null, Low: not null, High: not null }))
             {
                 return known;
             }
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // None yet, or a broken one. It is made again from the recording.
+        }
 
         var preview = await ReadPreviewAsync(info, ct);
-        await File.WriteAllTextAsync(saved, JsonSerializer.Serialize(preview, _json), ct);
+        try
+        {
+            SafeFile.Replace(saved, stream => JsonSerializer.Serialize(stream, preview, _json));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The disk is full, or takes no files. The owner still sees the chart, and the next look makes it again.
+        }
+
         return preview;
     }
 

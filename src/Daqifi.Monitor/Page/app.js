@@ -19,14 +19,18 @@ const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
 const at = path => `at/${shown}/${path}`;
 
 const bytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(0)} KB` : `${n} bytes`;
-const time = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// Made once: with a year of recordings, a new one for each date takes seconds.
+const clock = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const thisYear = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+const anyYear = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric' });
+const time = at => clock.format(new Date(at));
 const day = at => {
   const date = new Date(at);
   const today = new Date();
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   return date.toDateString() === today.toDateString() ? 'Today'
     : date.toDateString() === yesterday.toDateString() ? 'Yesterday'
-      : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      : (date.getFullYear() === today.getFullYear() ? thisYear : anyYear).format(date);
 };
 const when = at => `${day(at)}, ${time(at)}`;
 function say(id, text) {

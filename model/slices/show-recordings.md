@@ -18,6 +18,8 @@ Answer one question: what did the board measure? The owner sees each file as a c
 - INV-029 — Show the lowest and the highest value of each part of the chart, so that a short peak stays visible.
 - INV-030 — Serve only files of the recording folder, whatever name is asked for.
 - INV-177 — Give the original file as it came, byte for byte, wherever the folder of the recordings is.
+- INV-180 — Open the chart of a recording also when the disk of this computer takes no more files.
+- INV-181 — Show the year with a date that is not in this year. After a year, `Jan 1` is two days.
 - INV-152 — Send the page the list only when it changed, and read only the changed files for it. A year with a file each hour is 8,760 files.
 
 ## Scenarios
