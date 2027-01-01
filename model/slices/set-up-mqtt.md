@@ -24,3 +24,4 @@ The owner names an MQTT broker that gets the state of the boards, for example th
 | A broker is set up | The owner gives a wrong password | Say why, and go on with the earlier settings. |
 | The address has no TLS and is not on this computer | The owner enters it | Accept it, and say that the password crosses the network without encryption. |
 | A broker is set up | The owner gives an empty address | At the next start, take the boards out of Home Assistant and out of the broker. Then forget the settings. |
+| The monitor still takes its boards out of the old broker | The owner sets up another one | Keep the new settings. Send there from the next start of the monitor. |
