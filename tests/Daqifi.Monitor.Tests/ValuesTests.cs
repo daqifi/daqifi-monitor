@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using Daqifi.Monitor.Boards;
@@ -93,7 +94,11 @@ public sealed class ValuesTests : IAsyncLifetime
     public async Task Other_computers_reach_the_port_only_if_the_owner_allows_it(bool forOthers)
     {
         // The address of this computer in its network, as another one would use it.
-        var here = Dns.GetHostAddresses(Dns.GetHostName()).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        var here = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
         if (here is null)
         {
             return;
@@ -102,14 +107,15 @@ public sealed class ValuesTests : IAsyncLifetime
         await TurnOnAsync(forOthers);
 
         using var client = new TcpClient();
-        var connecting = client.ConnectAsync(here, _port);
+        var connecting = client.ConnectAsync(here, _port).WaitAsync(TimeSpan.FromSeconds(10));
         if (forOthers)
         {
             await connecting;
         }
         else
         {
-            await Assert.ThrowsAsync<SocketException>(() => connecting);
+            var refusal = await Assert.ThrowsAsync<SocketException>(() => connecting);
+            Assert.Equal(SocketError.ConnectionRefused, refusal.SocketErrorCode);
         }
     }
 

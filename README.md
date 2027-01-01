@@ -21,6 +21,7 @@ a computer collects the files over USB or the network, and you open its page on 
 - **Checks every file.** It looks for gaps. "Complete" means that no sample is missing, except at most the last second.
 - **Tells you when something is wrong.** It sends a message to Slack or another webhook.
 - **Shows your boards in Grafana.** [Prometheus reads them](docs/other-programs.md), with a dashboard that is ready to import.
+- **Sends every sample to InfluxDB.** [Your database](docs/other-programs.md#influxdb) gets each recording after its file is here, with the times of the board.
 - **Shares a recording.** One file with the charts opens in any browser, and you can send it by email.
 
 ## Start it
