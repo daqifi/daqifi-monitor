@@ -28,7 +28,7 @@ When the card fails again and again, the samples come straight to the computer, 
 | The card fails 20 seconds after each start | Three minutes pass | Record straight to the computer for an hour, then try the card. |
 | The board is on WiFi, and one write fails | The next look comes | Record straight to the computer. Copy the files of the card an hour later. |
 | The card is good after that hour | It took all data for 30 minutes | Report that its trouble is over. |
-| The cable is pulled out for a minute | The board is back | Keep the first file with a note about the gap, and start another. |
+| The cable is pulled out for a minute | The board is back | Keep the first file with a note about the gap, and start another. Say in the list of events that the recording goes on, and in which file. |
 | A recording comes straight to the computer | An error message or damaged bytes come between two samples | Keep the file with a note about the gap, say what came, and start another at the next look. |
 | The board had no power | The next recording starts over USB | Switch the WiFi module off again. |
 

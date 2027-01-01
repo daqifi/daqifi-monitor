@@ -329,6 +329,25 @@ public sealed class CardFailureTests
         Assert.Equal(6001, (await setup.Library.GetPreviewAsync(first, default)).Rows);
         Assert.Equal(HealthState.Gaps, first.Health!.State);
         Assert.Contains("connection ended", first.Health.Text);
+        Assert.Contains(setup.Engine.View().Events, e => !e.IsProblem && e.Text == $"The recording goes on in the new file {setup.Engine.View().Current!.Name}.");
+    }
+
+    [Fact(DisplayName = "INV-076: A new recording after a broken connection is not told as the old one")]
+    public async Task A_new_recording_after_a_broken_connection_is_not_the_old_one()
+    {
+        var plan = TestSetup.Plan() with { WithoutCard = true };
+        await using var setup = await RecordingAsync(isUsb: true, plan);
+        await setup.PassMinutesAsync(10);
+        await setup.Board.GoOfflineAsync();
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
+        await setup.PassMinutesAsync(2);
+        setup.Board.ComeBack();
+        await setup.Engine.StopAsync(default);
+
+        await setup.Engine.StartAsync(plan with { Label = "another" }, default);
+
+        Assert.Contains(setup.Engine.View().Events, e => e.Text.Contains("samples stopped coming", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("goes on", StringComparison.Ordinal));
     }
 
     [Fact(DisplayName = "INV-075: When the disk reports a failure at the end, the file is closed and has all that arrived")]

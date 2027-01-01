@@ -131,6 +131,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private string? _roomTrouble;
     private bool _hasNoRoom;
 
+    /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
+    private RecordingPlan? _interrupted;
+
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
     private bool _isStopCertain;
@@ -973,6 +976,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             SeeLive(live);
             Seen(status with { Recording = true });
             Succeeded();
+            NoteNextFile(plan, name);
         }
         catch (Exception e) when (IsExpected(e))
         {
@@ -1026,9 +1030,21 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         if (fault is not null)
         {
             Note($"The samples stopped coming. {live.Fault}", isProblem: true);
+            _interrupted = _saved.Plan;
         }
 
         ShowNothing();
+    }
+
+    /// <summary>The list of events has the end of the samples. Without this, the owner can't see there that the recording goes on.</summary>
+    private void NoteNextFile(RecordingPlan plan, string name)
+    {
+        if (ReferenceEquals(plan, _interrupted))
+        {
+            Note($"The recording goes on in the new file {name}.");
+        }
+
+        _interrupted = null;
     }
 
     /// <summary>
@@ -1273,6 +1289,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             await board.StartRecordingAsync(new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, ct);
             await SeeStartAsync(board, file, ct);
+            NoteNextFile(plan, name);
         }
         catch (BoardRefusedException)
         {
