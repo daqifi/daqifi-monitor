@@ -16,7 +16,7 @@ The owner sees “Oven 2, 181.4 °C” in place of “AI3, 2.27 V”, on the pag
 - INV-156 — Never change what was measured. The file stays as it came from the board, and each table and each program still gets the volts.
 - INV-157 — Each file keeps the sensors of its inputs as they were at its start, with the date of the calibration. A change or a removal counts from the next file, and no file that is here changes. Say that to the owner, and write each change into the list of events.
 - INV-158 — Refuse a setup that has no answer: two equal points, a resistor of 0 Ω, a unit that does not fit, or a name that an input or another sensor of this board has.
-- INV-171 — Replace a sensor by one with another name only if the owner chose to change it or says yes to a question that names both. After a sensor is saved, the form goes on with the next input that has none.
+- INV-176 — Replace a sensor by one with another name only if the owner chose to change it or says yes to a question that names both. After a sensor is saved, the form goes on with the next input that has none.
 - INV-159 — Show no value for a voltage that the sensor can't give, for example that of a thermistor with a broken wire. Never show a value in its place.
 - INV-160 — Each value of a sensor goes out with its name and its unit, and by the setup of the file that runs. Other programs get it under the same rules as the volts ([INV-129](read-values.md), [INV-131](read-values.md)).
 

@@ -241,7 +241,7 @@ test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why',
   await section.getByText('AI1: Oven 2 (°C)').waitFor({ state: 'detached' });
 });
 
-test('INV-171: the next sensor does not replace the one before it without a question', async () => {
+test('INV-176: the next sensor does not replace the one before it without a question', async () => {
   await page.goto(address);
   const section = page.locator('#sensors-section');
   await section.locator('summary').click();
