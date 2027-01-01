@@ -66,19 +66,6 @@ public static class PrivateFile
     public static void Write<T>(string path, T content)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        // The rest of a write that a stop cut off could have other rights.
-        File.Delete(path + ".new");
-        using (var stream = new FileStream(path + ".new", options))
-        {
-            JsonSerializer.Serialize(stream, content, _json);
-        }
-
-        File.Move(path + ".new", path, overwrite: true);
+        SafeFile.Replace(path, stream => JsonSerializer.Serialize(stream, content, _json), UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 }

@@ -38,6 +38,10 @@ public sealed record Trouble(DateTimeOffset Since, string Text)
             Wait = TimeSpan.Zero,
         }
         : null;
+
+    /// <summary>A disk that is nearly full. The owner needs the time that is left.</summary>
+    public static Trouble? WithRoom(MonitorView monitor, DateTimeOffset? known, DateTimeOffset at) =>
+        monitor is { Plan: not null, RoomTrouble: { } text } ? new Trouble(known ?? at, text) { Wait = TimeSpan.Zero } : null;
 }
 
 /// <summary>Sends an alert when a trouble lasts, and another when it is over.</summary>
@@ -81,7 +85,7 @@ public sealed class Alarm(
     }
 }
 
-/// <summary>Both alarms: one for a board that does not record, and one for its card.</summary>
+/// <summary>The alarms: one for a board that does not record, one for its card, and one for the disk of the computer.</summary>
 /// <param name="name">Which board it is, or null if there is only one.</param>
 public sealed class Alarms(IAlertSender alerts, TimeProvider time, Func<string?> name, Func<AlarmStates> read, Action<AlarmStates> save)
 {
@@ -91,10 +95,14 @@ public sealed class Alarms(IAlertSender alerts, TimeProvider time, Func<string?>
     private readonly Alarm _card = new(
         "the SD card takes all data again.", alerts, time, name, () => read().Card, s => save(read() with { Card = s }));
 
-    public async Task WatchAsync(Trouble? recording, Trouble? card, bool isStopped, CancellationToken ct)
+    private readonly Alarm _room = new(
+        "the disk of the computer has room again.", alerts, time, name, () => read().Room, s => save(read() with { Room = s }));
+
+    public async Task WatchAsync(Trouble? recording, Trouble? card, Trouble? room, bool isStopped, CancellationToken ct)
     {
         await _recording.WatchAsync(recording, isStopped, ct);
         await _card.WatchAsync(card, isStopped, ct);
+        await _room.WatchAsync(room, isStopped, ct);
     }
 }
 
@@ -102,4 +110,5 @@ public sealed record AlarmStates
 {
     public AlarmState Recording { get; init; } = new();
     public AlarmState Card { get; init; } = new();
+    public AlarmState Room { get; init; } = new();
 }

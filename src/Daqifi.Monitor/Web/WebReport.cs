@@ -106,7 +106,7 @@ public sealed class WebDesk
         var trouble = IsSilent && monitor.Plan is not null
             ? new Trouble(reportedAt, "the monitor is silent. Has its computer power and internet? A recording on the card of the board can still run.")
             : Trouble.WithRecording(monitor, state.Alarms.Recording.Since, reportedAt);
-        await _alarms.WatchAsync(trouble, Trouble.WithCard(monitor), isStopped: monitor.Plan is null, ct);
+        await _alarms.WatchAsync(trouble, Trouble.WithCard(monitor), Trouble.WithRoom(monitor, state.Alarms.Room.Since, reportedAt), isStopped: monitor.Plan is null, ct);
     }
 
     private void Change(Func<WebState, WebState> change)

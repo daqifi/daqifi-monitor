@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -122,16 +123,30 @@ public sealed record PreviewSeries(string Name, double?[] Low, double?[] High);
 /// <summary>A picture of a recording: the lowest and the highest value of each input, in slots of equal length.</summary>
 public sealed record Preview(DateTimeOffset? StartedAt, double Seconds, long Rows, string? Unit, IReadOnlyList<PreviewSeries> Series);
 
+/// <param name="Mark">Another list has another mark.</param>
+public sealed record RecordingList(string Mark, IReadOnlyList<RecordingInfo> Recordings);
+
 /// <summary>The recordings on this computer, one folder with the files as they were on the card.</summary>
 public sealed partial class RecordingLibrary
 {
     private const int PreviewSlots = 300;
     private const string LiveEnd = ".live";
+    private const string InfoEnd = ".info.json";
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     /// <summary>Held while a file and its info change or are compared, so that they always belong together. Never held for the length of a file.</summary>
     private readonly Lock _pairs = new();
+
+    /// <summary>Two starts of the program never give the same mark to different lists.</summary>
+    private readonly string _opened = Guid.NewGuid().ToString("N");
+
+    /// <summary>How often this program has written an info.</summary>
+    private long _saves;
+
+    // What the last look read. Each look puts a new one in its place, so that several can run at the same time.
+    private volatile Dictionary<string, (DateTime WrittenAt, RecordingInfo Info)> _known = [];
+    private volatile RecordingList? _last;
 
     public RecordingLibrary(string folder)
     {
@@ -153,13 +168,73 @@ public sealed partial class RecordingLibrary
 
     public string Folder { get; }
 
-    public IReadOnlyList<RecordingInfo> List() =>
-        Directory.EnumerateFiles(Folder, "*.info.json")
-            .Select(ReadInfo)
-            .OfType<RecordingInfo>()
-            .Where(i => File.Exists(PathOf(i.Name)))
-            .OrderByDescending(i => i.StartedAt ?? i.DownloadedAt)
+    /// <summary>How many bytes this program can still write here.</summary>
+    public long FreeSpace() => new DriveInfo(Folder).AvailableFreeSpace;
+
+    public IReadOnlyList<RecordingInfo> List() => Look().Recordings;
+
+    /// <summary>
+    /// The recordings, and a mark that changes with them. It reads only what changed since the last look, because the page
+    /// asks every 5 seconds, and a year with a file each hour is 8,760 files.
+    /// </summary>
+    public RecordingList Look()
+    {
+        var saves = Volatile.Read(ref _saves);
+        var files = new DirectoryInfo(Folder).EnumerateFiles().ToDictionary(f => f.Name, StringComparer.Ordinal);
+        var infos = files.Values.Where(f => f.Name.EndsWith(InfoEnd, StringComparison.Ordinal) && files.ContainsKey(f.Name[..^InfoEnd.Length]))
+            .OrderBy(f => f.Name, StringComparer.Ordinal)
+            .Select(f => (File: f, WrittenAt: f.LastWriteTimeUtc))
             .ToList();
+        var mark = new XxHash128();
+        foreach (var (file, writtenAt) in infos)
+        {
+            mark.Append(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{file.Name}/{writtenAt.Ticks}/")));
+        }
+
+        mark.Append(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{_opened}/{saves}")));
+        var now = Convert.ToHexString(mark.GetCurrentHash());
+        if (_last is { } last && last.Mark == now)
+        {
+            return last;
+        }
+
+        // A file can change twice within one step of the clock of its disk, which is 2 seconds on some. A young one is read again.
+        var settled = DateTime.UtcNow - TimeSpan.FromSeconds(3);
+        var known = _known;
+        var next = new Dictionary<string, (DateTime WrittenAt, RecordingInfo Info)>(infos.Count, StringComparer.Ordinal);
+        var recordings = new List<RecordingInfo>(infos.Count);
+        var isSettled = true;
+        foreach (var (file, writtenAt) in infos)
+        {
+            var info = known.TryGetValue(file.Name, out var before) && before.WrittenAt == writtenAt ? before.Info : ReadInfo(file.FullName);
+            if (info is null)
+            {
+                // Another program can hold the file for a moment. The list without it must not have the mark of the whole one.
+                mark.Append(Encoding.UTF8.GetBytes("/unread/" + file.Name));
+                isSettled = false;
+                continue;
+            }
+
+            if (files.ContainsKey(info.Name))
+            {
+                recordings.Add(info);
+            }
+
+            if (writtenAt < settled)
+            {
+                next[file.Name] = (writtenAt, info);
+            }
+            else
+            {
+                isSettled = false;
+            }
+        }
+
+        var list = new RecordingList(Convert.ToHexString(mark.GetCurrentHash()), recordings.OrderByDescending(i => i.StartedAt ?? i.DownloadedAt).ToList());
+        _known = next;
+        _last = isSettled ? list : null;
+        return list;
+    }
 
     public RecordingInfo? Find(string name) =>
         IsSafeName(name) && File.Exists(PathOf(name)) ? ReadInfo(InfoPathOf(name)) : null;
@@ -207,6 +282,9 @@ public sealed partial class RecordingLibrary
             await using (var target = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             {
                 result = await board.DownloadAsync(cardPath, target, progress, ct);
+
+                // The monitor never asks for this file again, so it has to be on the disk before that is noted.
+                target.Flush(flushToDisk: true);
             }
 
             if (expectedSize is { } size && result.Size != size)
@@ -707,12 +785,11 @@ public sealed partial class RecordingLibrary
     /// <summary>Call it with <see cref="_pairs"/> held.</summary>
     private void SaveInfo(RecordingInfo info)
     {
-        var path = InfoPathOf(info.Name);
-        File.WriteAllText(path + ".new", JsonSerializer.Serialize(info, _json));
-        File.Move(path + ".new", path, overwrite: true);
+        SafeFile.Replace(InfoPathOf(info.Name), stream => JsonSerializer.Serialize(stream, info, _json));
+        Interlocked.Increment(ref _saves);
     }
 
-    private string InfoPathOf(string name) => PathOf(name) + ".info.json";
+    private string InfoPathOf(string name) => PathOf(name) + InfoEnd;
 
     // With the checksum, so that a picture of an earlier file of this name is never taken for this one.
     private string PreviewPathOf(RecordingInfo info) => $"{PathOf(info.Name)}.{info.Crc32}.preview.json";

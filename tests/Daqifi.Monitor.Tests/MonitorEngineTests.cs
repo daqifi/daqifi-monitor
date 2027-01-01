@@ -116,6 +116,28 @@ public sealed class MonitorEngineTests
         Assert.Equal(HealthState.Gaps, Assert.Single(setup.Library.List()).Health!.State);
     }
 
+    [Theory(DisplayName = "INV-016: Settings that a loss of power damaged are kept, and the owner is told")]
+    [InlineData(0)]
+    [InlineData(500)]
+    public async Task Damaged_settings_are_kept_and_the_owner_is_told(int zeros)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Engine.Dispose();
+        await File.WriteAllBytesAsync(setup.StatePath, new byte[zeros]);
+
+        setup.Restart();
+        await setup.Engine.TickAsync(default);
+
+        Assert.Contains("can't be read", Assert.Single(setup.Engine.View().Events, e => e.IsProblem).Text);
+        Assert.Equal(zeros, new FileInfo(setup.StatePath + ".unreadable").Length);
+
+        // Said once, and it stays in the list.
+        setup.Restart();
+        Assert.Single(setup.Engine.View().Events);
+    }
+
     [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]
     public async Task A_restart_of_the_computer_does_not_lose_the_recording()
     {
@@ -128,6 +150,53 @@ public sealed class MonitorEngineTests
 
         Assert.Equal("log_20261231_050000.bin", Assert.Single(setup.Library.List()).Name);
         Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-150: With a full disk, a recording on the card goes on, and its file comes when there is room")]
+    public async Task With_a_full_disk_a_recording_on_the_card_goes_on()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.FreeSpace = 5_000_000;
+        for (var i = 0; i < 6; i++)
+        {
+            await setup.PassAsync(_hour / 2);
+            Assert.True(setup.Board.Streaming);
+        }
+
+        Assert.Empty(setup.Library.List());
+        Assert.Empty(setup.Board.Files.Keys);
+        Assert.Contains("disk of the computer is full", Assert.Single(setup.Engine.View().Events, e => e.IsProblem).Text);
+        Assert.Contains("is full", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default))).Message);
+        Assert.True(setup.Board.Streaming);
+
+        setup.FreeSpace = 1_000_000_000;
+        await setup.PassAsync(_minute);
+
+        Assert.Single(setup.Library.List());
+        Assert.Null(setup.Engine.View().RoomTrouble);
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-150: When a file can't be saved here, the next recording starts at once")]
+    public async Task When_a_file_can_not_be_saved_here_the_next_recording_starts_at_once()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        var name = setup.Engine.View().Current!.Name;
+        var inTheWay = setup.Library.PathOf(name) + ".part";
+        Directory.CreateDirectory(inTheWay);
+
+        await setup.PassAsync(_hour);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Empty(setup.Library.List());
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal));
+        Directory.Delete(inTheWay);
+        await setup.PassAsync(_hour);
+        Assert.Equal(2, setup.Library.List().Count);
     }
 
     [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]

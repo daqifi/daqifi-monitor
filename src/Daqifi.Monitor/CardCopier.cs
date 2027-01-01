@@ -35,7 +35,7 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
 
     /// <summary>
     /// Copies the recordings that the monitor does not have yet. One that the card can't give stays on the list, and the next one
-    /// still comes. When the connection ends, the rest waits for the next time.
+    /// still comes. When the connection ends or this computer can't save a file, the rest waits for the next time.
     /// </summary>
     /// <param name="retryBroken">Whether to try also those that did not come through and have to wait.</param>
     internal async Task CopyWaitingAsync(Board board, BoardStatus status, bool retryBroken, CancellationToken ct)
@@ -53,6 +53,12 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
                 // The card can't give this file. The connection is good, so the next one can still come.
                 host.Note(host.IsUsb ? e.Message : $"{e.Message}. {CableHelps}", isProblem: true);
                 continue;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The disk of this computer. The board must not wait for it without a recording.
+                host.Note($"{started.Name} can't be saved here. {e.Message}", isProblem: true);
+                break;
             }
             catch (BoardUnreachableException) when (!host.IsUsb && started.BrokenDownloads + 1 == MaxBrokenDownloads)
             {

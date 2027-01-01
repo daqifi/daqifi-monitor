@@ -24,13 +24,15 @@ public sealed class LiveRecording
     private readonly Task _reading;
     private volatile string? _fault;
     private readonly Func<Moment> _now;
+    private readonly Action<FileStream> _toDisk;
     private long _rows = 1;
     private volatile Moment _lastRow;
     private volatile LastSample _last;
 
-    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, Func<Moment> now)
+    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, Func<Moment> now, Action<FileStream> toDisk)
     {
         (_session, _file, _now, _lastRow) = (session, file, now, now());
+        _toDisk = toDisk;
         _last = SampleOf(first);
         FirstRow = _last.At;
         _reading = Task.Run(ReadAsync);
@@ -56,7 +58,7 @@ public sealed class LiveRecording
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
     public static async Task<LiveRecording> StartAsync(
-        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now, CancellationToken ct)
+        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now, Action<FileStream> toDisk, CancellationToken ct)
     {
         FileStream? file = null;
         try
@@ -69,7 +71,7 @@ public sealed class LiveRecording
             HeaderOf(request, board).WriteDelimitedTo(file);
             await file.WriteAsync(first, ct);
             await file.FlushAsync(ct);
-            return new LiveRecording(session, file, sample, now) { LastWait = lastWait };
+            return new LiveRecording(session, file, sample, now, toDisk) { LastWait = lastWait };
         }
         catch
         {
@@ -100,9 +102,16 @@ public sealed class LiveRecording
             // Then the board ends the stream by itself.
         }
 
-        await _reading;
-        await _session.DisposeAsync();
-        _end.Dispose();
+        try
+        {
+            await _reading;
+        }
+        finally
+        {
+            // The board takes one connection only, so one that is left open keeps everybody out.
+            await _session.DisposeAsync();
+            _end.Dispose();
+        }
     }
 
     private async Task ReadAsync()
@@ -130,6 +139,10 @@ public sealed class LiveRecording
         {
             // The stop.
         }
+        catch (BoardRefusedException e)
+        {
+            _fault = _end.IsCancellationRequested ? null : $"The board sent an error between two samples: {e.Error}";
+        }
         catch (Exception e) when (e is BoardUnreachableException or IOException)
         {
             // The connection also ends when the board closes it right after a stop.
@@ -137,6 +150,16 @@ public sealed class LiveRecording
         }
         finally
         {
+            try
+            {
+                _toDisk(_file);
+            }
+            catch (IOException e)
+            {
+                _fault ??= e.Message;
+            }
+
+            // Also after a failure before. What the file has can be read and moved only when it is closed.
             try
             {
                 await _file.DisposeAsync();
@@ -177,7 +200,9 @@ public sealed class LiveRecording
                 if (frame[done++] == '*')
                 {
                     var text = await session.ReadLineAsync(_silence, ct);
-                    throw new BoardRefusedException("the start of the recording", text.Replace("ERROR:", "", StringComparison.Ordinal).Trim());
+                    throw text.StartsWith("ERROR:", StringComparison.Ordinal)
+                        ? new BoardRefusedException("the start of the recording", text["ERROR:".Length..].Trim())
+                        : new BoardUnreachableException("The board sent something that is not a sample.");
                 }
             }
 
