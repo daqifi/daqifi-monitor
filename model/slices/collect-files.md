@@ -15,7 +15,7 @@ The board can't send a file while it records. A collection stops the recording, 
 - INV-019 — Collect at the chosen interval, and start the next file after it.
 - INV-020 — Count a file as collected only if the board said that it sent all of it and as many bytes arrived. Keep no part of a file.
 - INV-021 — Never delete or change a file on the card.
-- INV-022 — Try a broken download again. After three, record on and try it again after 1, 2, 4 and then every 8 hours, after a copy that worked, or when the owner asks. Only a file that the board does not find leaves the list.
+- INV-022 — Try a broken download again. After three, record on and try it again after 1, 2, 4 and then every 8 hours, or when the owner asks. A copy of another file changes nothing about that wait. Only a file that the board does not find leaves the list.
 - INV-023 — If the card can't give one file, continue with the next file, also of the same recording, and report it. If a file ended the connection, copy the others of its recording first at the next try.
 - INV-024 — Find a file by its name, in each folder that the board uses. Never ask for the list of the card without the owner. Begin the search for the next file of a recording in the folder of the one before it.
 - INV-025 — Collect every file that belongs to a recording, by the note that the board writes beside the first one. Without a note, try the next names. The board begins a new file at the largest size and after each write error.
@@ -29,6 +29,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | An hour is over | The clock is due | Copy the file. Start the next one with the same settings. |
 | The connection ends in the middle of the file | The next look comes | Copy the file again from its start. Then start the next file. |
 | Three downloads broke off | The next look comes | Start the next file. Try the old one again at a later collection. |
+| One file ends the connection each time, and the files of the next hours come | A day passes | Lose a look of recording at each try of this file, and try it less and less often. |
 | No recording runs, and the card refused a file three times | An hour passes | Try the file again. |
 | The folder on the card has 64 files | The board puts the next file into `P001` | Find it there. |
 | Two writes failed during the recording | The collection comes | Copy all three files, whatever their size. |

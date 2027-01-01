@@ -242,6 +242,26 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.Equal(0, _finder.Searches);
     }
 
+    [Fact(DisplayName = "INV-177: The original file comes as it is, also when the folder was given from the current one")]
+    public async Task The_original_file_comes_as_it_is()
+    {
+        var options = MonitorOptions.Parse(["--data", "recordings of today"], out _)!;
+        Assert.Equal(Path.Combine(Environment.CurrentDirectory, "recordings of today"), options.DataFolder);
+
+        await StopAsync();
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "recordings")).FullName;
+        var original = Enumerable.Range(0, 1000).Select(i => (byte)i).ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(folder, "log_20270101_120000.bin"), original);
+        await File.WriteAllTextAsync(
+            Path.Combine(folder, "log_20270101_120000.bin.info.json"),
+            """{"name":"log_20270101_120000.bin","cardPath":"log_20270101_120000.bin","size":1000,"crc32":"00000000","downloadedAt":"2027-01-01T12:00:00Z"}""");
+        options = MonitorOptions.Parse(["--no-search", "--port", "0", "--data", Path.GetRelativePath(Environment.CurrentDirectory, _folder)], out _)!;
+        _app = await MonitorApp.CreateAsync(options, _finder, awake: new NoSleep());
+        await _app.StartAsync();
+        _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
+        Assert.Equal(original, await _client.GetByteArrayAsync("api/recordings/log_20270101_120000.bin"));
+    }
+
     private static string Serial(SimulatedBoard board) => board.SerialNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private async Task StartAsync()
