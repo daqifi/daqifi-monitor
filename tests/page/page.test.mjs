@@ -276,6 +276,124 @@ test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why',
   await section.getByText('AI1: Oven 2 (°C)').waitFor({ state: 'detached' });
 });
 
+test('INV-176: the next sensor does not replace the one before it without a question', async () => {
+  await page.goto(address);
+  const section = page.locator('#sensors-section');
+  await section.locator('summary').click();
+  const [input, name] = [section.getByLabel('Input'), section.getByLabel('Name', { exact: true })];
+  const save = async (text, kind = 'voltage') => {
+    await section.getByLabel('What is connected').selectOption(kind);
+    await name.fill(text);
+    await section.getByRole('button', { name: 'Save the sensor' }).click();
+  };
+  const questions = [];
+  let answer = false;
+  page.on('dialog', dialog => {
+    questions.push(dialog.message());
+    return answer ? dialog.accept() : dialog.dismiss();
+  });
+  await input.selectOption('AI2');
+  await save('Tank');
+  await section.getByText('AI2: Tank (V)').waitFor();
+  assert.equal(await input.inputValue(), '3');
+  await input.selectOption('AI1');
+  await save('Pump');
+  await section.getByText('AI1: Pump (V)').waitFor();
+  assert.equal(await input.inputValue(), '3', 'AI2 has a sensor already');
+
+  await input.selectOption('AI2');
+  const asked = page.waitForEvent('dialog');
+  await save('Valve');
+  await asked;
+  assert.deepEqual(questions, ['AI2 has the sensor Tank (V). Replace it with Valve (V)?']);
+  assert.equal(await name.inputValue(), 'Valve', 'what the owner typed is still there');
+  assert.equal(await section.getByText('AI2: Tank (V)').count(), 1);
+  answer = true;
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await section.getByText('AI2: Valve (V)').waitFor();
+
+  // A new name after "Change" is no surprise.
+  questions.length = 0;
+  await section.getByRole('button', { name: 'Change Valve' }).click();
+  await name.fill('Main valve');
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await section.getByText('AI2: Main valve (V)').waitFor();
+  assert.deepEqual(questions, []);
+
+  // Another page changes the same sensor first. Neither page has the newest list when it saves.
+  const second = await browser.newPage();
+  await second.goto(address);
+  const other = second.locator('#sensors-section');
+  await other.locator('summary').click();
+  for (const each of [section, other]) await each.getByRole('button', { name: 'Change Main valve' }).click();
+  await second.route('**/api/state', route => route.abort());
+  await page.route('**/api/state', route => route.abort());
+  await other.getByLabel('Name', { exact: true }).fill('Drain');
+  const saved = second.waitForResponse('**/api/sensors');
+  await other.getByRole('button', { name: 'Save the sensor' }).click();
+  assert.equal((await saved).status(), 200);
+  answer = false;
+  await name.fill('Inlet');
+  const refused = page.waitForEvent('dialog');
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await refused;
+  assert.deepEqual(questions, ['AI2 has the sensor Drain (V). Replace it with Inlet (V)?']);
+  assert.equal(await name.inputValue(), 'Inlet');
+  await second.close();
+  await page.unroute('**/api/state');
+  await section.getByText('AI2: Drain (V)').waitFor();
+  answer = true;
+  for (const each of ['Pump', 'Drain']) await section.getByRole('button', { name: `Remove ${each}` }).click();
+  await section.getByText('AI2: Drain (V)').waitFor({ state: 'detached' });
+});
+
+for (const isTaken of [true, false]) {
+  test(`INV-176: a late answer, ${isTaken ? 'with a question' : 'after saving'}, does nothing on the page of another board`, async () => {
+    const post = (path, body) => fetch(`${address}/${path}`, {
+      method: 'POST', headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }).then(response => assert.ok(response.ok, path));
+    const first = (await (await fetch(`${address}/api/fleet`)).json())[0];
+    await page.route('**/api/fleet', route => route.fulfill({ json: [first, { ...first, id: first.id + 1, name: 'Greenhouse' }] }));
+    await page.route(`**/at/${first.id + 1}/api/state`, async route => route.fulfill({ response: await route.fetch({ url: `${address}/api/state` }) }));
+    await page.goto(address);
+    const section = page.locator('#sensors-section');
+    await section.locator('summary').click();
+    if (isTaken) await post('api/sensors', { sensor: { input: 2, name: 'Tank', unit: 'V', kind: 'voltage' } });
+
+    const [asked, questions] = [[], []];
+    page.on('dialog', dialog => {
+      questions.push(dialog.message());
+      return dialog.accept();
+    });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/sensors', async route => {
+      asked.push(new URL(route.request().url()).pathname);
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    await section.getByLabel('Input').selectOption('AI2');
+    await section.getByLabel('What is connected').selectOption('voltage');
+    await section.getByLabel('Name', { exact: true }).fill('Valve');
+    await section.getByRole('button', { name: 'Save the sensor' }).click();
+
+    await page.getByRole('link', { name: 'Greenhouse' }).click();
+    await page.locator('#fleet [aria-current]', { hasText: 'Greenhouse' }).waitFor();
+    await section.locator('summary').click();
+    await section.getByLabel('Input').selectOption('AI5');
+    const late = page.waitForResponse('**/api/sensors');
+    release();
+    assert.equal((await late).status(), isTaken ? 409 : 200);
+    await page.waitForTimeout(300);
+
+    assert.deepEqual(questions, []);
+    assert.deepEqual(asked, [`/at/${first.id}/api/sensors`]);
+    assert.equal(await section.getByLabel('Input').inputValue(), '5');
+    await post('api/no-sensor', { input: 2 });
+  });
+}
+
 test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
   await page.route('**/preview', async route => {
     const preview = await (await route.fetch()).json();

@@ -66,10 +66,8 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
                 throw;
             }
 
-            host.Change(s => s with
-            {
-                ToCollect = s.ToCollect.Where(f => f.Name != started.Name).Select(f => f with { BrokenDownloads = 0 }).ToList(),
-            });
+            // The others keep their wait. One that always ends the connection would otherwise stop the recording after each hour.
+            host.Change(s => s with { ToCollect = s.ToCollect.Where(f => f.Name != started.Name).ToList() });
             library.ForgetHealth(started.Name);
         }
     }

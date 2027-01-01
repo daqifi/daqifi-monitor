@@ -11,6 +11,7 @@ let alerts = null; // The server that gets the messages, and whether this device
 let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
 let shown = null; // The number of the board on the page.
+let visit = 0; // Goes up when the page goes to another board.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
 const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
@@ -40,7 +41,7 @@ async function ask(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw new Error(result.message ?? 'The monitor could not do that.');
+  if (!answer.ok) throw Object.assign(new Error(result.message ?? 'The monitor could not do that.'), { result });
   return result;
 }
 
@@ -326,6 +327,7 @@ function renderSensors(m) {
     const change = make('button', 'Change', { type: 'button', 'aria-label': `Change ${s.name}` });
     change.addEventListener('click', () => {
       fillSensor(s);
+      changing = s;
       $('sensor-name').focus();
     });
     const remove = make('button', 'Remove', { type: 'button', 'aria-label': `Remove ${s.name}` });
@@ -338,6 +340,8 @@ function renderSensors(m) {
     return item;
   });
 }
+
+let changing = null; // The sensor that the owner has in the form, to change it.
 
 // Writes a sensor into the form, or an empty one of its kind.
 function fillSensor({ input, name = '', unit, kind, calibratedOn, ...numbers }) {
@@ -616,18 +620,40 @@ $('sensor-kind').addEventListener('change', () => {
   fillSensor({ name: $('sensor-name').value, kind, unit: sensorKinds[kind].unit ?? (unit === 'V' ? '' : unit), calibratedOn: $('sensor-date').value });
 });
 fillSensor({ kind: 'twoPoints' });
+// The monitor saves it only if the input still has the sensor "before", or none. Another page may have set one up.
+// The owner can go to another board before the answer comes. Then there is no question, and its page stays as it is.
+async function saveSensor(sensor, before, url = at('api/sensors'), here = visit) {
+  try {
+    await ask(url, { sensor, before });
+    return visit === here;
+  } catch (e) {
+    if (!e.result?.isSensorChanged) throw e;
+    if (visit !== here) return false;
+    const { now } = e.result;
+    const question = now ? `AI${sensor.input} has the sensor ${now.name} (${now.unit}). Replace it with ${sensor.name} (${sensor.unit})?`
+      : `AI${sensor.input} has no sensor any more. Set up ${sensor.name} (${sensor.unit})?`;
+    return window.confirm(question) && saveSensor(sensor, now, url, here);
+  }
+}
 $('sensor-form').addEventListener('submit', e => {
   e.preventDefault();
+  const input = Number($('sensor-input').value);
   act('sensors-answer', async () => {
-    await ask(at('api/sensors'), {
-      input: Number($('sensor-input').value),
+    const isSaved = await saveSensor({
+      input,
       name: $('sensor-name').value.trim(),
       unit: $('sensor-unit').value.trim(),
       kind: $('sensor-kind').value,
       calibratedOn: $('sensor-date').value || null,
       ...Object.fromEntries([...document.querySelectorAll('#sensor-numbers input')].map(box => [box.dataset.key, Number(box.value)])),
-    });
-    fillSensor({ kind: 'twoPoints' });
+    }, changing?.input === input ? changing : null);
+    if (!isSaved) return;
+    // Go on with the next input without a sensor.
+    const used = [input, ...(state.monitor.sensors ?? []).map(s => s.input)];
+    const count = $('sensor-input').childElementCount;
+    const next = Array.from({ length: count }, (_, i) => (input + 1 + i) % count).find(i => !used.includes(i));
+    fillSensor({ kind: 'twoPoints', input: next });
+    changing = null;
   });
 });
 $('more').addEventListener('click', () => {
@@ -793,6 +819,7 @@ function renderInflux() {
 }
 // Nothing of the board before may stay on the page.
 function clearPage() {
+  visit++;
   state = shown = null;
   showAll = false;
   opened.clear();
@@ -801,6 +828,7 @@ function clearPage() {
   $('found').replaceChildren();
   $('card-section').open = $('sensors-section').open = false;
   fillSensor({ kind: 'twoPoints', input: 0 });
+  changing = null;
   for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'address-answer']) say(id, null);
 }
 window.addEventListener('hashchange', () => {

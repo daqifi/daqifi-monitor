@@ -81,6 +81,13 @@ internal sealed record CardWatch(string File, StreamCounters Last, DateTimeOffse
 /// <summary>A request that can't be done as asked. The message is for the user.</summary>
 public sealed class MonitorException(string message) : Exception(message);
 
+/// <summary>An input has another sensor than its page knows, or none any more. Nothing was saved.</summary>
+public sealed class SensorChangedException(int input, Sensor? now)
+    : Exception(now is null ? $"AI{input} has no sensor any more." : $"AI{input} has the sensor {now.Name}.")
+{
+    public Sensor? Now => now;
+}
+
 /// <summary>
 /// Keeps the board recording and brings its files here. The board can't send a file while it records, so
 /// a collection stops the recording, copies the file and starts the next one. When the card of the board fails,
@@ -422,7 +429,10 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }, ct);
 
     /// <summary>Sets up what is connected to an input. The file that runs now keeps what it has. It needs no answer of the board.</summary>
-    public void SetSensor(Sensor sensor)
+    /// <param name="sensor">The sensor of its input from now on.</param>
+    /// <param name="mayReplace">Gets what the input has now, or null. Without a yes, nothing changes.</param>
+    /// <exception cref="SensorChangedException"><paramref name="mayReplace"/> said no.</exception>
+    public void SetSensor(Sensor sensor, Predicate<Sensor?>? mayReplace = null)
     {
         // The load comes from the board, not from the page.
         sensor = sensor with { Name = sensor.Name?.Trim()!, Unit = sensor.Unit?.Trim()!, InputLoad = null };
@@ -442,6 +452,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             if (others.FirstOrDefault(s => s.Name.Equals(sensor.Name, StringComparison.OrdinalIgnoreCase)) is { } other)
             {
                 throw new MonitorException($"AI{other.Input} has this name already.");
+            }
+
+            var now = _saved.Sensors.FirstOrDefault(s => s.Input == sensor.Input);
+            if (mayReplace?.Invoke(now) == false)
+            {
+                throw new SensorChangedException(sensor.Input, now);
             }
 
             SaveChoice(s => s with { Sensors = [.. others.Append(sensor).OrderBy(o => o.Input)] });
