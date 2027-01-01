@@ -5,7 +5,7 @@ namespace Daqifi.Monitor.Tests;
 
 public sealed class LocalNetworkTests
 {
-    [Theory(DisplayName = "INV-180: Only a Mac names its setting for the local network, and only after \"No route to host\"")]
+    [Theory(DisplayName = "INV-182: Only a Mac names its setting for the local network, and only after \"No route to host\"")]
     [InlineData(SocketError.HostUnreachable, true, true)]
     [InlineData(SocketError.HostUnreachable, false, false)]
     [InlineData(SocketError.ConnectionRefused, true, false)]
