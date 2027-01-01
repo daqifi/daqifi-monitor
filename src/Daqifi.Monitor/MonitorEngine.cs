@@ -479,7 +479,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         await WithBoardAsync(async () =>
         {
             isRunning |= DropPlan();
-            await EndLiveAsync();
+            try
+            {
+                await EndLiveAsync();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The stream has ended. The samples are here, and the next look makes a recording of them.
+                _log.LogWarning("After the stop: {Message}", OneLine(e.Message));
+                if (isRunning)
+                {
+                    Note(Stopped);
+                }
+
+                ThrowIfStopIsUnsaved();
+                throw new MonitorException("The recording has stopped, but the monitor can't finish its file on this computer. Is the disk full? It tries again every minute.");
+            }
+
             _isStopCertain = isCertain;
             try
             {
@@ -1654,14 +1670,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
     }
 
-    /// <summary>For a step that must not go on before the disk has it. A start is one: after a restart, its stream must be known.</summary>
+    /// <summary>For a step that must not go on before the disk has it. Nothing changes when it fails. A start is one: after a restart, its stream must be known.</summary>
     private void SaveFirst(Func<SavedState, SavedState> change)
     {
         lock (_lock)
         {
-            (_saved, _isUnsaved) = (change(_saved), true);
-            _store.Save(_saved);
-            _isUnsaved = false;
+            var next = change(_saved);
+            _store.Save(next);
+            (_saved, _isUnsaved) = (next, false);
         }
     }
 
@@ -1742,7 +1758,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     bool ICopyHost.IsUsb => IsUsb;
 
-    void ICopyHost.Change(Func<SavedState, SavedState> change) => SaveFirst(change);
+    void ICopyHost.Change(Func<SavedState, SavedState> change) => Change(change);
 
     void ICopyHost.Note(string text, bool isProblem) => Note(text, isProblem);
 
