@@ -1434,8 +1434,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         await live.StopAsync();
         SeeLive(live);
         var fault = live.Fault is not { } reason ? null
-            : live.DiskError is null ? $"The connection ended, so data is missing after this file: {reason}"
-            : $"Data is missing after this file. {reason}";
+            : reason == LiveRecording.NotSaved ? $"Data is missing after this file. {reason}"
+            : $"The connection ended, so data is missing after this file: {reason}";
         RecordingInfo? info;
         try
         {
@@ -1473,7 +1473,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
         if (fault is not null)
         {
-            Note(live.DiskError is null ? $"The samples stopped coming. {live.Fault}" : live.Fault!, isProblem: true);
+            Note(live.Fault == LiveRecording.NotSaved ? LiveRecording.NotSaved : $"The samples stopped coming. {live.Fault}", isProblem: true);
             _interrupted = _saved.Plan;
             if (BrokeOffAfterRunningWell(live))
             {

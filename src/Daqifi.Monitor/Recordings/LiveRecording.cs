@@ -13,6 +13,9 @@ public sealed record LastSample(DateTimeOffset At, IReadOnlyList<int> Analog, Re
 /// </summary>
 public sealed class LiveRecording
 {
+    /// <summary>The <see cref="Fault"/> when it ended because of the disk.</summary>
+    public const string NotSaved = "The computer could not save all samples. Is its disk full?";
+
     private const int MaxFrame = 4096;
 
     /// <summary>One sample a second is the slowest rate, so this is no pause between two samples.</summary>
@@ -140,7 +143,11 @@ public sealed class LiveRecording
             while (true)
             {
                 var (frame, sample) = await ReadFrameAsync(_session, _end.Token);
-                await _file.WriteAsync(frame);
+                if (!await SaveAsync(() => _file.WriteAsync(frame).AsTask()))
+                {
+                    return;
+                }
+
                 Interlocked.Increment(ref _rows);
                 _lastRow = _now();
                 _last = SampleOf(sample);
@@ -149,7 +156,11 @@ public sealed class LiveRecording
                 // So that a stop of the computer loses seconds, not hours.
                 if (Environment.TickCount64 - flushedAt > 5000)
                 {
-                    await _file.FlushAsync();
+                    if (!await SaveAsync(() => _file.FlushAsync()))
+                    {
+                        return;
+                    }
+
                     flushedAt = Environment.TickCount64;
                 }
             }
@@ -162,43 +173,38 @@ public sealed class LiveRecording
         {
             _fault = _end.IsCancellationRequested ? null : $"The board sent an error between two samples: {e.Error}";
         }
-        catch (IOException e)
-        {
-            // Only the file throws this. What did not fit is lost, also after a stop.
-            DiskFailed(e);
-        }
-        catch (BoardUnreachableException e)
+        catch (Exception e) when (e is BoardUnreachableException or IOException or UnauthorizedAccessException)
         {
             // The connection also ends when the board closes it right after a stop.
             _fault = _end.IsCancellationRequested ? null : e.Message;
         }
         finally
         {
-            try
+            await SaveAsync(() =>
             {
                 _toDisk(_file);
-            }
-            catch (IOException e)
-            {
-                DiskFailed(e);
-            }
+                return Task.CompletedTask;
+            });
 
             // Also after a failure before. What the file has can be read and moved only when it is closed.
-            try
-            {
-                await _file.DisposeAsync();
-            }
-            catch (IOException e)
-            {
-                DiskFailed(e);
-            }
+            await SaveAsync(() => _file.DisposeAsync().AsTask());
         }
     }
 
-    private void DiskFailed(IOException e)
+    /// <summary>A step with the file. False: the disk failed, and what did not fit is lost, also after a stop.</summary>
+    private async Task<bool> SaveAsync(Func<Task> save)
     {
-        _diskError ??= e.Message;
-        _fault ??= "The computer could not save all samples. Is its disk full?";
+        try
+        {
+            await save();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _diskError ??= e.Message;
+            _fault ??= NotSaved;
+            return false;
+        }
     }
 
     /// <summary>One sample with its length in front, as it is in a file of the card.</summary>
