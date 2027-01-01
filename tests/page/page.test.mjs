@@ -112,7 +112,7 @@ test('INV-080: the page says that the card failed and where the samples go', asy
   assert.match(await page.locator('#card-problem').textContent(), /No data reaches the SD card\. The samples come straight to the computer\. .*Data is missing\.$/);
 });
 
-test('INV-141: the page says that the disk of the computer is nearly full', async () => {
+test('INV-151: the page says that the disk of the computer is nearly full', async () => {
   const text = 'The disk of the computer has only 31.0 MB free. This recording needs up to 12.1 MB a day.';
   await change(m => {
     m.plan = { channels: [0], rateHz: 10, collectEveryMinutes: 60 };

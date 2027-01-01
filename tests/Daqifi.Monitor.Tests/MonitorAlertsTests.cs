@@ -59,7 +59,7 @@ public sealed class MonitorAlertsTests
         folder.Delete(recursive: true);
     }
 
-    [Fact(DisplayName = "INV-141: A disk with less room than the recording needs for a day is reported at once, and when it has room again")]
+    [Fact(DisplayName = "INV-151: A disk with less room than the recording needs for a day is reported at once, and when it has room again")]
     public async Task A_disk_that_is_nearly_full_is_reported_a_day_before()
     {
         await using var setup = new TestSetup();

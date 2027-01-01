@@ -130,7 +130,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact(DisplayName = "INV-140: With a full disk, a recording on the card goes on, and its file comes when there is room")]
+    [Fact(DisplayName = "INV-150: With a full disk, a recording on the card goes on, and its file comes when there is room")]
     public async Task With_a_full_disk_a_recording_on_the_card_goes_on()
     {
         await using var setup = new TestSetup();
@@ -157,7 +157,7 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
-    [Fact(DisplayName = "INV-140: When a file can't be saved here, the next recording starts at once")]
+    [Fact(DisplayName = "INV-150: When a file can't be saved here, the next recording starts at once")]
     public async Task When_a_file_can_not_be_saved_here_the_next_recording_starts_at_once()
     {
         await using var setup = new TestSetup();

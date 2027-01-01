@@ -17,7 +17,7 @@ Nobody looks at the page every hour. The server watches the reports, so an alert
 - INV-060 — Send one message for each trouble, and one when it is over. A restart of the server sends no second one.
 - INV-061 — If a message can't be sent, try again until it can or the trouble is over.
 - INV-062 — Send no alert after the owner stopped the recording.
-- INV-141 — Alert at once if the disk of the computer has less room than the recording needs for a day, and when it has room again.
+- INV-151 — Alert at once if the disk of the computer has less room than the recording needs for a day, and when it has room again.
 
 ## Scenarios
 
