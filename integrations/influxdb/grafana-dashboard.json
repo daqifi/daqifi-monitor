@@ -100,7 +100,55 @@
             "type": "influxdb",
             "uid": "${source}"
           },
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^AI/ and contains(value: r.board, set: ${board:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^AI[0-9]+$/ and contains(value: r.board, set: ${board:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Sensors",
+      "description": "The sensors that you set up on the page of the monitor, each in its own unit.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${source}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "displayName": "${__field.labels.board} ${__field.labels.input}",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "insertNulls": 900000
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${source}"
+          },
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field !~ /^(AI|DIO)[0-9]+$/ and contains(value: r.board, set: ${board:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
         }
       ],
       "options": {
@@ -124,7 +172,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 22,
         "w": 24,
         "h": 14
       },
@@ -174,7 +222,7 @@
             "type": "influxdb",
             "uid": "${source}"
           },
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^DIO/ and contains(value: r.board, set: ${board:json}))\n  |> map(fn: (r) => ({r with _value: if r._value then 1 else 0}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^DIO[0-9]+$/ and contains(value: r.board, set: ${board:json}))\n  |> map(fn: (r) => ({r with _value: if r._value then 1 else 0}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
         }
       ],
       "options": {

@@ -48,11 +48,24 @@ public sealed record MonitorView(
     /// <summary>The inputs at this moment. Null: no samples come straight here. The board gives no voltage while it records to its card.</summary>
     [JsonIgnore]
     public InputValues? Values { get; init; }
+
+    /// <summary>What the owner has set up on the analog inputs. A file has the sensors of its start.</summary>
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+
+    /// <summary>The sensors by which other programs get values now. During a live file, those of its start count for its inputs.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<Sensor> SensorsInUse => Current is { IsLive: true } file && Plan is { } plan
+        ? [.. file.Sensors, .. Sensors.Where(s => !plan.Channels.Contains(s.Input))]
+        : Sensors;
 }
 
 /// <param name="Volts">For each analog input of the recording, by its number.</param>
 /// <param name="Digital">For DIO0 and up. Empty if the recording has no digital inputs.</param>
-public sealed record InputValues(IReadOnlyDictionary<int, double> Volts, IReadOnlyList<bool> Digital);
+public sealed record InputValues(IReadOnlyDictionary<int, double> Volts, IReadOnlyList<bool> Digital)
+{
+    /// <summary>Each sensor of the recording with its value. Null: the sensor can't give this voltage.</summary>
+    public IReadOnlyList<(Sensor Sensor, double? Value)> Sensors { get; init; } = [];
+}
 
 /// <summary>How the card did since the start of the file, as far as the looks at it can tell.</summary>
 internal sealed record CardWatch(string File, StreamCounters Last, DateTimeOffset GoodSince)
@@ -238,6 +251,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
                 Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
                 Values = ValuesNow(),
+                Sensors = _saved.Sensors,
             };
         }
     }
@@ -263,7 +277,10 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         var digital = plan.Digital ? last.Digital.ToArray().SelectMany(b => Enumerable.Range(0, 8).Select(bit => (b >> bit & 1) == 1)).ToList() : [];
-        return new InputValues(volts, digital);
+        return new InputValues(volts, digital)
+        {
+            Sensors = (_saved.Current?.Sensors ?? []).Where(s => volts.ContainsKey(s.Input)).Select(s => (s, s.ToValue(volts[s.Input]))).ToList(),
+        };
     }
 
     /// <summary>
@@ -373,6 +390,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             Note($"The stop of {left.Name} did not reach the earlier board, so that one can still record.", isProblem: true);
         }
 
+        if (_saved.Sensors.Count > 0 && _saved.Serial is not null && status.Serial != _saved.Serial)
+        {
+            Note("This is another board, and the sensors stay set up as they were. Check that they are connected to the same inputs.");
+        }
+
         // The files stay on the card of their board, and no other board is asked for them.
         var leftThere = status.Serial == _saved.Serial ? 0 : _saved.ToCollect.Count(_copier.IsHere);
         Change(s => s with
@@ -397,6 +419,55 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             await UseBoardAsync(board => TryReadSpaceAsync(board, ct), ct);
         }
     }, ct);
+
+    /// <summary>Sets up what is connected to an input. The file that runs now keeps what it has. It needs no answer of the board.</summary>
+    public void SetSensor(Sensor sensor)
+    {
+        // The load comes from the board, not from the page.
+        sensor = sensor with { Name = sensor.Name?.Trim()!, Unit = sensor.Unit?.Trim()!, InputLoad = null };
+        lock (_lock)
+        {
+            if (_saved.Host is null)
+            {
+                throw new MonitorException("Choose the board first.");
+            }
+
+            if (sensor.FindFault(_status?.AnalogChannels is > 0 and var inputs ? inputs : 16) is { } fault)
+            {
+                throw new MonitorException(fault);
+            }
+
+            var others = _saved.Sensors.Where(s => s.Input != sensor.Input).ToList();
+            if (others.FirstOrDefault(s => s.Name.Equals(sensor.Name, StringComparison.OrdinalIgnoreCase)) is { } other)
+            {
+                throw new MonitorException($"AI{other.Input} has this name already.");
+            }
+
+            Change(s => s with { Sensors = [.. others.Append(sensor).OrderBy(o => o.Input)] });
+        }
+
+        Note($"AI{sensor.Input} is {sensor.Name} now: {sensor.Text}.{FromNextFile}");
+    }
+
+    public void RemoveSensor(int input)
+    {
+        lock (_lock)
+        {
+            if (_saved.Sensors.All(s => s.Input != input))
+            {
+                return;
+            }
+
+            Change(s => s with { Sensors = [.. s.Sensors.Where(o => o.Input != input)] });
+        }
+
+        Note($"AI{input} has no sensor any more.{FromNextFile}");
+    }
+
+    private string FromNextFile => _saved.Current is null ? "" : " That counts from the next file.";
+
+    private static List<Sensor> SensorsOf(SavedState saved, RecordingPlan plan, BoardStatus status) =>
+        [.. saved.Sensors.Where(s => plan.Channels.Contains(s.Input)).Select(s => s with { InputLoad = status.InputLoad })];
 
     public Task StartAsync(RecordingPlan plan, CancellationToken ct) => WithBoardAsync(async () =>
     {
@@ -985,12 +1056,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             var file = new StartedFile(name, now, plan.Label)
             {
                 RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? StreamTarget.Usb : StreamTarget.Wifi,
+                Sensors = SensorsOf(_saved, plan, status),
             };
             string path;
             try
             {
                 Change(s => s with { Current = file });
-                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
+                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []) { Sensors = file.Sensors }, status.Configuration, now);
             }
             catch
             {
@@ -1328,6 +1400,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var file = new StartedFile(name, now, plan.Label)
         {
             RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
+            Sensors = SensorsOf(_saved, plan, _status!),
         };
         Change(s => s with { Current = file });
         try

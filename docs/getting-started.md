@@ -60,6 +60,8 @@ ssh -L 8787:localhost:8787 pi@raspberrypi.local
 
 If it says "Complete", no sample is missing, except at most the last second. You can leave.
 
+To see °C or bar in place of volts, open "Sensors" and [give the input a name and a unit](sensors.md).
+
 To look after a second board, open "Add another board" at the end of the page. All boards are then in a list at the top.
 
 ## 4. Open the page from anywhere

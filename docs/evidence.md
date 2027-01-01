@@ -217,9 +217,17 @@ On 2027-01-01, on Linux, with three simulated boards and the real programs in co
 - 70 seconds after each disturbance, Prometheus, the OPC UA client and the broker had new values again, and Home Assistant showed the boards.
 - The monitor used 191 to 263 MB of memory and 251 to 276 open files, with no growth over the hours.
 - Once, the monitor could not prove after a break that a recording was its own, and asked the owner. That is the rule, and a person had to answer.
-- When a connection broke during a recording straight to the computer, the next file began at the next look, up to a minute later (INV-076). In most cycles it was about 55 seconds.
+- When a connection broke during a recording straight to the computer, the next file began at the next look, up to a minute later (INV-076). In most cycles it was about 55 seconds. Since version 0.6.0 the monitor tries again after 2 seconds (INV-155). That ran only with the simulated board.
 
 Not checked: real boards, and a run of days.
+
+## Sensors with names and units
+
+Only with the simulated board so far, for version 0.6.0. The tests compare each kind with values calculated by hand: two points, 4 to 20 mA, and a thermistor to GND and to the supply, with and without the 20 kΩ of a Nyquist 1 input. They also read the names, units and values from the table, the chart and each of the four connections to other programs.
+
+- The 20 kΩ come from the schematic of the Nyquist 1. Nobody measured them for this.
+- No thermistor and no transmitter was connected to a board yet.
+- With the demo board, both dashboards showed two sensors in Grafana 13.4.1, from Prometheus 3.17.0 and InfluxDB 2.
 
 ## Not known yet
 

@@ -94,6 +94,44 @@
       <p id="start-answer" class="notice problem" role="alert" hidden></p>
     </form>
 
+    <details id="sensors-section" class="card" hidden>
+      <summary>Sensors <span id="sensors-now" class="quiet"></span></summary>
+      <p class="quiet">Give an input a name and a unit, and see “Oven 2, 181.4 °C” in place of “AI3, 2.27 V”. The volts stay in every table. Each file keeps the sensors that it began with, so a change counts from the next file. <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/sensors.md" target="_blank" rel="noreferrer">How to choose</a></p>
+      <ul id="sensors"></ul>
+      <form id="sensor-form">
+        <div class="pair">
+          <label>Input
+            <select id="sensor-input"></select>
+          </label>
+          <label>Name
+            <input id="sensor-name" maxlength="40" placeholder="Oven 2" autocomplete="off" required>
+          </label>
+        </div>
+        <div class="pair">
+          <label>What is connected
+            <select id="sensor-kind">
+              <option value="twoPoints">a sensor with two known points</option>
+              <option value="currentLoop">a 4 to 20 mA transmitter</option>
+              <option value="thermistorToGround">an NTC thermistor to GND</option>
+              <option value="thermistorToSupply">an NTC thermistor to the supply</option>
+              <option value="voltage">a voltage, only with a name</option>
+            </select>
+          </label>
+          <label>Unit
+            <input id="sensor-unit" maxlength="12" list="units" placeholder="°C" autocomplete="off" required>
+          </label>
+        </div>
+        <datalist id="units"><option>°C</option><option>°F</option><option>bar</option><option>psi</option><option>kPa</option><option>%</option><option>A</option><option>kg</option><option>N</option><option>mm</option></datalist>
+        <p id="sensor-help" class="quiet"></p>
+        <div id="sensor-numbers" class="pair"></div>
+        <label>Calibrated on (optional)
+          <input id="sensor-date" type="date">
+        </label>
+        <button type="submit">Save the sensor</button>
+      </form>
+      <p id="sensors-answer" class="notice problem" role="alert" hidden></p>
+    </details>
+
     <section class="card">
       <h2>Recordings</h2>
       <p id="no-recordings" class="quiet">Nothing here yet. Files come from the board at each collection.</p>

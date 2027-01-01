@@ -25,7 +25,8 @@ function chart(series, preview, width) {
   const known = [...low, ...high].filter(v => v != null);
   if (!known.length) return make('p', `${series.name}: no values`, { class: 'quiet' });
   let min = Math.min(...known), max = Math.max(...known);
-  const range = `${number(min)} to ${number(max)}${preview.unit ? ` ${preview.unit}` : ''}`;
+  const unit = series.unit ?? preview.unit;
+  const range = `${number(min)} to ${number(max)}${unit ? ` ${unit}` : ''}`;
   if (max - min < 0.01) [min, max] = [min - 0.005, max + 0.005];
   const x = i => left + (low.length > 1 ? i / (low.length - 1) : 0.5) * (width - left - right);
   const y = v => top + (max - v) / (max - min) * (height - top - bottom);
@@ -62,17 +63,17 @@ function chart(series, preview, width) {
     cursor.setAttribute('x1', x(slot));
     cursor.setAttribute('x2', x(slot));
     cursor.setAttribute('visibility', 'visible');
-    reading.textContent = `${moment(slot / Math.max(1, low.length - 1) * preview.seconds, preview)}: ${number((low[slot] + high[slot]) / 2)}${preview.unit ? ` ${preview.unit}` : ''}`;
+    reading.textContent = `${moment(slot / Math.max(1, low.length - 1) * preview.seconds, preview)}: ${number((low[slot] + high[slot]) / 2)}${unit ? ` ${unit}` : ''}`;
   });
   picture.addEventListener('pointerleave', () => {
     cursor.setAttribute('visibility', 'hidden');
     reading.textContent = range;
   });
-  box.append(title, picture);
+  box.append(title, ...(series.note ? [make('p', series.note, { class: 'quiet note' })] : []), picture);
   return box;
 }
 
-const number = v => Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(Math.abs(v) >= 10 ? 1 : 3);
+const number = v => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(Math.abs(v) >= 10 ? 1 : 3);
 const moment = (seconds, preview) => preview.startedAt
   ? new Date(Date.parse(preview.startedAt) + seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: preview.seconds < 600 ? '2-digit' : undefined })
   : `${seconds.toFixed(0)} s`;

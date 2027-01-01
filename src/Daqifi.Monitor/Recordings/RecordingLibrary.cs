@@ -50,6 +50,9 @@ public sealed record RecordingInfo
     /// <summary>The scaling of the board, one entry for each analog input.</summary>
     public BoardScaling? Scaling { get; init; }
 
+    /// <summary>The sensors on its inputs, as they were at the start of the file.</summary>
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+
     /// <summary>A name can come again with another recording. The bytes tell.</summary>
     public bool IsSameFileAs(RecordingInfo other) => (Name, Size, Crc32) == (other.Name, other.Size, other.Crc32);
 }
@@ -69,6 +72,7 @@ public sealed record RecordingHealth(HealthState State, string? Text = null);
 public sealed record RecordingOrigin(string Recording, int RateHz, string? Label, DateTimeOffset? StartedAt, long? Counted, IReadOnlyList<string> Faults)
 {
     public DateTimeOffset? FirstSampleAt { get; init; }
+    public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 }
 
 /// <summary>The part of the board state that turns the raw numbers of a file into volts.</summary>
@@ -118,7 +122,14 @@ public sealed record BoardScaling(
 /// <param name="Digital">One bit for each of the digital inputs. Null: the file has none.</param>
 public sealed record Sample(DateTimeOffset At, IReadOnlyList<(int Input, double Volts)> Volts, uint? Digital, int DigitalInputs);
 
-public sealed record PreviewSeries(string Name, double?[] Low, double?[] High);
+public sealed record PreviewSeries(string Name, double?[] Low, double?[] High)
+{
+    /// <summary>The unit of a sensor. Null: that of the whole preview.</summary>
+    public string? Unit { get; init; }
+
+    /// <summary>The input of a sensor and its setup, in words.</summary>
+    public string? Note { get; init; }
+}
 
 /// <summary>A picture of a recording: the lowest and the highest value of each input, in slots of equal length.</summary>
 public sealed record Preview(DateTimeOffset? StartedAt, double Seconds, long Rows, string? Unit, IReadOnlyList<PreviewSeries> Series);
@@ -314,6 +325,7 @@ public sealed partial class RecordingLibrary
                 Counted = origin?.Counted,
                 Faults = origin?.Faults ?? [],
                 Scaling = BoardScaling.From(configuration),
+                Sensors = origin?.Sensors ?? [],
             };
             Put(part, info);
             return info;
@@ -379,6 +391,7 @@ public sealed partial class RecordingLibrary
             RateHz = origin.RateHz,
             IsLive = true,
             Scaling = BoardScaling.From(configuration),
+            Sensors = origin.Sensors,
         };
         lock (_pairs)
         {
@@ -687,14 +700,20 @@ public sealed partial class RecordingLibrary
     public async Task WriteCsvAsync(RecordingInfo info, TextWriter writer, CancellationToken ct)
     {
         await using var file = OpenFile(info);
-        var source = await OpenAsync(info, file, ct);
+        var source = new SensorSampleSource(await OpenAsync(info, file, ct), info.Sensors);
+        if (source.Titles.Any(t => !Ascii.IsValid(t)))
+        {
+            // Without this mark, Excel shows other characters in place of a degree sign.
+            await writer.WriteAsync('\uFEFF');
+        }
+
         await new CsvExporter().ExportAsync(
             source,
             writer,
             new CsvExportOptions
             {
                 UseRelativeTime = info.SamplesFrom is null,
-                ColumnHeader = (channel, unit) => unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
+                ColumnHeader = (channel, unit) => source.TitleOf(channel) is { } title ? title : unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
             },
             cancellationToken: ct);
     }
@@ -735,6 +754,9 @@ public sealed partial class RecordingLibrary
 
         var seconds = first is { } a && last is { } z ? Math.Max((z - a).TotalSeconds, 0) : 0;
         var slots = (int)Math.Clamp(rows, 1, PreviewSlots);
+        var names = session.AnalogChannelNumbers;
+        var inputs = Enumerable.Range(0, width).Select(i => names is not null && i < names.Count ? names[i] : i).ToList();
+        var sensors = inputs.Select(i => session.RawAdcCodesScaled ? info.Sensors.FirstOrDefault(s => s.Input == i) : null).ToList();
         var low = NewSlots(width, slots);
         var high = NewSlots(width, slots);
         await foreach (var entry in session.Samples.WithCancellation(ct))
@@ -743,16 +765,21 @@ public sealed partial class RecordingLibrary
             var slot = Math.Clamp((int)(at * slots), 0, slots - 1);
             for (var i = 0; i < entry.AnalogValues.Count; i++)
             {
-                var value = entry.AnalogValues[i];
+                // Each value, and not only the lowest and the highest: a thermistor turns them around.
+                if ((sensors[i] is { } sensor ? sensor.ToValue(entry.AnalogValues[i]) : entry.AnalogValues[i]) is not { } value)
+                {
+                    continue;
+                }
+
                 low[i][slot] = low[i][slot] is { } l ? Math.Min(l, value) : value;
                 high[i][slot] = high[i][slot] is { } h ? Math.Max(h, value) : value;
             }
         }
 
-        var names = session.AnalogChannelNumbers;
         var series = Enumerable.Range(0, width)
-            .Select(i => new PreviewSeries(
-                string.Create(CultureInfo.InvariantCulture, $"AI{(names is not null && i < names.Count ? names[i] : i)}"), low[i], high[i]))
+            .Select(i => string.Create(CultureInfo.InvariantCulture, $"AI{inputs[i]}") is var input && sensors[i] is { } sensor
+                ? new PreviewSeries(sensor.Name, low[i], high[i]) { Unit = sensor.Unit, Note = $"{input}: {sensor.Text}" }
+                : new PreviewSeries(input, low[i], high[i]))
             .ToList();
         return new Preview(info.StartedAt, seconds, rows, session.RawAdcCodesScaled ? "V" : null, series);
     }

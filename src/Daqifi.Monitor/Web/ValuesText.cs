@@ -67,6 +67,13 @@ public static class ValuesText
             Gauge("daqifi_input_volts", "The last voltage of an input. Only while the samples come straight to the computer.", volts, ("input", $"AI{input}"));
         }
 
+        foreach (var (sensor, value) in view.Values?.Sensors ?? [])
+        {
+            Gauge(
+                "daqifi_sensor_value", "The last value of a sensor, in its unit. Only while the samples come straight to the computer.", value,
+                ("input", $"AI{sensor.Input}"), ("sensor", sensor.Name), ("unit", sensor.Unit));
+        }
+
         foreach (var (isHigh, input) in (view.Values?.Digital ?? []).Select((d, i) => (d, i)))
         {
             Gauge("daqifi_digital_input", "The last state of a digital input. Only while the samples come straight to the computer.", isHigh ? 1 : 0, ("input", $"DIO{input}"));

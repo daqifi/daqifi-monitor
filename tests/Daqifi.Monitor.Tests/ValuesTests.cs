@@ -214,6 +214,22 @@ public sealed class ValuesTests : IAsyncLifetime
         Assert.DoesNotContain(Read(), v => v.Key.StartsWith("daqifi_input_volts", StringComparison.Ordinal));
     }
 
+    [Fact(DisplayName = "INV-160: A sensor is there with its name and unit, by the setup of the file that runs, and the volts stay")]
+    public async Task A_sensor_is_there_with_its_name_and_unit()
+    {
+        Engine.SetSensor(SensorTests.Oven());
+        await Engine.StartAsync(Plan() with { WithoutCard = true }, default);
+        Engine.SetSensor(SensorTests.Oven(top: 400) with { Name = "Later" });
+
+        var values = Read();
+
+        var sensor = Assert.Single(values, v => v.Key.StartsWith("daqifi_sensor_value", StringComparison.Ordinal));
+        Assert.EndsWith("input=\"AI5\",sensor=\"Oven 2\",unit=\"°C\"}", sensor.Key);
+        Assert.Equal((values[Input("volts", "AI5")] - 1) * 50, sensor.Value, 6);
+        await Engine.StopAsync(default);
+        Assert.DoesNotContain(Read(), v => v.Key.StartsWith("daqifi_sensor_value", StringComparison.Ordinal));
+    }
+
     [Fact(DisplayName = "INV-129: A board that is out of reach gives no old values")]
     public async Task A_board_out_of_reach_gives_no_old_values()
     {

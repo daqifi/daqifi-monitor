@@ -1,3 +1,4 @@
+using Daqifi.Monitor.Recordings;
 using System.Globalization;
 using Opc.Ua;
 using Opc.Ua.Server;
@@ -62,12 +63,31 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
                     _boards[station.Id] = board;
                 }
 
+                await TakeSensorsAsync(board, station.Engine.View().SensorsInUse, ct);
                 board.Show(station, SystemContext);
             }
         }
         finally
         {
             _update.Release();
+        }
+    }
+
+    private async Task TakeSensorsAsync(BoardNode board, IReadOnlyList<Sensor> sensors, CancellationToken ct)
+    {
+        foreach (var gone in board.Sensors.Except(sensors.Select(s => s.Input)).ToList())
+        {
+            await DeleteNodeAsync(SystemContext, board.RemoveSensor(gone), ct);
+        }
+
+        foreach (var sensor in sensors)
+        {
+            if (!board.Sensors.Contains(sensor.Input))
+            {
+                await AddNodeAsync(SystemContext, board.Root.NodeId, board.AddSensor(sensor.Input), ct);
+            }
+
+            board.Describe(sensor);
         }
     }
 
@@ -124,6 +144,39 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
 
         public BaseObjectState Root { get; }
 
+        /// <summary>The inputs with a node for their sensor.</summary>
+        public HashSet<int> Sensors { get; } = [];
+
+        /// <summary>The name and the unit of a sensor can change. Its node and address stay, so that a program goes on with it.</summary>
+        public void Describe(Sensor sensor)
+        {
+            var node = (AnalogUnitState)_values[SensorOn(sensor.Input)];
+            if (node.DisplayName.Text != sensor.Name)
+            {
+                node.DisplayName = new LocalizedText(sensor.Name);
+            }
+
+            if (node.EngineeringUnits!.Value?.DisplayName.Text != sensor.Unit)
+            {
+                node.EngineeringUnits.Value = UnitOf(sensor.Unit);
+            }
+        }
+
+        public BaseDataVariableState AddSensor(int input)
+        {
+            Sensors.Add(input);
+            return Make(
+                SensorOn(input), "The last value of the sensor on this input, while the samples come straight to the computer.", DataTypeIds.Double, ("", "", -1));
+        }
+
+        /// <summary>Returns the address of the node that has to go.</summary>
+        public NodeId RemoveSensor(int input)
+        {
+            Sensors.Remove(input);
+            _values.Remove(SensorOn(input), out var node);
+            return node!.NodeId;
+        }
+
         public void Show(Station station, ServerSystemContext context)
         {
             var view = station.Engine.View();
@@ -152,6 +205,12 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
                 Set(Analog(i), view.Values?.Volts.TryGetValue(i, out var volts) == true && double.IsFinite(volts) ? volts : default(Variant), why);
             }
 
+            foreach (var input in Sensors)
+            {
+                var value = view.Values?.Sensors.FirstOrDefault(s => s.Sensor.Input == input).Value;
+                Set(SensorOn(input), value is { } number ? number : default(Variant), why);
+            }
+
             for (var i = 0; i < AllDigital; i++)
             {
                 Set(Digital(i), view.Values?.Digital is { } digital && i < digital.Count ? digital[i] : default(Variant), why);
@@ -162,11 +221,28 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
 
         private static string Analog(int input) => string.Create(CultureInfo.InvariantCulture, $"AI{input}");
 
+        private static string SensorOn(int input) => Analog(input) + "Sensor";
+
         private static string Digital(int input) => string.Create(CultureInfo.InvariantCulture, $"DIO{input}");
 
         private static Variant TimeOf(DateTimeOffset? at) => at is { } time ? new Variant(new DateTimeUtc(time.UtcDateTime)) : default;
 
-        private void Add(string name, string description, NodeId type, (string Short, string Long, int Id)? unit = null)
+        /// <summary>The unit as the UNECE names it. Its number is made of the letters of its code. A unit without a code keeps its text.</summary>
+        private static EUInformation UnitOf(string unit)
+        {
+            var code = unit switch
+            {
+                "°C" => "CEL", "°F" => "FAH", "K" => "KEL", "V" => "VLT", "A" => "AMP", "mA" => "4K", "bar" => "BAR", "psi" => "PS",
+                "Pa" => "PAL", "kPa" => "KPA", "%" => "P1", "kg" => "KGM", "g" => "GRM", "N" => "NEW", "mm" => "MMT", "cm" => "CMT",
+                "m" => "MTR", "m/s" => "MTS", "Hz" => "HTZ", _ => null,
+            };
+            return new EUInformation(unit, unit, code is null ? Namespace : UnitNamespace) { UnitId = code?.Aggregate(0, (id, letter) => (id << 8) | letter) ?? -1 };
+        }
+
+        private void Add(string name, string description, NodeId type, (string Short, string Long, int Id)? unit = null) =>
+            Root.AddChild(Make(name, description, type, unit));
+
+        private BaseDataVariableState Make(string name, string description, NodeId type, (string Short, string Long, int Id)? unit)
         {
             BaseDataVariableState value;
             if (unit is { } u)
@@ -188,8 +264,8 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
             value.Description = new LocalizedText(description);
             value.TypeDefinitionId = unit is null ? VariableTypeIds.BaseDataVariableType : VariableTypeIds.AnalogUnitType;
             value.ReferenceTypeId = ReferenceTypeIds.HasComponent;
-            Root.AddChild(value);
             _values[name] = value;
+            return value;
         }
 
         private void Describe(BaseVariableState node, string id, QualifiedName name, NodeId type)

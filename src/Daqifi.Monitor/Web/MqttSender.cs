@@ -1,3 +1,4 @@
+using Daqifi.Monitor.Recordings;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -220,7 +221,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         if (values is not null)
         {
             // Not kept by the broker: who comes later must not take it for a new one.
-            await settings.SendAsync(client, topic + "/values", JsonSerializer.Serialize(values, _json), false, ct);
+            await settings.SendAsync(client, topic + "/values", JsonSerializer.Serialize(WithSensors(values, view.Values!), _json), false, ct);
         }
     }
 
@@ -238,6 +239,19 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
 
         return values;
+    }
+
+    /// <summary>The sensors stand apart from the inputs, so that what reads the volts goes on as before.</summary>
+    private static Dictionary<string, object> WithSensors(SortedDictionary<string, object> values, InputValues inputs)
+    {
+        var all = new Dictionary<string, object>(values);
+        if (inputs.Sensors.Count > 0)
+        {
+            all["sensors"] = inputs.Sensors.ToDictionary(
+                s => string.Create(CultureInfo.InvariantCulture, $"AI{s.Sensor.Input}"), s => s.Value is { } value ? Math.Round(value, 6) : (double?)null);
+        }
+
+        return all;
     }
 
     private static int OrderOf(string input) => input[0] == 'A'
@@ -311,6 +325,23 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
             else
             {
                 Add(key, "binary_sensor", name, $"{{{{ 'ON' if value_json.{name} else 'OFF' }}}}", availableIf: "value_json.live", category: null, valuesTopic: topic + "/values");
+            }
+
+            if (!isAnalog)
+            {
+                continue;
+            }
+
+            if (inputs.Contains(name) && view.SensorsInUse.FirstOrDefault(s => s.Input == i) is { } sensor)
+            {
+                // "None" is what Home Assistant takes for a value that is not known.
+                Add(
+                    key + "_sensor", "sensor", sensor.Name, $"{{{{ (value_json.sensors | default({{}})).{name} | default('None') }}}}",
+                    sensor.Unit is "°C" or "°F" or "K" ? "temperature" : null, sensor.Unit, "measurement", "value_json.live", null, topic + "/values");
+            }
+            else
+            {
+                components[key + "_sensor"] = new { platform = "sensor" };
             }
         }
 
