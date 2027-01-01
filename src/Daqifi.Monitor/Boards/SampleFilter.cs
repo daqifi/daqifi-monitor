@@ -64,6 +64,18 @@ internal sealed class SampleFilter
             return 0;
         }
 
+        // The length of a sample can be 8, the same byte as the tag. Then the byte before it looks like a length too.
+        // Its sample would have the time 8, so the one after it goes first.
+        if (bytes.Length == prefix + 1)
+        {
+            return null;
+        }
+
+        if (bytes[prefix + 1] == TimeTag && SampleAt(bytes[prefix..]) is not 0 and var next)
+        {
+            return next is null ? null : 0;
+        }
+
         if (bytes.Length < prefix + length)
         {
             return null;

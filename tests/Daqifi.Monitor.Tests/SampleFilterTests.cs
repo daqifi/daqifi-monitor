@@ -40,6 +40,34 @@ public sealed class SampleFilterTests
         }
     }
 
+    [Theory(DisplayName = "INV-076: The shortest sample is no part of an answer, with nothing after it")]
+    [InlineData(1)]
+    [InlineData(1400)]
+    public void A_sample_whose_length_looks_like_its_tag_is_taken_out(int atOnce)
+    {
+        var sample = Convert.FromHexString("080880BD8314120154");
+        for (var at = 0; at <= Answer.Length; at++)
+        {
+            Assert.Equal(Answer, Read([.. Encoding.ASCII.GetBytes(Answer[..at]), .. sample, .. Encoding.ASCII.GetBytes(Answer[at..])], atOnce));
+        }
+    }
+
+    [Fact(DisplayName = "INV-076: Half an answer never looks like a whole one")]
+    public void Half_an_answer_is_not_taken_for_a_whole_one()
+    {
+        // The length of this sample is 10, like the end of a line.
+        var sample = Convert.FromHexString("0A0880BD831412030A0808");
+        byte[] bytes = [.. Encoding.ASCII.GetBytes("DAQiFi,Nq1,0123456789ABCDEF,01-02;123;1"), .. sample, .. Encoding.ASCII.GetBytes("000\r\n")];
+        var filter = new SampleFilter();
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var mark = BoardSession.StreamMark().Match(filter.Add(bytes.AsSpan(i, 1)));
+
+            Assert.Equal(i == bytes.Length - 1, mark.Success);
+            Assert.True(!mark.Success || mark.Groups[2].Value == "1000");
+        }
+    }
+
     /// <summary>What a board on firmware 3.10.0 sent over WiFi at 1,000 samples a second. Only its serial number is replaced by zeros.</summary>
     [Theory(DisplayName = "INV-076: The answers that a real board mixed with its samples are whole")]
     [InlineData(

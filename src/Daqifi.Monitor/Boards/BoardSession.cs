@@ -457,13 +457,14 @@ public sealed partial class BoardSession : IAsyncDisposable
     [GeneratedRegex(@"\*\*ERROR: (-?\d+.*)$")]
     private static partial Regex ErrorLine();
 
-    [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r?\n", RegexOptions.IgnoreCase)]
+    // The whole end of the line, because a single '\n' can be the length of a sample that is not whole yet.
+    [GeneratedRegex(@"(DAQiFi,[^;\r\n]*);([01]);([0-3])\r\n", RegexOptions.IgnoreCase)]
     private static partial Regex StreamState();
 
-    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r?\n", RegexOptions.IgnoreCase)]
-    private static partial Regex StreamMark();
+    [GeneratedRegex(@"DAQiFi,[^;\r\n]*;(\d{1,18});(\d{1,18})\r\n", RegexOptions.IgnoreCase)]
+    internal static partial Regex StreamMark();
 
-    [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r?\n")]
+    [GeneratedRegex(@"[A-Z][A-Za-z]+=\d{1,18}\r\n")]
     private static partial Regex CounterLine();
 
     [GeneratedRegex(@"^(/dev/(cu|tty|pts/)[\w./-]*|COM\d{1,3})$", RegexOptions.IgnoreCase)]
