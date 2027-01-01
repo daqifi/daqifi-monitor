@@ -31,8 +31,12 @@ internal sealed class FakeInflux : IAsyncDisposable
     public bool IsOff { get; set; }
 
     private int _writes;
+    private int _requests;
 
     public int Writes => _writes;
+
+    /// <summary>All of them, also those that it refused.</summary>
+    public int Requests => _requests;
 
     public string Address => _app.Urls.First();
 
@@ -75,6 +79,7 @@ internal sealed class FakeInflux : IAsyncDisposable
             return Refuse(HttpStatusCode.NotFound, "bucket not found");
         }
 
+        Interlocked.Increment(ref _requests);
         var body = context.Request.Headers.ContentEncoding == "gzip" ? new GZipStream(context.Request.Body, CompressionMode.Decompress) : context.Request.Body;
         var lines = await new StreamReader(body).ReadToEndAsync();
         if (lines.Length > MaxRequest)

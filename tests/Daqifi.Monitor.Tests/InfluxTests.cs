@@ -179,6 +179,9 @@ public sealed class InfluxTests : IAsyncLifetime
 
         Assert.Equal(2 * points, _influx.Points.Count);
         Assert.Equal(points == 0 ? 2 : 0, View.Refused.Count);
+
+        // Not each of the 14,400 samples by itself.
+        Assert.InRange(_influx.Requests, 3, 500);
     }
 
     [Fact(DisplayName = "INV-137: A file that the database refuses is named, and the next ones go there")]
