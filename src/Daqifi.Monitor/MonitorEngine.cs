@@ -339,7 +339,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
         // The files stay on the card of their board, and no other board is asked for them.
         var leftThere = status.Serial == _saved.Serial ? 0 : _saved.ToCollect.Count(_copier.IsHere);
-        Change(s => s with
+        SaveFirst(s => s with
         {
             Host = host,
             Port = port,
@@ -418,7 +418,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         // Saved only now: a plan that the board refuses would be tried again and again.
-        Change(s => s with { Plan = plan });
+        SaveFirst(s => s with { Plan = plan });
         Note(string.Create(CultureInfo.InvariantCulture, $"Recording started: {Describe(plan)}."));
     }, ct);
 
@@ -470,6 +470,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             if (isRunning)
             {
                 Note(Stopped);
+                ThrowIfStopIsUnsaved();
             }
 
             return;
@@ -516,6 +517,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             {
                 _wake.Release();
             }
+
+            ThrowIfStopIsUnsaved();
         }, ct);
     }
 
@@ -953,7 +956,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             string path;
             try
             {
-                Change(s => s with { Current = file });
+                SaveFirst(s => s with { Current = file });
                 path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []), status.Configuration, now);
             }
             catch
@@ -1276,7 +1279,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
         };
-        Change(s => s with { Current = file });
+        SaveFirst(s => s with { Current = file });
         try
         {
             // The module disturbs the card, and nobody needs it with a cable. If it stays on, the card gets no recording.
@@ -1478,12 +1481,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             // The page saves both. In a file written by hand it can be missing, and without it no stream is ever ours.
             // The board is good without the disk too, so a full one must not cost the connection.
-            lock (_lock)
-            {
-                (_saved, _isUnsaved) = (_saved with { Serial = session.Serial }, true);
-            }
-
-            TrySaveAgain();
+            Change(s => s with { Serial = session.Serial });
         }
 
         if (isAnyBoard || string.IsNullOrEmpty(_saved.Serial) || session.Serial == _saved.Serial)
@@ -1643,13 +1641,40 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private DateTimeOffset? NextCollectionAt() =>
         _saved is { Plan.CollectEveryMinutes: { } minutes, Current: { } current } ? current.StartedAt.AddMinutes(minutes) : null;
 
+    /// <summary>
+    /// Keeps what has happened, or what the owner wants now. It counts at once. A disk that takes no file must keep neither a
+    /// stop from the board nor the samples from their file, so the next look saves it then.
+    /// </summary>
     private void Change(Func<SavedState, SavedState> change)
+    {
+        lock (_lock)
+        {
+            (_saved, _isUnsaved) = (change(_saved), true);
+            TrySaveAgain();
+        }
+    }
+
+    /// <summary>For a step that must not go on before the disk has it. A start is one: after a restart, its stream must be known.</summary>
+    private void SaveFirst(Func<SavedState, SavedState> change)
     {
         lock (_lock)
         {
             (_saved, _isUnsaved) = (change(_saved), true);
             _store.Save(_saved);
             _isUnsaved = false;
+        }
+    }
+
+    /// <summary>The recording has ended, but the file on the disk still asks for it.</summary>
+    private void ThrowIfStopIsUnsaved()
+    {
+        lock (_lock)
+        {
+            if (_isUnsaved)
+            {
+                throw new MonitorException("The recording has stopped, but the monitor can't save that on this computer. Is the disk full? "
+                    + "If the monitor restarts before it can save, it starts the recording again.");
+            }
         }
     }
 
@@ -1665,7 +1690,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             try
             {
-                Change(s => s);
+                SaveFirst(s => s);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -1717,7 +1742,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     bool ICopyHost.IsUsb => IsUsb;
 
-    void ICopyHost.Change(Func<SavedState, SavedState> change) => Change(change);
+    void ICopyHost.Change(Func<SavedState, SavedState> change) => SaveFirst(change);
 
     void ICopyHost.Note(string text, bool isProblem) => Note(text, isProblem);
 

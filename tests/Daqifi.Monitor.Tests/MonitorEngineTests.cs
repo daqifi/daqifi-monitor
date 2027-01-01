@@ -346,6 +346,27 @@ public sealed class MonitorEngineTests
         Assert.Contains("\"1234\"", File.ReadAllText(setup.StatePath));
     }
 
+    [Theory(DisplayName = "INV-154: A stop reaches the board also when the disk of the computer fails")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_reaches_the_board_also_when_the_disk_fails(bool withoutCard)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = withoutCard }, default);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+
+        var error = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Contains("has stopped, but the monitor can't save that", error.Message);
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassAsync(_hour);
+        Assert.False(setup.Board.Streaming);
+        Assert.Null(setup.Engine.View().Plan);
+        Assert.Single(setup.Library.List());
+    }
+
     [Theory(DisplayName = "INV-103: A disk that fails at the start of a recording without the card leaves the connection free")]
     [InlineData(false)]
     [InlineData(true)]
