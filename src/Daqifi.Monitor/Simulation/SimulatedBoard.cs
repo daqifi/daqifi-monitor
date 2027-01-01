@@ -21,13 +21,15 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>What a board has until a program sets it, and again after a loss of power.</summary>
     private const long NoLargestFile = 4_185_448_858;
 
+    private static int _lastPort = Random.Shared.Next(20_000, 30_000);
+
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _lock = new();
     private readonly SortedDictionary<string, byte[]> _files = new(StringComparer.Ordinal);
     private readonly Queue<string> _errors = new();
     private readonly List<string> _commands = [];
-    private Socket _listener;
+    private TcpListener _listener;
     private Task _serving;
     private TcpClient? _client;
 
@@ -53,9 +55,17 @@ public sealed class SimulatedBoard : IAsyncDisposable
     {
         _time = time ?? TimeProvider.System;
         _bootedAt = _time.GetUtcNow() - TimeSpan.FromHours(1);
-        _listener = Bind(port);
-        _listener.Listen();
-        Port = ((IPEndPoint)_listener.LocalEndPoint!).Port;
+        if (port == 0)
+        {
+            _listener = ListenOnFreePort();
+        }
+        else
+        {
+            _listener = new TcpListener(IPAddress.Loopback, port);
+            _listener.Start();
+        }
+
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _serving = ServeAsync(_listener);
     }
 
@@ -295,41 +305,51 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The connection ends, and the board does not see it at once.</summary>
     public void CutConnection() => _client?.Dispose();
 
-    /// <summary>The board leaves the network. It keeps its port, or another program could take it before the board comes back.</summary>
+    /// <summary>The board leaves the network.</summary>
     public async Task GoOfflineAsync()
     {
-        await StopServingAsync();
-        _listener = Bind(Port);
+        _listener.Stop();
+        _client?.Dispose();
+        await _serving;
     }
 
     public void ComeBack()
     {
-        _listener.Listen();
+        _listener = new TcpListener(IPAddress.Loopback, Port);
+        _listener.Start();
         _serving = ServeAsync(_listener);
+    }
+
+    /// <summary>
+    /// Takes each port once, and below those that a system gives out by itself. Otherwise somebody else can get the port of
+    /// a board while it is offline.
+    /// </summary>
+    internal static TcpListener ListenOnFreePort()
+    {
+        while (true)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, Interlocked.Increment(ref _lastPort));
+            try
+            {
+                listener.Start();
+                return listener;
+            }
+            catch (SocketException)
+            {
+                // Another program has it.
+                listener.Dispose();
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
-        await StopServingAsync();
+        await GoOfflineAsync();
         _stop.Dispose();
     }
 
-    private static Socket Bind(int port)
-    {
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
-        return socket;
-    }
-
-    private async Task StopServingAsync()
-    {
-        _listener.Dispose();
-        _client?.Dispose();
-        await _serving;
-    }
-
-    private async Task ServeAsync(Socket listener)
+    private async Task ServeAsync(TcpListener listener)
     {
         var clients = new List<Task>();
         while (true)
@@ -337,7 +357,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             TcpClient client;
             try
             {
-                client = new TcpClient { Client = await listener.AcceptAsync(_stop.Token) };
+                client = await listener.AcceptTcpClientAsync(_stop.Token);
             }
             catch (Exception e) when (e is SocketException or OperationCanceledException or InvalidOperationException)
             {
