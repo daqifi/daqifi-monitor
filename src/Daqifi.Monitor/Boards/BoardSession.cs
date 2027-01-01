@@ -63,25 +63,31 @@ public sealed partial class BoardSession : IAsyncDisposable
 
     /// <summary>Connects to a board. What it sends before the first answer is the rest of an earlier client.</summary>
     /// <param name="isOurs">
-    /// Over USB, a stream of the board comes in between its answers. This decides whether to stop it. Without it, and when
-    /// it says no, the stream goes on and the opening fails.
+    /// A stream that the board sends over this connection comes in between its answers. This decides whether to stop it.
+    /// Without it, and when it says no, the stream goes on and the opening fails.
     /// </param>
-    public static async Task<BoardSession> OpenAsync(string host, int port, CancellationToken ct, Func<StreamFacts, bool>? isOurs = null)
+    /// <param name="canStream">
+    /// Whether the board can send a stream over the network to whoever connects. It does that when the connection of a
+    /// recording straight to the computer broke. Over USB a stream is always possible.
+    /// </param>
+    public static async Task<BoardSession> OpenAsync(
+        string host, int port, CancellationToken ct, Func<StreamFacts, bool>? isOurs = null, bool canStream = false)
     {
         var isUsb = IsUsb(host);
         var (connection, stream) = isUsb ? OpenPort(host) : await ConnectAsync(host, port, ct);
-        return await GreetAsync(connection, stream, isUsb, isOurs, ct);
+        return await GreetAsync(connection, stream, isUsb, isOurs, ct, canStream);
     }
 
     /// <summary>Talks to a board over a connection that is open already.</summary>
-    public static async Task<BoardSession> GreetAsync(IDisposable connection, Stream stream, bool isUsb, Func<StreamFacts, bool>? isOurs, CancellationToken ct)
+    public static async Task<BoardSession> GreetAsync(
+        IDisposable connection, Stream stream, bool isUsb, Func<StreamFacts, bool>? isOurs, CancellationToken ct, bool canStream = false)
     {
         var session = new BoardSession(connection, stream);
         try
         {
-            if (isUsb)
+            if (isUsb || canStream)
             {
-                await session.EndStreamAsync(isOurs, ct);
+                await session.EndStreamAsync(isUsb, isOurs, ct);
             }
 
             await session.GreetAsync(ct);
@@ -302,18 +308,18 @@ public sealed partial class BoardSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Finds out if a stream comes over this cable, and ends it if it is ours.</summary>
-    private async Task EndStreamAsync(Func<StreamFacts, bool>? isOurs, CancellationToken ct)
+    /// <summary>Finds out if a stream comes over this connection, and ends it if it is ours.</summary>
+    private async Task EndStreamAsync(bool isUsb, Func<StreamFacts, bool>? isOurs, CancellationToken ct)
     {
         await SendAsync("SYST:ECHO -1", ct);
         var state = await FindAsync("*IDN?;:SYST:StreamData?;:SYST:STR:INT?", t => StreamState().Match(t) is { Success: true } m ? m : null, ct)
             ?? throw new BoardUnreachableException("What answers there is not a DAQiFi board.");
-        if (state.Groups[2].Value == "0" || state.Groups[3].Value is not ("0" or "3"))
+        if (state.Groups[2].Value == "0" || (state.Groups[3].Value != "3" && state.Groups[3].Value != (isUsb ? "0" : "1")))
         {
             return;
         }
 
-        // Only one program can have the port, but another one can have started the stream and left.
+        // Only one program can have the connection, but another one can have started the stream and left.
         var target = int.Parse(state.Groups[3].Value, CultureInfo.InvariantCulture);
         var facts = new StreamFacts(SerialOf(state.Groups[1].Value), target, null, null, null);
         if (isOurs is not null && await FindAsync("*IDN?;:SYST:STOR:SD:MAXS?;:SYST:STR:START?", t => StreamMark().Match(t) is { Success: true } m ? m : null, ct) is { } mark)
@@ -328,7 +334,7 @@ public sealed partial class BoardSession : IAsyncDisposable
 
         if (isOurs?.Invoke(facts) != true)
         {
-            throw new BoardInUseException("The board streams over USB. Another program started that. Stop it there first.");
+            throw new BoardInUseException($"The board streams over {(isUsb ? "USB" : "WiFi")}. Another program started that. Stop it there first.");
         }
 
         await SendAsync("SYST:STR:STOP", ct);
@@ -347,7 +353,7 @@ public sealed partial class BoardSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Asks while a stream can come over the same cable. Its bytes can be before, between and after the answers. When one
+    /// Asks while a stream can come over the same connection. Its bytes can be before, between and after the answers. When one
     /// is in the middle of an answer, the question has to go again.
     /// </summary>
     private async Task<T?> FindAsync<T>(string question, Func<string, T?> find, CancellationToken ct)

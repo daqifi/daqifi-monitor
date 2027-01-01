@@ -1,14 +1,17 @@
 using System.Net;
+using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Daqifi.Monitor.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using MQTTnet;
 using MQTTnet.Server;
 
 namespace Daqifi.Monitor.Tests;
 
-/// <summary>A broker with TLS and a certificate from a private authority, which has no list of revoked certificates.</summary>
+/// <summary>A broker with TLS and a certificate from a private authority.</summary>
 public sealed class MqttCertificateTests
 {
     private static readonly DateTimeOffset Today = DateTimeOffset.UtcNow;
@@ -38,9 +41,55 @@ public sealed class MqttCertificateTests
         }
     }
 
-    [Fact(DisplayName = "INV-138: The monitor does not ask whether a certificate was revoked, because a private authority can't answer")]
-    public void Nobody_is_asked_about_a_revocation() =>
-        Assert.Equal(X509RevocationMode.NoCheck, ((MqttClientTcpOptions)Settings(8883).ToOptions(isTry: false).ChannelOptions).TlsOptions.RevocationMode);
+    [LinuxTheory(DisplayName = "INV-138: A certificate that its authority has revoked is refused, and one that it has not is accepted")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_revoked_certificate_is_refused(bool isRevoked)
+    {
+        using var authority = CreateAuthority();
+        byte[] list = [];
+        await using var site = WebApplication.CreateSlimBuilder().Build();
+        site.Urls.Add("http://127.0.0.1:0");
+        site.MapGet("/list.crl", () => Results.Bytes(list));
+        await site.StartAsync();
+        var port = ValuesTests.FreePort();
+        byte[] serial = [1, .. RandomNumberGenerator.GetBytes(8)];
+        using var broker = await StartBrokerAsync(authority, "localhost", 30, port, serial, $"{site.Urls.First()}/list.crl");
+        var revoked = new CertificateRevocationListBuilder();
+        if (isRevoked)
+        {
+            revoked.AddEntry(serial, Today.AddDays(-1));
+        }
+
+        list = revoked.Build(authority, 1, Today.AddDays(10), HashAlgorithmName.SHA256, thisUpdate: Today.AddDays(-1));
+        var options = Settings(port).ToOptions(isTry: false);
+        ((MqttClientTcpOptions)options.ChannelOptions).TlsOptions.TrustChain = [authority];
+        using var client = new MqttClientFactory().CreateMqttClient();
+
+        var fault = await Record.ExceptionAsync(() => client.ConnectAsync(options));
+
+        Assert.Equal(!isRevoked, client.IsConnected);
+        if (isRevoked)
+        {
+            Assert.IsType<AuthenticationException>(fault?.InnerException);
+        }
+    }
+
+    [Theory(DisplayName = "INV-138: Only a missing answer about a revocation is no fault of a certificate")]
+    [InlineData(SslPolicyErrors.None, true)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, true, X509ChainStatusFlags.RevocationStatusUnknown)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, true, X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.OfflineRevocation)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false, X509ChainStatusFlags.Revoked)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false, X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.Revoked)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false, X509ChainStatusFlags.OfflineRevocation | X509ChainStatusFlags.Revoked)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false, X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.UntrustedRoot)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors, false, X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.NotTimeValid)]
+    [InlineData(SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch, false, X509ChainStatusFlags.RevocationStatusUnknown)]
+    [InlineData(SslPolicyErrors.RemoteCertificateNameMismatch, false)]
+    [InlineData(SslPolicyErrors.RemoteCertificateNotAvailable, false)]
+    public void Only_a_missing_answer_is_no_fault(SslPolicyErrors errors, bool isAccepted, params X509ChainStatusFlags[] chain) =>
+        Assert.Equal(isAccepted, MqttSettings.IsAccepted(errors, [.. chain.Select(s => new X509ChainStatus { Status = s })]));
 
     [Fact(DisplayName = "INV-138: A certificate that is not accepted is named as the reason")]
     public async Task The_reason_names_the_certificate()
@@ -62,17 +111,25 @@ public sealed class MqttCertificateTests
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest($"CN=Plant {Guid.NewGuid():N}", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
         return request.CreateSelfSigned(Today.AddDays(-60), Today.AddDays(60));
     }
 
-    private static async Task<MqttServer> StartBrokerAsync(X509Certificate2 authority, string name, int daysLeft, int port)
+    private static async Task<MqttServer> StartBrokerAsync(
+        X509Certificate2 authority, string name, int daysLeft, int port, byte[]? serial = null, string? listOfRevoked = null)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=Broker", key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName(name);
         request.CertificateExtensions.Add(names.Build());
-        using var signed = request.Create(authority, Today.AddDays(-30), Today.AddDays(daysLeft), RandomNumberGenerator.GetBytes(8));
+        if (listOfRevoked is not null)
+        {
+            request.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([listOfRevoked]));
+        }
+
+        using var signed = request.Create(authority, Today.AddDays(-30), Today.AddDays(daysLeft), serial ?? RandomNumberGenerator.GetBytes(8));
         using var withKey = signed.CopyWithPrivateKey(key);
         // Windows can't use a key that is only in memory. The broker keeps the certificate until the test ends.
         var certificate = X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), null);
@@ -84,4 +141,10 @@ public sealed class MqttCertificateTests
         await broker.StartAsync();
         return broker;
     }
+}
+
+/// <summary>Each system asks for a list of revoked certificates in its own way. Only on Linux does a test control it.</summary>
+internal sealed class LinuxTheoryAttribute : TheoryAttribute
+{
+    public LinuxTheoryAttribute() => Skip = OperatingSystem.IsLinux() ? null : "Only on Linux does a test control the list of revoked certificates.";
 }

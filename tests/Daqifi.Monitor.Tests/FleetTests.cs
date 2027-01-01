@@ -5,6 +5,7 @@ using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Simulation;
 using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Daqifi.Monitor.Tests;
 
@@ -17,6 +18,8 @@ public sealed class FleetTests : IAsyncLifetime
     private readonly Messages _messages = new();
     private HttpClient _client = null!;
     private WebApplication _app = null!;
+
+    private MonitorEngine Engine => _app.Services.GetRequiredService<Fleet>().Stations[0].Engine;
 
     public async Task InitializeAsync()
     {
@@ -48,6 +51,42 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.Equal("Second", (await StateAsync($"at/{id}/")).GetProperty("recordings")[0].GetProperty("label").GetString());
         Assert.Equal(0, (await StateAsync("")).GetProperty("recordings").GetArrayLength());
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(_folder, "recordings"), "*.bin"));
+    }
+
+    /// <summary>In real time, because the samples have to go on while the monitor connects again.</summary>
+    [Theory(DisplayName = "INV-076: Over WiFi, a board that sends its samples to the next connection is recorded again")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_board_that_sends_its_samples_to_the_next_connection_is_recorded_again(bool monitorRestarts)
+    {
+        await PostAsync("api/start", TestSetup.Plan() with { WithoutCard = true, RateHz = 1000 });
+        var first = Engine.View().Current!.Name;
+
+        _one.CutConnection();
+        if (monitorRestarts)
+        {
+            await StopAsync();
+            await StartAsync();
+        }
+
+        await TestSetup.Eventually(() => Engine.View() is { LiveRows: > 0, Current: { } current } && current.Name != first);
+        Assert.NotEqual(first, Engine.View().Current!.Name);
+        Assert.Null(Engine.View().Problem);
+        await TestSetup.Eventually(() => Engine.View().Events.Any(e => e.Text == $"The recording goes on in the new file {Engine.View().Current!.Name}."));
+    }
+
+    [Fact(DisplayName = "INV-005: Over WiFi, the stream of another program after a broken connection goes on")]
+    public async Task The_stream_of_another_program_over_wifi_goes_on()
+    {
+        await PostAsync("api/start", TestSetup.Plan() with { WithoutCard = true, RateHz = 1000 });
+        _one.StreamTo(1);
+        _one.CutConnection();
+
+        await TestSetup.Eventually(() => Engine.View().Current is { IsInDoubt: true });
+
+        Assert.True(Engine.View().Current!.IsInDoubt);
+        Assert.True(_one.Streaming);
+        Assert.DoesNotContain("SYST:STR:STOP", _one.Commands);
     }
 
     [Fact(DisplayName = "INV-105: A board that says nothing does not hold up the other one")]
