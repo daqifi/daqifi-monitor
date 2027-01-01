@@ -8,6 +8,7 @@ let busy = 0;
 let fleet = [];
 
 let alerts = null; // The server that gets the messages, and whether this device can change it.
+let values = null; // Whether other programs can read the values, and whether this device can change it.
 let shown = null; // The number of the board on the page.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -89,6 +90,7 @@ async function refresh() {
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
     if (!news.web && !alerts) await askForAlerts();
+    if (!news.web) await askForValues();
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -125,8 +127,9 @@ function render() {
     button.disabled = busy > 0 || lost || !!m.activity;
   }
   renderAlerts();
+  renderValues();
   // A long file of one board is no reason to wait with another one.
-  for (const button of document.querySelectorAll('#add-section button, #alerts-section button')) button.disabled = busy > 0 || lost;
+  for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button')) button.disabled = busy > 0 || lost;
 }
 
 const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
@@ -518,6 +521,45 @@ $('alerts-form').addEventListener('submit', e => {
 });
 $('alerts-off').addEventListener('click', () => {
   if (window.confirm('Send no more messages when something is wrong?')) setAlerts(null, 'The monitor sends no more messages.');
+});
+
+async function askForValues() {
+  const answer = await fetch('api/values').catch(() => null);
+  values = answer?.ok ? await answer.json().catch(() => null) : null;
+  // Not while the owner fills in the form.
+  if (!values || $('values-section').open) return;
+  $('values-port').value = values.port;
+  $('values-others').checked = values.forOthers;
+}
+function renderValues() {
+  $('values-section').hidden = !values;
+  $('values-now').textContent = !values?.isOn ? 'off' : values.problem ? 'problem' : `on, port ${values.port}`;
+  say('values-problem', values?.problem);
+  $('values-elsewhere').hidden = !!values?.canChange;
+  $('values-form').hidden = !values?.canChange;
+  $('values-on').textContent = values?.isOn ? 'Save and make a new token' : 'Turn on';
+  $('values-off').hidden = !values?.canChange || !values.isOn;
+}
+const setValues = offer => act('values-answer', async () => {
+  $('values-done').hidden = true;
+  const { token } = await ask('api/values', offer);
+  await askForValues();
+  renderValues();
+  if (!token) return;
+  $('values-done-port').textContent = offer.port;
+  $('values-token').value = token;
+  $('values-done').hidden = false;
+  $('values-token').select();
+});
+$('values-token').addEventListener('focus', () => $('values-token').select());
+$('values-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!values.isOn || window.confirm('Make a new token? Prometheus can\'t read anything until it has the new one.')) {
+    setValues({ isOn: true, port: Number($('values-port').value), forOthers: $('values-others').checked });
+  }
+});
+$('values-off').addEventListener('click', () => {
+  if (window.confirm('Turn it off? Prometheus then gets no more values.')) setValues({ isOn: false });
 });
 
 // Nothing of the board before may stay on the page.

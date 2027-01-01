@@ -20,6 +20,7 @@ a computer collects the files over USB or the network, and you open its page on 
 - **Keeps recording.** After a restart of the board or a card that fails, it starts the recording again.
 - **Checks every file.** It looks for gaps. "Complete" means that no sample is missing, except at most the last second.
 - **Tells you when something is wrong.** It sends a message to Slack or another webhook.
+- **Shows your boards in Grafana.** [Prometheus reads them](docs/other-programs.md), with a dashboard that is ready to import.
 - **Shares a recording.** One file with the charts opens in any browser, and you can send it by email.
 
 ## Start it
@@ -85,7 +86,7 @@ On the web version, you can also make a link for some days. Whoever has it sees 
 ## What to expect
 
 - The board can't record and send a file at the same time. A collection stops the recording, copies the file and starts the next one. The page says how long the pause will be.
-- During a recording you see the state of the board, but not its readings. They come with the next collection.
+- During a recording to the SD card you see the state of the board, but not its readings. They come with the next collection. If you record to the computer instead, [Grafana can show them live](docs/other-programs.md).
 - Without a network the board goes on recording to its card. The monitor collects the file when the board is back. A recording without the card ends when the connection does.
 - After a restart of the board, the monitor starts the recording again. After a restart of the computer, a recording on the SD card runs on, and the page asks you whether it is the monitor's own. On Linux you can choose at the start of a recording that the monitor goes on by itself, once the computer has its time from the network. In a rare case, with a wrong clock, it can then stop a recording of another program, and that program loses the samples that follow.
 - A file counts as collected only if the board sent all of it. Nothing on the SD card is deleted or written over.

@@ -20,6 +20,9 @@ public sealed record BoardName(string? Name);
 /// <param name="Address">Empty: send no alerts.</param>
 public sealed record AlertAddress(string? Address);
 
+/// <param name="IsOn">False: offer no values any more.</param>
+public sealed record ValuesOffer(bool IsOn, int? Port, bool ForOthers);
+
 /// <summary>A board in the list of all boards.</summary>
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
@@ -73,6 +76,9 @@ public static class MonitorApp
             lookEvery ?? TimeSpan.FromMinutes(1),
             s.GetRequiredService<ILogger<MonitorEngine>>()));
         builder.Services.AddHostedService(s => s.GetRequiredService<Fleet>());
+        builder.Services.AddSingleton(s => new ValuesDesk(
+            ValuesDesk.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<ValuesDesk>>()));
+        builder.Services.AddHostedService(s => s.GetRequiredService<ValuesDesk>());
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -227,6 +233,31 @@ public static class MonitorApp
             ? DoAsync(() => alerts.SetAsync(address.Address, running))
             : Task.FromResult(Results.Json(
                 new { Message = "The address for messages can be changed only on the computer of the monitor." }, statusCode: StatusCodes.Status403Forbidden)));
+        app.MapGet("/api/values", (HttpContext context, ValuesDesk values) => Results.Ok(new
+        {
+            IsOn = values.Settings is not null,
+            Port = values.Settings?.Port ?? ValuesDesk.UsualPort,
+            ForOthers = values.Settings?.ForOthers ?? false,
+            values.Problem,
+            CanChange = IsFromHere(context),
+        }));
+        app.MapPost("/api/values", async (ValuesOffer offer, HttpContext context, ValuesDesk values) =>
+        {
+            if (!IsFromHere(context))
+            {
+                return Results.Json(
+                    new { Message = "This can be changed only on the computer of the monitor." }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!offer.IsOn)
+            {
+                return await DoAsync(() => values.TurnOffAsync(running));
+            }
+
+            string? token = null;
+            return await DoAsync(async () => token = await values.TurnOnAsync(offer.Port ?? ValuesDesk.UsualPort, offer.ForOthers, running))
+                is var answer && token is null ? answer : Results.Ok(new { Token = token });
+        });
         app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
         {
             Station? added = null;
