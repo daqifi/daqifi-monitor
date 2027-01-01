@@ -9,10 +9,14 @@ public sealed record OfferedRecording(string Name, long Size, string Crc32, Reco
 
 /// <summary>What the monitor sends once a minute.</summary>
 /// <param name="Fleet">All boards of the monitor. Null: it is a monitor for one board.</param>
-public sealed record WebReport(MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, NamedFleet? Fleet = null);
+/// <param name="Mark">Another list of recordings has another mark. Null: from an older monitor.</param>
+/// <param name="HasList">Whether the list is in this report. It is not if the server has settled the one with this mark.</param>
+public sealed record WebReport(
+    MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, NamedFleet? Fleet = null, string? Mark = null, bool HasList = true);
 
 /// <summary>The answer of the server: what it does not have yet, in the order of the offer.</summary>
-public sealed record WebWishes(IReadOnlyList<string> Missing);
+/// <param name="Settled">The mark of a list of which the server has all. Null: the next report needs the list, or the server is older.</param>
+public sealed record WebWishes(IReadOnlyList<string> Missing, string? Settled = null);
 
 /// <summary>What survives a restart of the server.</summary>
 public sealed record WebState
@@ -36,6 +40,9 @@ public sealed class WebDesk
     private readonly Lock _lock = new();
     private readonly DateTimeOffset _startedAt;
     private WebState _state;
+
+    /// <summary>The list of the monitor of which everything is here, and the list of this server at that time.</summary>
+    private volatile Tuple<string, string>? _settled;
 
     public WebDesk(string path, RecordingLibrary library, IAlertSender alerts, TimeProvider time, Func<string?> name)
     {
@@ -69,7 +76,14 @@ public sealed class WebDesk
     public WebWishes Take(WebReport report)
     {
         Change(s => s with { Monitor = report.Monitor, ReportedAt = _time.GetUtcNow() });
-        var here = _library.List().ToDictionary(r => (r.Name, r.Size, r.Crc32));
+        var list = _library.Look();
+        if (!report.HasList)
+        {
+            // Not if the server started again or a file is gone since then. The monitor sends the list then.
+            return new WebWishes([], _settled is (var theirs, var ours) && theirs == report.Mark && ours == list.Mark ? report.Mark : null);
+        }
+
+        var here = list.Recordings.ToDictionary(r => (r.Name, r.Size, r.Crc32));
         var missing = new List<string>();
         foreach (var offered in report.Recordings)
         {
@@ -84,7 +98,8 @@ public sealed class WebDesk
             }
         }
 
-        return new WebWishes(missing);
+        _settled = report.Mark is { } mark && missing.Count == 0 ? Tuple.Create(mark, _library.Look().Mark) : null;
+        return new WebWishes(missing, _settled?.Item1);
     }
 
     /// <summary>One look at the last report. It sends an alert when a trouble lasts, and another when it is over.</summary>

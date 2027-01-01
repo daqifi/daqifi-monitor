@@ -99,6 +99,33 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.Equal([name], await sender.ReportAsync(default));
     }
 
+    [Fact(DisplayName = "INV-153: The list of recordings goes to the server only until it has all of them")]
+    public async Task The_list_of_recordings_goes_to_the_server_only_until_it_has_all_of_them()
+    {
+        await RecordAsync();
+        var line = new Listener();
+        using var sender = new WebSender(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line), TimeSpan.FromHours(1), NullLogger<WebSender>.Instance);
+        var name = Assert.Single(await sender.ReportAsync(default));
+        Assert.Equal([name], await sender.ReportAsync(default));
+        await sender.SendAsync(name, default);
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.Equal([true, true, true], line.HadList);
+
+        Assert.Empty(await sender.ReportAsync(default));
+        Assert.False(line.HadList[^1]);
+
+        // The server loses the file, and the same report finds it.
+        File.Delete(Library.PathOf(name));
+        Assert.Equal([name], await sender.ReportAsync(default));
+        Assert.Equal([false, true], line.HadList.TakeLast(2));
+        await sender.SendAsync(name, default);
+        Assert.Empty(await sender.ReportAsync(default));
+
+        await RecordAsync();
+        Assert.Single(await sender.ReportAsync(default));
+    }
+
     [Theory(DisplayName = "INV-051, INV-053: A file that is damaged or has a bad name leaves nothing behind")]
     [InlineData("log_1.bin", 3, "00000000")]
     [InlineData("log_1.bin", 4, "55BC801D")]
@@ -454,6 +481,24 @@ public sealed class WebAppTests : IAsyncLifetime
         {
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
                 await Task.Delay(400, cancellationToken);
+        }
+    }
+
+    /// <summary>Notes which reports had the list of recordings.</summary>
+    private sealed class Listener : DelegatingHandler
+    {
+        public Listener() => InnerHandler = new HttpClientHandler();
+
+        public List<bool> HadList { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                HadList.Add((await request.Content!.ReadAsStringAsync(cancellationToken)).Contains("crc32", StringComparison.Ordinal));
+            }
+
+            return await base.SendAsync(request, cancellationToken);
         }
     }
 
