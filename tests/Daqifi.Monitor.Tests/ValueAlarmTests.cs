@@ -420,22 +420,24 @@ public sealed class ValueAlarmTests
         Assert.InRange((alarm.Ended!.Value - stoppedAt).TotalSeconds, -3, 1);
     }
 
-    [Fact(DisplayName = "INV-163: A stop ends the alarm of a limit at the last sample, also when the sensor had no value any more")]
-    public void A_stop_ends_an_alarm_without_a_value_at_its_last_sample()
+    [Theory(DisplayName = "INV-163: A stop ends the alarm of a limit at the last sample, also when the sensor had no value any more")]
+    [InlineData(0, 10, 2)]
+    [InlineData(30, 75, 1)]
+    public void A_stop_ends_an_alarm_without_a_value_at_its_last_sample(int after, int hotFor, int alarms)
     {
         using var bench = new Bench
         {
             Sensor = new Sensor { Input = 5, Name = "Water", Unit = "°C", Kind = SensorKind.ThermistorToGround, R25 = 10_000, Beta = 3950, Resistor = 10_000, Supply = 3.3 },
-            Limit = Limit(high: 40),
+            Limit = Limit(high: 40, after: after),
         };
-        bench.Feed(10, 0.5);
-        bench.Feed(90, 3.3);
+        bench.Feed(hotFor, 0.5);
+        bench.Feed(100 - hotFor, 3.3);
         bench.Time.Skip(TimeSpan.FromMinutes(1));
         bench.Book.TrySaveAgain();
         bench.Restart();
         bench.Book.CloseAtStop();
 
-        Assert.Equal(2, bench.Book.All().Count);
+        Assert.Equal(alarms, bench.Book.All().Count);
         Assert.All(bench.Book.All(), a => Assert.InRange((a.Ended!.Value - _start).TotalSeconds, 97, 100));
     }
 

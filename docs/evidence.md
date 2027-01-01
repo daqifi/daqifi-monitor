@@ -237,8 +237,8 @@ On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and commit 0f0f29a
 
 - Over USB, straight to the computer: 3 seconds above the limit gave no message. Later the value went above the limit and stayed there, and the message came about 6 seconds after the switch. One more came 15 minutes after the first, and none after the confirmation. When the value was low again, the message "well again" came 61 seconds later. The file has 113,066 rows at 100 Hz, without a gap.
 - Over WiFi, with a connection cut for two minutes while the alarm was open: one alarm in the list, not two. A second one later had its own entry.
-- Not seen yet: an alarm from a file of the card. The board refused three starts on its card in both runs, and the monitor went on without the card.
-- In both of those runs the recording was stopped less than a minute after the value was low again. The list then had the time of the next look as the end, 54 and 53 seconds after the stop. Now it has the time of the last sample (INV-163). That correction ran only with the simulated board so far.
+- Not tested: an alarm from a file of the card on a real board. Over WiFi, the board refused 12 of 13 starts on its card while its WiFi module had power, also after a restart of the board. With the module off, on USB, it refused 1 of 5. Its own log said "[SD] Mount failed after 10 attempts" each time. The monitor listed it, sent a message and went on without the card. This is one board, and its card had faults before, so it does not show what other boards do.
+- In two runs over WiFi the recording was stopped less than a minute after the value was low again. The list then had the time of the next look as the end, 54 and 53 seconds after the stop. Now it has the time of the last sample (INV-163). That correction ran only with the simulated board so far.
 
 No message went to a real phone, and no real sensor was connected.
 

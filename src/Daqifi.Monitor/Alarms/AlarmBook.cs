@@ -119,6 +119,22 @@ public sealed class AlarmBook
         Worst = value is not { } v ? a.Worst : a.Side == AlarmSide.High ? Math.Max(a.Worst ?? v, v) : a.Side == AlarmSide.Low ? Math.Min(a.Worst ?? v, v) : null,
     }, mustSave: false);
 
+    /// <summary>The sensor of an open alarm was looked at, whatever it gave.</summary>
+    internal void Watched(int input, DateTimeOffset at)
+    {
+        lock (_lock)
+        {
+            for (var i = 0; i < _alarms.Count; i++)
+            {
+                if (_alarms[i] is { Ended: null } open && open.Input == input && open.WatchedAt < at)
+                {
+                    _alarms[i] = open with { WatchedAt = at };
+                    _isUnsaved = true;
+                }
+            }
+        }
+    }
+
     internal void End(long id, DateTimeOffset at)
     {
         if (Change(id, a => a.Ended is null ? a with { Ended = at } : a) is { } ended)
@@ -133,21 +149,21 @@ public sealed class AlarmBook
 
     /// <summary>
     /// The recording was stopped. The monitor can see that a minute later, or an hour for a file of the card, so the alarms
-    /// end with the last sample and not now. An alarm of a limit sees no sample without a value, but the other one does.
+    /// end with the last second that it looked at, and not now.
     /// </summary>
-    internal void CloseAtStop() => Close(_ => true, a => _alarms.Where(o => o.Ended is null && o.Input == a.Input).Max(o => o.LastAt), "the recording was stopped");
+    internal void CloseAtStop() => Close(_ => true, a => a.WatchedAt > a.LastAt ? a.WatchedAt : a.LastAt, "the recording was stopped");
 
     private void Close(Func<ValueAlarm, bool> isMeant, Func<ValueAlarm, DateTimeOffset> endOf, string because)
     {
         lock (_lock)
         {
-            // All ends first: one that is closed no longer tells the end of another.
-            var ended = _alarms.Select((a, i) => (Alarm: a, Place: i)).Where(a => a.Alarm.Ended is null && isMeant(a.Alarm))
-                .Select(a => (a.Place, Alarm: a.Alarm with { Ended = endOf(a.Alarm), EndedBecause = because, IsEndTold = true })).ToList();
-            foreach (var (place, alarm) in ended)
+            for (var i = 0; i < _alarms.Count; i++)
             {
-                _alarms[place] = alarm;
-                _isUnsaved = true;
+                if (_alarms[i] is { Ended: null } open && isMeant(open))
+                {
+                    _alarms[i] = open with { Ended = endOf(open), EndedBecause = because, IsEndTold = true };
+                    _isUnsaved = true;
+                }
             }
 
             if (_isUnsaved)

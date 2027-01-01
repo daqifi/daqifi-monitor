@@ -68,6 +68,9 @@ public sealed record ValueAlarm
     public double? Last { get; init; }
     public DateTimeOffset LastAt { get; init; }
 
+    /// <summary>The newest second in which the sensor was looked at, also without a value. A stop ends the alarm there.</summary>
+    public DateTimeOffset WatchedAt { get; init; }
+
     /// <summary>The value that was the farthest outside.</summary>
     public double? Worst { get; init; }
 

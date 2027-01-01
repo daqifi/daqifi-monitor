@@ -81,6 +81,8 @@ internal sealed class LimitWatch(AlarmBook book)
                 Well(input, side, at, value);
             }
         }
+
+        book.Watched(input.Sensor!.Input, at);
     }
 
     private void Outside(Input input, Side side, double? number, DateTimeOffset at, double? value)
