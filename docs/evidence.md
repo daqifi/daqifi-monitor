@@ -266,6 +266,10 @@ Corrected after this measurement:
 
 While the monitor ran, 50 of 200 recordings were deleted and 50 were moved away and back. The page followed each time, InfluxDB got the others, and nothing failed. With a board that is off, the log grows by one line a minute, about 38 MB in a year.
 
+## The times in a table, in another time zone
+
+On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
