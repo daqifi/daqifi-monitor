@@ -203,6 +203,13 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   await page.locator('#recordings li').last().getByRole('button', { name: 'View' }).click();
   await page.locator('.chart').nth(2).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+
+  const errors = [];
+  page.on('console', message => message.type() === 'error' && errors.push(message.text()));
+  await page.locator('#recordings li').last().getByRole('button', { name: 'Hide' }).click();
+  await page.locator('.chart').first().waitFor({ state: 'hidden' });
+  await page.waitForTimeout(100);
+  assert.deepEqual(errors, []);
 });
 
 test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why', async () => {
