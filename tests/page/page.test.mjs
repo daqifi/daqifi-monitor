@@ -241,6 +241,51 @@ test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why',
   await section.getByText('AI1: Oven 2 (°C)').waitFor({ state: 'detached' });
 });
 
+test('INV-171: the next sensor does not replace the one before it without a question', async () => {
+  await page.goto(address);
+  const section = page.locator('#sensors-section');
+  await section.locator('summary').click();
+  const [input, name] = [section.getByLabel('Input'), section.getByLabel('Name', { exact: true })];
+  const save = async (text, kind = 'voltage') => {
+    await section.getByLabel('What is connected').selectOption(kind);
+    await name.fill(text);
+    await section.getByRole('button', { name: 'Save the sensor' }).click();
+  };
+  const questions = [];
+  let answer = false;
+  page.on('dialog', dialog => {
+    questions.push(dialog.message());
+    return answer ? dialog.accept() : dialog.dismiss();
+  });
+  await input.selectOption('AI2');
+  await save('Tank');
+  await section.getByText('AI2: Tank (V)').waitFor();
+  assert.equal(await input.inputValue(), '3');
+  await input.selectOption('AI1');
+  await save('Pump');
+  await section.getByText('AI1: Pump (V)').waitFor();
+  assert.equal(await input.inputValue(), '3', 'AI2 has a sensor already');
+
+  await input.selectOption('AI2');
+  await save('Valve');
+  assert.deepEqual(questions, ['AI2 has the sensor Tank. Replace it with Valve?']);
+  assert.equal(await name.inputValue(), 'Valve', 'what the owner typed is still there');
+  assert.equal(await section.getByText('AI2: Tank (V)').count(), 1);
+  answer = true;
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await section.getByText('AI2: Valve (V)').waitFor();
+
+  // A new name after "Change" is no surprise.
+  questions.length = 0;
+  await section.getByRole('button', { name: 'Change Valve' }).click();
+  await name.fill('Main valve');
+  await section.getByRole('button', { name: 'Save the sensor' }).click();
+  await section.getByText('AI2: Main valve (V)').waitFor();
+  assert.deepEqual(questions, []);
+  for (const each of ['Pump', 'Main valve']) await section.getByRole('button', { name: `Remove ${each}` }).click();
+  await section.getByText('Main valve').waitFor({ state: 'detached' });
+});
+
 test('INV-157, INV-160: a chart has the name, the unit and the setup of its sensor', async () => {
   await page.route('**/preview', async route => {
     const preview = await (await route.fetch()).json();
