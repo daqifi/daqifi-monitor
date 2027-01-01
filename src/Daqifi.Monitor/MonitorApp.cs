@@ -266,7 +266,7 @@ public static class MonitorApp
             context, offer, ct => values.TurnOnAsync(offer.Port ?? ValuesDesk.UsualPort, offer.ForOthers, ct), values.TurnOffAsync, secret => new { Token = secret }));
         app.MapGet("/api/opcua", (HttpContext context, OpcDesk opc) => Results.Ok(new
         {
-            opc.IsOn,
+            IsOn = opc.Settings is not null,
             Port = opc.Settings?.Port ?? OpcDesk.UsualPort,
             ForOthers = opc.Settings?.ForOthers ?? false,
             opc.Problem,

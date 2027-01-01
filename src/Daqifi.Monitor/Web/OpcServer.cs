@@ -43,6 +43,8 @@ internal sealed class OpcServer : IAsyncDisposable
     /// <summary>The addresses of this computer that the server names in its answers.</summary>
     public required IReadOnlyCollection<string> Addresses { get; init; }
 
+    public required OpcSettings Settings { get; init; }
+
     /// <summary>What a person compares before they trust the certificate in another program.</summary>
     public OpcFingerprint? Fingerprint { get; private set; }
 
@@ -59,7 +61,7 @@ internal sealed class OpcServer : IAsyncDisposable
         var application = new ApplicationInstance(telemetry) { ApplicationName = "DAQiFi Monitor", ApplicationType = ApplicationType.Server };
         OpcServer? opened = null;
         var server = new BoardServer(telemetry, fleet, p => opened is { _isEnding: false } && isPassword(p));
-        opened = new OpcServer(application, server, beforeStop) { Addresses = addresses };
+        opened = new OpcServer(application, server, beforeStop) { Addresses = addresses, Settings = settings };
         try
         {
             using var certificate = await GetCertificateAsync(keys, [host, "localhost", "127.0.0.1", .. addresses], telemetry, ct);

@@ -42,10 +42,8 @@ public sealed class OpcDesk(string path, Fleet fleet, TimeProvider time, ILogger
     /// <summary>Runs before each stop of the server, so that a test can let one fail.</summary>
     public Func<Task> BeforeStop { get; set; } = () => Task.CompletedTask;
 
-    public OpcSettings? Settings => _settings;
-
-    /// <summary>Also true while a server does not stop, because its port can still be open.</summary>
-    public bool IsOn => _settings is not null || _ending is not null;
+    /// <summary>Also those of a server that does not stop, because its port can still be open.</summary>
+    public OpcSettings? Settings => _settings ?? _ending?.Settings;
 
     public OpcFingerprint? Fingerprint => _server?.Fingerprint;
 

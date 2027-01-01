@@ -224,7 +224,7 @@ public sealed class OpcTests : IAsyncLifetime
     [Fact(DisplayName = "INV-144, INV-146: A server that does not stop is no success for the owner, takes no password, and a second try stops it")]
     public async Task A_server_that_does_not_stop_is_no_success()
     {
-        var password = await TurnOnAsync();
+        var password = await TurnOnAsync(forOthers: true);
         var desk = _app.Services.GetRequiredService<OpcDesk>();
         desk.BeforeStop = () => throw new IOException("as the test wants it");
 
@@ -233,6 +233,7 @@ public sealed class OpcTests : IAsyncLifetime
         Assert.Contains("did not stop", await answer.Content.ReadAsStringAsync());
         var state = await _page.GetStringAsync(Url("api/opcua"));
         Assert.Contains("\"isOn\":true", state);
+        Assert.Contains($"\"port\":{_port},\"forOthers\":true", state);
         Assert.Contains("did not stop", state);
         await Assert.ThrowsAnyAsync<Exception>(() => ConnectAsync(password));
         Assert.True(Engine.View().Online);
