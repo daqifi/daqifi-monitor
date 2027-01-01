@@ -113,6 +113,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private static readonly TimeSpan _ranWell = TimeSpan.FromMinutes(1);
 
     private const string Stopped = "Recording stopped.";
+    private const string StopNotReached = "The stop did not reach the board, so it can still record. The monitor tries again at each look.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
     private const string TakesNoFile = "The disk of the computer takes no file. A recording on the SD card goes on there, and its files come when the disk takes them.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
@@ -221,6 +222,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>How many bytes are free where the recordings are.</summary>
     internal Func<long> FreeSpace { get; init; }
+
+    /// <summary>Makes the file of a recording that comes straight here.</summary>
+    internal Func<string, FileStream> CreateLive { get; init; } = path => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 14);
 
     /// <summary>Brings all bytes of a recording that came straight here to the disk, at its end.</summary>
     internal Action<FileStream> ToDisk { get; init; } = file => file.Flush(flushToDisk: true);
@@ -615,12 +619,25 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         await WithBoardAsync(async () =>
         {
             isRunning |= DropPlan();
+            _isStopCertain = isCertain;
             try
             {
                 await FinishStoppedLiveAsync();
             }
             catch (MonitorException)
             {
+                _isStopCertain = false;
+                if (_live is { IsBoardStopped: false } live)
+                {
+                    live.OwesStop |= isRunning;
+                    if (isRunning && _saved.Current is not { IsInDoubt: true })
+                    {
+                        Note(StopNotReached, isProblem: true);
+                    }
+
+                    throw;
+                }
+
                 if (isRunning)
                 {
                     Note(Stopped);
@@ -630,7 +647,6 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 throw;
             }
 
-            _isStopCertain = isCertain;
             try
             {
                 await UseBoardAsync(async board =>
@@ -652,7 +668,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             catch (Exception e) when (isRunning && IsExpected(e))
             {
                 // A recording that came straight here has ended without the board.
-                Note(_saved.Current is null ? Stopped : "The stop did not reach the board, so it can still record. The monitor tries again at each look.",
+                Note(_saved.Current is null ? Stopped : StopNotReached,
                     isProblem: _saved.Current is not null);
                 throw;
             }
@@ -723,8 +739,21 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Also ends a recording that comes straight here, so that the board does not go on sending to nobody.</summary>
     public void Dispose()
     {
-        Task.Run(EndLiveAsync).Wait(TimeSpan.FromSeconds(10));
+        Task.Run(EndAsync).Wait(TimeSpan.FromSeconds(10));
         _board.Dispose();
+
+        async Task EndAsync()
+        {
+            try
+            {
+                await EndLiveAsync();
+            }
+            catch (Exception e) when (IsExpected(e))
+            {
+                // With a full disk, the next start of the monitor finishes the file. The other boards still have to end.
+                _log.LogWarning("At the end: {Message}", OneLine(e.Message));
+            }
+        }
     }
 
     private async Task LookAsync(CancellationToken ct)
@@ -827,7 +856,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             ForgetMarkInDoubt();
             Doubt(false);
-            if (current.IsLive)
+            if (current.IsLive && _live is null)
             {
                 Change(s => s with { Current = null });
             }
@@ -853,7 +882,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             await board.StopRecordingAsync(ct);
             status = status with { Recording = false, StreamsElsewhere = false, Interface = null };
-            Change(s => s with { Current = null });
+
+            // Without its name, nobody could finish the file that the disk does not take now.
+            if (_live is null)
+            {
+                Change(s => s with { Current = null });
+            }
         }
 
         return (Seen(status), true);
@@ -1123,7 +1157,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ToDisk, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, CreateLive, ToDisk, ct);
             lock (_lock)
             {
                 _live = live;
@@ -1181,8 +1215,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         Show("Stopping the recording");
         await live.StopAsync();
         SeeLive(live);
-        var fault = live.Fault is { } reason ? $"The connection ended, so data is missing after this file: {reason}" : null;
-        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow) : null;
+        var fault = live.Fault is not { } reason ? null
+            : reason == LiveRecording.NotSaved ? $"Data is missing after this file. {reason}"
+            : $"The connection ended, so data is missing after this file: {reason}";
+        RecordingInfo? info;
+        try
+        {
+            info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // No other step asks the board before the disk has room, and until then it would stream to nobody.
+            await StopBoardAsync(live);
+            ShowNothing();
+            _log.LogWarning("The file of the recording can't be finished: {Message}", OneLine(e.Message));
+            throw new IOException("The monitor can't finish the file of the recording on this computer. Is the disk full?", e);
+        }
+
         lock (_lock)
         {
             _live = null;
@@ -1199,9 +1248,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             Change(s => s with { LastCollectedAt = _time.GetUtcNow() });
         }
 
+        if (live.DiskError is { } error)
+        {
+            _log.LogWarning("The samples could not be saved: {Message}", OneLine(error));
+        }
+
         if (fault is not null)
         {
-            Note($"The samples stopped coming. {live.Fault}", isProblem: true);
+            Note(live.Fault == LiveRecording.NotSaved ? LiveRecording.NotSaved : $"The samples stopped coming. {live.Fault}", isProblem: true);
             _interrupted = _saved.Plan;
             if (BrokeOffAfterRunningWell(live))
             {
@@ -1216,6 +1270,36 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>
+    /// Ends the stream of a recording that came straight here, when its file can't be finished now. Tries again at each look
+    /// until the board says that it streams no more.
+    /// </summary>
+    private async Task StopBoardAsync(LiveRecording live)
+    {
+        if (live.IsBoardStopped)
+        {
+            return;
+        }
+
+        try
+        {
+            await UseBoardAsync(async board =>
+            {
+                var (status, _) = await LookWithoutLiveAsync(board, CancellationToken.None);
+                live.IsBoardStopped = status is { Recording: false, StreamsElsewhere: false };
+            }, CancellationToken.None);
+        }
+        catch (Exception e) when (IsExpected(e))
+        {
+            _log.LogWarning("The stop did not reach the board: {Message}", OneLine(e.Message));
+        }
+
+        if (live is { IsBoardStopped: true, OwesStop: true })
+        {
+            Note(Stopped);
+        }
+    }
+
+    /// <summary>
     /// Ends a recording that comes straight here, after its stop. When the disk takes no file, the samples stay, and the next look
     /// makes a recording of them. Until then no other recording can start, and no other board can come: both forget the name of this one.
     /// </summary>
@@ -1227,7 +1311,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            _log.LogWarning("After the stop: {Message}", OneLine(e.Message));
+            if (_live is { IsBoardStopped: false })
+            {
+                throw new MonitorException(_saved.Current is { IsInDoubt: true } ? InDoubt
+                    : $"{StopNotReached} It also can't finish the file on this computer. Is the disk full?");
+            }
+
             throw new MonitorException("The recording has stopped, but the monitor can't finish its file on this computer. Is the disk full? It tries again every minute.");
         }
     }
