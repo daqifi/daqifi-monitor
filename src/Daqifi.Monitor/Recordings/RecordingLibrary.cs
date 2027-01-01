@@ -741,6 +741,9 @@ public sealed partial class RecordingLibrary
             new CsvExportOptions
             {
                 UseRelativeTime = info.SamplesFrom is null,
+
+                // The offset of the recording, and not that of this computer: a server is often in another zone.
+                TimeZone = info.SamplesFrom is { Offset: var offset } ? TimeZoneInfo.CreateCustomTimeZone("recording", offset, null, null) : null,
                 ColumnHeader = (channel, unit) => source.TitleOf(channel) is { } title ? title : unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
             },
             cancellationToken: ct);

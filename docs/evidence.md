@@ -242,6 +242,10 @@ On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of vers
 - With a disk that was read-only for 12 minutes, a recording of 8 inputs at 1,000 Hz went on on the card. Its file came 67 seconds after the disk took files again, with all 727,964 rows.
 - The last sample in the file was 1 to 5 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
+## The times in a table, in another time zone
+
+On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
