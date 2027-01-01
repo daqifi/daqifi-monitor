@@ -8,6 +8,7 @@ let busy = 0;
 let fleet = [];
 
 let alerts = null; // The server that gets the messages, and whether this device can change it.
+let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
 let values = null; // Whether other programs can read the values, and whether this device can change it.
 let shown = null; // The number of the board on the page.
@@ -96,7 +97,7 @@ async function refresh() {
     if (!news.web && !alerts) await askForAlerts();
     if (!news.web) {
       await askForValues();
-      influx = await fetch('api/influx').then(answer => answer.ok ? answer.json() : null).catch(() => null);
+      [influx, mqtt] = await Promise.all(['api/influx', 'api/mqtt'].map(path => fetch(path).then(answer => answer.ok ? answer.json() : null).catch(() => null)));
     }
     $('lost').hidden = true;
   } catch {
@@ -136,6 +137,7 @@ function render() {
   renderAlerts();
   renderValues();
   renderInflux();
+  renderMqtt();
   // A long file of one board is no reason to wait with another one.
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button')) button.disabled = busy > 0 || lost;
 }
@@ -573,6 +575,13 @@ function renderValues() {
   $('values-form').hidden = !values?.canChange;
   $('values-on').textContent = values?.isOn ? 'Save and make a new token' : 'Turn on';
   $('values-off').hidden = !values?.canChange || !values.isOn;
+}
+function renderMqtt() {
+  $('mqtt-section').hidden = !mqtt?.host && !mqtt?.problem;
+  if ($('mqtt-section').hidden) return;
+  $('mqtt-now').textContent = mqtt.problem ? 'problem' : mqtt.isConnected ? 'connected' : 'connecting';
+  $('mqtt-host').textContent = mqtt.host ?? 'the broker';
+  say('mqtt-problem', mqtt.problem);
 }
 function renderInflux() {
   $('influx-section').hidden = !influx?.host && !influx?.problem;

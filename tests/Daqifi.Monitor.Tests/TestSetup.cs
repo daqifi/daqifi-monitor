@@ -151,6 +151,13 @@ internal sealed class TestSetup : IAsyncDisposable
         await Engine.TickAsync(default);
     }
 
+    /// <summary>Cuts the connection during a recording straight to the computer, and waits until the monitor has read to its end.</summary>
+    public async Task CutConnectionAsync()
+    {
+        Board.CutConnection();
+        await Eventually(() => Engine.LiveHasEnded);
+    }
+
     /// <summary>One look a minute, as the monitor does it.</summary>
     public async Task PassMinutesAsync(int count)
     {

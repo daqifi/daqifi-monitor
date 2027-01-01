@@ -40,6 +40,12 @@ try
         return 0;
     }
 
+    if (options.MqttSetup)
+    {
+        await MqttSetup.RunAsync(options, Console.In, Console.Out);
+        return 0;
+    }
+
     if (options.LinkTo is not null)
     {
         WebApp.Link(options, Console.In, Console.Out);
