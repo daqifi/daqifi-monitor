@@ -485,3 +485,36 @@ storyline "Look after several boards" after "Record and collect" {
     ui Boards List @Owner
   }
 }
+
+storyline "Show the values in other programs" after "Go on when the card fails" {
+  slice "Offer Values" {
+    ui Values Form @Owner
+    command Offer Values note "slices/offer-values.md" {
+      port?
+      "for other computers"?
+    }
+    event Values Offered @Recording {
+      port?
+      "for other computers"?
+      token assigned
+    }
+  }
+
+  slice "Show Offer" {
+    view Offer from "Values Offered" note "slices/offer-values.md" {
+      port
+      "for other computers"
+    }
+    ui Values Form @Owner
+  }
+
+  slice "Read Values" {
+    view Values from "Values Offered", "Board Seen", "Recording Started", "Recording without Card Started" note "slices/read-values.md" {
+      "is recording"
+      "battery level"
+      file
+      time
+    }
+    ui Dashboard @Owner
+  }
+}

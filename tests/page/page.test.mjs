@@ -322,3 +322,38 @@ test('INV-121: on another device the page only shows where messages go', async (
   assert.equal(await page.locator('#alerts-form').isVisible(), false);
   assert.equal(await page.locator('#alerts-off').isVisible(), false);
 });
+
+test('INV-125, INV-126: the values for other programs are off at first, and the token is shown once', async () => {
+  await page.goto(address);
+  const section = page.locator('#values-section');
+  await section.getByText('off', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  // Any port that is free: another monitor can run on this computer.
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  await section.getByLabel('Port').fill(String(port));
+  assert.equal(await section.getByRole('checkbox', { name: /Other computers/ }).isChecked(), false);
+  await section.getByRole('button', { name: 'Turn on' }).click();
+  await section.getByText('It is not shown again').waitFor();
+  const token = await section.getByLabel('Token').inputValue();
+  const answer = await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.match(await answer.text(), /daqifi_board_online\{id="1",board="Board 1"\} 1/);
+
+  await page.reload();
+  await section.getByText(`on, port ${port}`).waitFor();
+  await section.locator('summary').click();
+  assert.equal(await section.locator('#values-done').isVisible(), false);
+  page.on('dialog', dialog => dialog.accept());
+  await section.getByRole('button', { name: 'Turn off' }).click();
+  await section.getByText('off', { exact: true }).waitFor();
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/metrics`));
+});
+
+test('INV-126: on another device the page shows that the values are on, and no button', async () => {
+  await page.route('**/api/values', route => route.fulfill({ json: { isOn: true, port: 8789, forOthers: true, problem: null, canChange: false } }));
+  await page.goto(address);
+  const section = page.locator('#values-section');
+  await section.getByText('on, port 8789').waitFor();
+  await section.locator('summary').click();
+  await section.getByText('To change this, open the page on the computer of the monitor').waitFor();
+  assert.equal(await section.getByRole('button').count(), 0);
+});
