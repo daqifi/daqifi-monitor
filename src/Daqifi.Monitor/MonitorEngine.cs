@@ -86,6 +86,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>After this time without a sample, the last one is no value of this moment.</summary>
     private static readonly TimeSpan _valuesLast = TimeSpan.FromSeconds(10);
 
+    /// <summary>After a broken connection, the waits between the first tries to record on. Later ones come with the usual looks.</summary>
+    private static readonly TimeSpan[] _waitsAfterBreak = [.. new[] { 2, 4, 8, 16, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+
+    /// <summary>A recording that broke off sooner can break off each time, so its next file waits for the usual look.</summary>
+    private static readonly TimeSpan _ranWell = TimeSpan.FromMinutes(1);
+
     private const string Stopped = "Recording stopped.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
     private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
@@ -133,6 +139,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>The recording whose samples stopped coming, until its next file runs. Another one has another plan.</summary>
     private RecordingPlan? _interrupted;
+
+    /// <summary>How many of the short waits after a broken connection are over.</summary>
+    private int _waitsTaken = _waitsAfterBreak.Length;
 
     /// <summary>Whether the last change is not on the disk.</summary>
     private bool _isUnsaved;
@@ -311,8 +320,35 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>The owner has removed the board. A request that came before can't start a recording any more.</summary>
     internal void Retire() => _isRetired = true;
 
-    /// <summary>The wait for the next look. It ends early when a stop left files to copy.</summary>
-    public Task WaitForNextLookAsync(TimeSpan every, CancellationToken ct) => _wake.WaitAsync(every, ct);
+    /// <summary>The wait for the next look. It ends early when a stop left files to copy, or when a recording straight to this computer broke off.</summary>
+    public Task WaitForNextLookAsync(TimeSpan every, CancellationToken ct) => _wake.WaitAsync(TakeWait(every), ct);
+
+    /// <summary>How long to wait after this look. Short while the board is away after a broken connection.</summary>
+    internal TimeSpan TakeWait(TimeSpan every)
+    {
+        lock (_lock)
+        {
+            if (_problem is null || _saved.Plan is null)
+            {
+                _waitsTaken = _waitsAfterBreak.Length;
+            }
+
+            return _waitsTaken < _waitsAfterBreak.Length && _waitsAfterBreak[_waitsTaken++] is var wait && wait < every ? wait : every;
+        }
+    }
+
+    private void Wake()
+    {
+        lock (_lock)
+        {
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+    }
+
+    private static bool BrokeOffAfterRunningWell(LiveRecording live) => live.Fault is not null && live.LastRow.At - live.FirstRow >= _ranWell;
 
     public Task ConnectAsync(string host, int port, CancellationToken ct) => WithBoardAsync(async () =>
     {
@@ -512,9 +548,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             // The owner is here, so files that did not come before get new tries.
             Change(s => s with { ToCollect = s.ToCollect.Select(f => f with { BrokenDownloads = 0 }).ToList() });
-            if (_saved.ToCollect.Any(_copier.IsHere) && _wake.CurrentCount == 0)
+            if (_saved.ToCollect.Any(_copier.IsHere))
             {
-                _wake.Release();
+                Wake();
             }
         }, ct);
     }
@@ -970,6 +1006,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 _live = live;
             }
 
+            _ = WakeAfterBreakAsync(live);
             await Wait(_headStart, ct);
             for (var i = 0; i < 50 && live.Rows < _headStart.TotalSeconds * plan.RateHz && !live.HasEnded; i++)
             {
@@ -999,6 +1036,15 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         finally
         {
             ShowNothing();
+        }
+    }
+
+    private async Task WakeAfterBreakAsync(LiveRecording live)
+    {
+        await live.Ended.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (BrokeOffAfterRunningWell(live))
+        {
+            Wake();
         }
     }
 
@@ -1034,6 +1080,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             Note($"The samples stopped coming. {live.Fault}", isProblem: true);
             _interrupted = _saved.Plan;
+            if (BrokeOffAfterRunningWell(live))
+            {
+                lock (_lock)
+                {
+                    _waitsTaken = 0;
+                }
+            }
         }
 
         ShowNothing();
@@ -1569,7 +1622,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         int failures;
         lock (_lock)
         {
-            (_problem, failures) = (problem, ++_failures);
+            _problem = problem;
+            if (_waitsTaken < _waitsAfterBreak.Length)
+            {
+                // The usual looks count. A router that starts again is no reason to search yet.
+                return;
+            }
+
+            failures = ++_failures;
         }
 
         // Not each time: a board that is off for a night would fill the list.
