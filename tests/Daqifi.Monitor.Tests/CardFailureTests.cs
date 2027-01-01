@@ -116,6 +116,21 @@ public sealed class CardFailureTests
         Assert.Null(setup.Engine.View().CardTrouble);
     }
 
+    [Fact(DisplayName = "INV-069, INV-150: A card that loses data keeps its recording while the disk takes no file")]
+    public async Task A_card_that_loses_data_keeps_its_recording_while_the_disk_takes_no_file()
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        setup.Board.StallCard();
+        await setup.PassMinutesAsync(8);
+        Assert.True(setup.Board.Streaming);
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassMinutesAsync(1);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+        Assert.True(setup.Board.Streaming);
+    }
+
     [Fact(DisplayName = "INV-069: A slow recording that writes seldom is no trouble")]
     public async Task A_slow_recording_that_writes_seldom_is_no_trouble()
     {
@@ -477,8 +492,10 @@ public sealed class CardFailureTests
         Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains("goes on", StringComparison.Ordinal));
     }
 
-    [Fact(DisplayName = "INV-075: When the disk reports a failure at the end, the file is closed and has all that arrived")]
-    public async Task When_the_disk_reports_a_failure_at_the_end_the_file_has_all_that_arrived()
+    [Theory(DisplayName = "INV-075: When the disk reports a failure at the end, the file is closed and has all that arrived")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task When_the_disk_reports_a_failure_at_the_end_the_file_has_all_that_arrived(bool isDenied)
     {
         await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
         await setup.PassMinutesAsync(10);
@@ -486,7 +503,7 @@ public sealed class CardFailureTests
         setup.ToDisk = file =>
         {
             written = file;
-            throw new IOException("The disk failed.");
+            throw isDenied ? new UnauthorizedAccessException("Access is denied.") : new IOException("The disk failed.");
         };
         await setup.CutConnectionAsync();
 
@@ -494,6 +511,7 @@ public sealed class CardFailureTests
         await setup.PassMinutesAsync(2);
 
         Assert.False(written!.CanWrite);
+        Assert.True(setup.Board.Streaming);
         Assert.Equal(6001, (await setup.Library.GetPreviewAsync(Assert.Single(setup.Library.List()), default)).Rows);
     }
 

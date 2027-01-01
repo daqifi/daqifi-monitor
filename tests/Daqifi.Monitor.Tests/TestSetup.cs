@@ -1,8 +1,9 @@
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace Daqifi.Monitor.Tests;
 
@@ -77,6 +78,21 @@ internal sealed class ListFinder : IBoardFinder
 }
 
 /// <summary>A monitor with a simulated board, in a folder of its own. Time stands still until the test lets it pass.</summary>
+internal sealed class ListLog : ILogger<MonitorEngine>
+{
+    private readonly ConcurrentQueue<string> _lines = [];
+
+    public IReadOnlyList<string> Lines => [.. _lines];
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        _lines.Enqueue(formatter(state, exception));
+}
+
 internal sealed class TestSetup : IAsyncDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("monitor-test-").FullName;
@@ -98,8 +114,14 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>How many bytes are free on the disk of the computer.</summary>
     public long FreeSpace { get; set; } = 1_000_000_000_000;
 
+    /// <summary>Whether a recording that comes straight here finds no room for its samples. The message has the path, as that of the system.</summary>
+    public bool IsDiskFull { get; set; }
+
     /// <summary>Brings a recording that came straight here to the disk.</summary>
     public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
+
+    /// <summary>What the monitor writes into its log.</summary>
+    public ListLog Log { get; } = new();
 
     /// <summary>Runs before each new connection.</summary>
     public Action Opening { get; set; } = () => { };
@@ -192,15 +214,22 @@ internal sealed class TestSetup : IAsyncDisposable
         Directory.Delete(_folder, recursive: true);
     }
 
+    private sealed class LiveFile(string path, TestSetup setup) : FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read)
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            setup.IsDiskFull ? throw new IOException($"No space left on device : '{Name}'") : base.WriteAsync(buffer, cancellationToken);
+    }
+
     private (RecordingLibrary, MonitorEngine) Open()
     {
         var library = new RecordingLibrary(Path.Combine(_folder, "recordings"));
         return (library, new MonitorEngine(
-            new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
+            new StateStore(StatePath), library, Finder, Time, Log)
         {
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
             FreeSpace = () => FreeSpace,
+            CreateLive = path => new LiveFile(path, this),
             ToDisk = file => ToDisk(file),
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>

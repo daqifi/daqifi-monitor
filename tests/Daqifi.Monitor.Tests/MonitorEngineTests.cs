@@ -179,6 +179,54 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
+    [Fact(DisplayName = "INV-150: With a disk that takes no file, a recording on the card goes on, and its file comes later")]
+    public async Task With_a_disk_that_takes_no_file_a_recording_on_the_card_goes_on()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        // A folder in the place of the new file: nothing can be written there, whoever runs the test.
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        for (var i = 0; i < 6; i++)
+        {
+            await setup.PassAsync(_hour / 2);
+            Assert.True(setup.Board.Streaming);
+        }
+
+        Assert.Empty(setup.Library.List());
+        Assert.Contains("takes no file", setup.Engine.View().RoomTrouble);
+        Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("takes no file"));
+        Assert.Contains("takes no file", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default))).Message);
+        Assert.True(setup.Board.Streaming);
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassAsync(_minute);
+
+        Assert.Single(setup.Library.List());
+        Assert.Null(setup.Engine.View().RoomTrouble);
+        Assert.True(setup.Board.Streaming);
+        Assert.Contains(setup.Engine.View().Events, e => e.Text.Contains("takes files again"));
+    }
+
+    [Fact(DisplayName = "INV-150, INV-151: The warning about a disk that takes no file ends with its trouble, also when no file is due")]
+    public async Task The_warning_about_a_disk_that_takes_no_file_ends_with_its_trouble()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default));
+        await setup.PassMinutesAsync(2);
+        Assert.Contains("takes no file", setup.Engine.View().RoomTrouble);
+
+        Directory.Delete(setup.StatePath + ".new");
+        await setup.PassMinutesAsync(1);
+
+        Assert.Null(setup.Engine.View().RoomTrouble);
+        Assert.Single(setup.Engine.View().Events, e => e.Text.Contains("takes files again"));
+        Assert.True(setup.Board.Streaming);
+    }
+
     [Fact(DisplayName = "INV-150: When a file can't be saved here, the next recording starts at once")]
     public async Task When_a_file_can_not_be_saved_here_the_next_recording_starts_at_once()
     {
@@ -193,10 +241,38 @@ public sealed class MonitorEngineTests
 
         Assert.True(setup.Board.Streaming);
         Assert.Empty(setup.Library.List());
-        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal));
+        var said = Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal)).Text;
+        Assert.DoesNotContain(setup.Library.Folder, said);
+        Assert.Contains(setup.Log.Lines, l => l.Contains(inTheWay, StringComparison.Ordinal));
         Directory.Delete(inTheWay);
         await setup.PassAsync(_hour);
         Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Theory(DisplayName = "INV-022, INV-150: The check of a recording waits while its result can't be kept, the log says so once, and the others are checked")]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task The_check_waits_while_its_result_can_not_be_kept(int blocked)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassAsync(_hour);
+        await setup.PassAsync(_hour);
+        var names = setup.Library.List().OrderByDescending(r => r.SamplesFrom).Select(r => r.Name).ToList();
+        Assert.Equal(2, names.Count);
+        names.ForEach(setup.Library.ForgetHealth);
+        var inTheWay = names.Take(blocked).Select(n => setup.Library.PathOf(n) + ".info.json.new").ToList();
+        inTheWay.ForEach(f => Directory.CreateDirectory(f));
+
+        await setup.PassMinutesAsync(3);
+        Assert.Equal(names.Skip(blocked), setup.Library.List().Where(r => r.Health?.State == HealthState.Complete).Select(r => r.Name));
+        Assert.Equal(names.Take(blocked), names.Where(n => setup.Log.Lines.Count(l => l.Contains($"The check of {n}", StringComparison.Ordinal)) == 1));
+        Assert.True(setup.Board.Streaming);
+
+        inTheWay.ForEach(Directory.Delete);
+        await setup.PassMinutesAsync(1);
+        Assert.All(setup.Library.List(), r => Assert.Equal(HealthState.Complete, r.Health!.State));
     }
 
     [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]
@@ -467,6 +543,159 @@ public sealed class MonitorEngineTests
         Assert.Equal(name, recording.Name);
         Assert.Equal(new FileInfo(setup.Library.PathOf(name)).Length, recording.Size);
         Assert.DoesNotContain("can't be read", (await setup.Library.CheckAsync(name, isWhole: true, default)).Text ?? "");
+        Assert.False(setup.Board.Streaming);
+    }
+
+    /// <summary>A recording straight to the computer whose disk has been full for some seconds. The board streams on to nobody.</summary>
+    private static async Task<(TestSetup Setup, string Name, Action MakeRoom)> FillDiskAsync(bool isUsb = true)
+    {
+        var setup = new TestSetup(isUsb: isUsb);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(1);
+        var name = setup.Engine.View().Current!.Name;
+        List<string> inTheWay = [setup.Library.PathOf(name) + ".info.json.new", setup.StatePath + ".new"];
+        inTheWay.ForEach(path => Directory.CreateDirectory(path));
+        setup.IsDiskFull = true;
+        setup.Time.Pass(TimeSpan.FromSeconds(8));
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
+        Assert.True(setup.Board.Streaming);
+        return (setup, name, () =>
+        {
+            setup.IsDiskFull = false;
+            inTheWay.ForEach(Directory.Delete);
+        });
+    }
+
+    [Theory(DisplayName = "INV-032, INV-154: A stop some seconds after the disk got full reaches the board, and the file comes when there is room")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_after_the_disk_got_full_reaches_the_board(bool isUsb)
+    {
+        var (setup, name, makeRoom) = await FillDiskAsync(isUsb);
+        await using var _ = setup;
+
+        var error = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Contains("has stopped, but the monitor can't save that", error.Message);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Null(setup.Engine.View().Activity);
+        await setup.PassAsync(_minute);
+        Assert.Empty(setup.Library.List());
+        Assert.DoesNotContain(".live", setup.Engine.View().Problem);
+
+        makeRoom();
+        await setup.PassAsync(_minute);
+        var recording = Assert.Single(setup.Library.List());
+        Assert.Equal(name, recording.Name);
+        Assert.InRange((await setup.Library.GetPreviewAsync(recording, default)).Rows, 600, 700);
+        Assert.Equal(HealthState.Gaps, recording.Health!.State);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("could not save all samples", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text.Contains(".live", StringComparison.Ordinal));
+        Assert.False(setup.Board.Streaming);
+    }
+
+    [Theory(DisplayName = "INV-032, INV-154: When the disk is full and the stop does not reach the board, the page says so, and says when it stopped")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_that_does_not_reach_the_board_is_not_called_one(bool hasRoomFirst)
+    {
+        var (setup, _, makeRoom) = await FillDiskAsync();
+        await using var _ = setup;
+        setup.Opening = () => throw new BoardUnreachableException("No cable.");
+
+        var error = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+
+        Assert.Contains("did not reach the board", error.Message);
+        Assert.True(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+
+        if (hasRoomFirst)
+        {
+            makeRoom();
+            await setup.PassAsync(_minute);
+            Assert.True(setup.Board.Streaming);
+            Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        }
+
+        setup.Opening = () => { };
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        if (!hasRoomFirst)
+        {
+            makeRoom();
+        }
+
+        await setup.PassAsync(_minute);
+        Assert.Single(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Single(setup.Library.List());
+    }
+
+    [Fact(DisplayName = "INV-154: While the disk is full the board does not stream to nobody, and the recording goes on when there is room")]
+    public async Task A_recording_goes_on_when_the_disk_has_room()
+    {
+        var (setup, name, makeRoom) = await FillDiskAsync();
+        await using var _ = setup;
+
+        await setup.PassAsync(_minute);
+        Assert.False(setup.Board.Streaming);
+
+        makeRoom();
+        await setup.PassAsync(_minute);
+        Assert.Equal(name, Assert.Single(setup.Library.List()).Name);
+        Assert.True(setup.Board.Streaming);
+        Assert.NotEqual(name, setup.Engine.View().Current!.Name);
+    }
+
+    [Theory(DisplayName = "INV-032: Another board does not confirm the stop of the earlier one, and the owner hears that that one can still record")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Another_board_does_not_confirm_a_stop(bool withoutCard)
+    {
+        TestSetup setup;
+        var makeRoom = () => { };
+        if (withoutCard)
+        {
+            (setup, _, makeRoom) = await FillDiskAsync();
+        }
+        else
+        {
+            setup = new TestSetup();
+            await setup.ConnectAsync();
+            await setup.Engine.StartAsync(TestSetup.Plan(), default);
+            await setup.PassAsync(_minute);
+        }
+
+        await using var running = setup;
+        setup.Opening = () => throw new BoardUnreachableException("The board is out of reach.");
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Engine.StopAsync(default));
+        makeRoom();
+        await setup.PassAsync(_minute);
+
+        setup.Opening = () => { };
+        await using var other = new SimulatedBoard(setup.Time) { SerialNumber = 99 };
+        await setup.Engine.ConnectAsync("127.0.0.1", other.Port, default);
+        await setup.PassAsync(_minute);
+        await setup.PassAsync(_minute);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.DoesNotContain(setup.Engine.View().Events, e => e.Text == "Recording stopped.");
+        Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("did not reach the earlier board, so that one can still record", StringComparison.Ordinal));
+    }
+
+    [Fact(DisplayName = "INV-099, INV-100, INV-154: With a full disk, a stream in doubt ends only when the owner says so")]
+    public async Task With_a_full_disk_a_stream_in_doubt_ends_only_for_the_owner()
+    {
+        var (setup, _, _) = await FillDiskAsync();
+        await using var _ = setup;
+        setup.Board.StreamTo(0);
+
+        Assert.Contains("nothing proves", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default))).Message);
+        Assert.True(setup.Board.Streaming);
+
+        Assert.Contains("has stopped", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default, isCertain: true))).Message);
         Assert.False(setup.Board.Streaming);
     }
 

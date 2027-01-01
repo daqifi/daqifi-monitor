@@ -18,6 +18,9 @@ internal interface ICopyHost
     /// <summary>Adds a line to the list of events.</summary>
     void Note(string text, bool isProblem = false);
 
+    /// <summary>Writes only to the log. The list of events also goes out in messages, so a path on this computer belongs here.</summary>
+    void Log(string text);
+
     /// <summary>Shows what the monitor does at this moment.</summary>
     void Show(string text, long done = 0, long total = 0);
 }
@@ -57,7 +60,8 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // The disk of this computer. The board must not wait for it without a recording.
-                host.Note($"{started.Name} can't be saved here. {e.Message}", isProblem: true);
+                host.Log($"{started.Name} can't be saved here: {e.Message}");
+                host.Note($"{started.Name} can't be saved here. Is the disk of the computer full? The file stays on the card, and the monitor tries again.", isProblem: true);
                 break;
             }
             catch (BoardUnreachableException) when (!host.IsUsb && started.BrokenDownloads + 1 == MaxBrokenDownloads)

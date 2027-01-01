@@ -229,6 +229,22 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.Equal(0, looks);
     }
 
+    [Fact(DisplayName = "INV-179: A search that is broken off does not end the looks at the board")]
+    public async Task A_search_that_is_broken_off_does_not_end_the_looks()
+    {
+        await StopAsync();
+        var store = new StateStore(Path.Combine(_folder, "monitor.json"));
+        store.Save(store.Load() with { Host = "/dev/ttyNOTHING" });
+        _finder.Searching = () => throw new TaskCanceledException();
+        await StartAsync();
+
+        // The port is gone, so the first look searches.
+        await WaitUntilAsync(() => Task.FromResult(_finder.Searches == 1));
+        await Task.Delay(300);
+
+        Assert.False(_app.Services.GetRequiredService<Fleet>().Stations[0].Running!.Value.Loop.IsCompleted);
+    }
+
     [Fact(DisplayName = "INV-117: Without a search, no other port is opened")]
     public async Task Without_a_search_no_other_port_is_opened()
     {
