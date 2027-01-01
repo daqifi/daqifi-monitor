@@ -93,13 +93,7 @@ public sealed class ValuesTests : IAsyncLifetime
     [InlineData(true)]
     public async Task Other_computers_reach_the_port_only_if_the_owner_allows_it(bool forOthers)
     {
-        // The address of this computer in its network, as another one would use it.
-        var here = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Select(a => a.Address)
-            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
-        if (here is null)
+        if (AddressHere() is not { } here)
         {
             return;
         }
@@ -295,22 +289,16 @@ public sealed class ValuesTests : IAsyncLifetime
         Assert.Fail("It did not happen.");
     }
 
-    /// <summary>Below the ports that a system gives out by itself. Otherwise the board of another test can get this one in between.</summary>
-    private static int FreePort()
+    /// <summary>The address of this computer in its network, as another one would use it.</summary>
+    internal static IPAddress? AddressHere() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(a => a.Address)
+        .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+
+    internal static int FreePort()
     {
-        while (true)
-        {
-            var port = Random.Shared.Next(20_000, 32_000);
-            using var listener = new TcpListener(IPAddress.Loopback, port);
-            try
-            {
-                listener.Start();
-                return port;
-            }
-            catch (SocketException)
-            {
-                // Another program has it.
-            }
-        }
+        using var listener = SimulatedBoard.ListenOnFreePort();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 }

@@ -57,7 +57,8 @@ public static class MonitorApp
         TimeSpan? reportEvery = null,
         IAlertSender? alerts = null,
         KeepAwake? awake = null,
-        Func<IPAddress, bool>? mayGetAlerts = null)
+        Func<IPAddress, bool>? mayGetAlerts = null,
+        TimeSpan? valuesEvery = null)
     {
         var data = options.Folder;
         var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
@@ -80,12 +81,23 @@ public static class MonitorApp
             ValuesDesk.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<ValuesDesk>>()));
         builder.Services.AddHostedService(s => s.GetRequiredService<ValuesDesk>());
 
+        builder.Services.AddSingleton(s => new OpcDesk(
+            OpcDesk.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<OpcDesk>>()));
+        builder.Services.AddHostedService(s => s.GetRequiredService<OpcDesk>());
+
         builder.Services.AddSingleton(s => new InfluxSender(
             InfluxSetup.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<ILogger<InfluxSender>>())
         {
             Every = reportEvery ?? TimeSpan.FromMinutes(1),
         });
         builder.Services.AddHostedService(s => s.GetRequiredService<InfluxSender>());
+
+        builder.Services.AddSingleton(s => new MqttSender(
+            MqttSetup.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<MqttSender>>())
+        {
+            Every = valuesEvery ?? TimeSpan.FromSeconds(10),
+        });
+        builder.Services.AddHostedService(s => s.GetRequiredService<MqttSender>());
 
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
@@ -248,8 +260,30 @@ public static class MonitorApp
             values.Problem,
             CanChange = IsFromHere(context),
         }));
+        app.MapGet("/api/mqtt", (MqttSender mqtt) => Results.Ok(mqtt.View));
         app.MapGet("/api/influx", (InfluxSender influx) => Results.Ok(influx.View));
-        app.MapPost("/api/values", async (ValuesOffer offer, HttpContext context, ValuesDesk values) =>
+        app.MapPost("/api/values", (ValuesOffer offer, HttpContext context, ValuesDesk values) => OfferAsync(
+            context, offer, ct => values.TurnOnAsync(offer.Port ?? ValuesDesk.UsualPort, offer.ForOthers, ct), values.TurnOffAsync, secret => new { Token = secret }));
+        app.MapGet("/api/opcua", (HttpContext context, OpcDesk opc) => Results.Ok(new
+        {
+            IsOn = opc.Settings is not null,
+            Port = opc.Settings?.Port ?? OpcDesk.UsualPort,
+            ForOthers = opc.Settings?.ForOthers ?? false,
+            opc.Problem,
+            opc.Fingerprint,
+            CanChange = IsFromHere(context),
+        }));
+        app.MapPost("/api/opcua", (ValuesOffer offer, HttpContext context, OpcDesk opc) => OfferAsync(
+            context, offer, ct => opc.TurnOnAsync(offer.Port ?? OpcDesk.UsualPort, offer.ForOthers, ct), opc.TurnOffAsync, secret => new { OpcDesk.User, Password = secret }));
+        app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
+        {
+            Station? added = null;
+            return await DoAsync(async () => added = await fleet.AddAsync(Checked(board.Host, board.Port), board.Port ?? BoardSession.DefaultPort, board.Name, running))
+                is var answer && added is null ? answer : Results.Ok(new { added.Id });
+        });
+
+        async Task<IResult> OfferAsync(
+            HttpContext context, ValuesOffer offer, Func<CancellationToken, Task<string>> turnOn, Func<CancellationToken, Task> turnOff, Func<string, object> answerWith)
         {
             if (!IsFromHere(context))
             {
@@ -259,19 +293,12 @@ public static class MonitorApp
 
             if (!offer.IsOn)
             {
-                return await DoAsync(() => values.TurnOffAsync(running));
+                return await DoAsync(() => turnOff(running));
             }
 
-            string? token = null;
-            return await DoAsync(async () => token = await values.TurnOnAsync(offer.Port ?? ValuesDesk.UsualPort, offer.ForOthers, running))
-                is var answer && token is null ? answer : Results.Ok(new { Token = token });
-        });
-        app.MapPost("/api/fleet", async (NewBoard board, Fleet fleet) =>
-        {
-            Station? added = null;
-            return await DoAsync(async () => added = await fleet.AddAsync(Checked(board.Host, board.Port), board.Port ?? BoardSession.DefaultPort, board.Name, running))
-                is var answer && added is null ? answer : Results.Ok(new { added.Id });
-        });
+            string? secret = null;
+            return await DoAsync(async () => secret = await turnOn(running)) is var answer && secret is null ? answer : Results.Ok(answerWith(secret));
+        }
     }
 
     /// <summary>

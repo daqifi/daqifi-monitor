@@ -21,6 +21,8 @@ a computer collects the files over USB or the network, and you open its page on 
 - **Checks every file.** It looks for gaps. "Complete" means that no sample is missing, except at most the last second.
 - **Tells you when something is wrong.** It sends a message to Slack or another webhook.
 - **Shows your boards in Grafana.** [Prometheus reads them](docs/other-programs.md), with a dashboard that is ready to import.
+- **Brings your boards into Home Assistant.** [Over MQTT](docs/other-programs.md#home-assistant-and-mqtt), also for Node-RED and other programs.
+- **Gives the values to a control system.** [Over OPC UA](docs/other-programs.md#opc-ua), for example to Ignition.
 - **Sends every sample to InfluxDB.** [Your database](docs/other-programs.md#influxdb) gets each recording after its file is here, with the times of the board.
 - **Shares a recording.** One file with the charts opens in any browser, and you can send it by email.
 
@@ -96,7 +98,7 @@ On the web version, you can also make a link for some days. Whoever has it sees 
 
 ## Work on it
 
-Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules of each step, and [model.svg](model/model.svg) shows how they fit together.
+Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules of each step, and [this picture](https://github.com/daqifi/daqifi-monitor/blob/model-picture/model.svg) shows how they fit together.
 
 ```sh
 dotnet test

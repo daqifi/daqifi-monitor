@@ -3,3 +3,4 @@ obj/
 .DS_Store
 node_modules/
 out/
+model/model.svg

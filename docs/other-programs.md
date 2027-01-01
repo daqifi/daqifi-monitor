@@ -5,9 +5,11 @@ The monitor can give the state of your boards and their values to other programs
 | You want | Use |
 | --- | --- |
 | See how your boards are now, and get an alert | [Prometheus](#grafana-and-prometheus) |
+| See your boards in Home Assistant, Node-RED or another program with MQTT | [MQTT](#home-assistant-and-mqtt) |
+| Read your boards in the control system or the historian of a factory | [OPC UA](#opc-ua) |
 | Keep every sample in a database and draw it, also from the SD card | [InfluxDB](#influxdb) |
 
-You can use both at once.
+You can use all of them at once.
 
 ## Which values come when
 
@@ -90,3 +92,98 @@ If two monitors send to one bucket, give their boards different names. Otherwise
 A day of 16 inputs at 100 samples a second is 138 million values. Look at the limits of your InfluxDB before you send a fast recording. InfluxDB Cloud takes only so much in five minutes, and the monitor then waits as long as it is told.
 
 This was tested with InfluxDB 2. InfluxDB 3 has the same way to write, but the dashboard needs Flux, which InfluxDB 3 Core does not have.
+
+## Home Assistant and MQTT
+
+The monitor can send the state of your boards to an MQTT broker. Home Assistant then shows each board by itself, and other programs can read the same messages. The monitor only sends. No message to the broker can change anything on a board.
+
+![A board in Home Assistant, with its state and the voltages of three inputs](../.github/images/home-assistant.webp)
+
+1. You need an MQTT broker. In Home Assistant, install the app "Mosquitto broker", add the MQTT integration, and make a user for the monitor.
+2. On the computer of the monitor, run the [command for your computer](getting-started.md#5-get-a-message-when-something-is-wrong), but with `--mqtt` in place of `--alerts`.
+3. Enter the address, for example `mqtt://homeassistant.local:1883`, and the name and password of that user. The monitor tries them at once, and keeps nothing if they don't work. With `mqtts://`, the connection is encrypted, and the broker needs a certificate that this computer trusts.
+
+The boards are then in Home Assistant under "Settings", "Devices & services", "MQTT". You need Home Assistant 2024.11 or newer.
+
+Each board has its contact, its recording, its battery, the free space on its card, the time of the next collection, and "Trouble". That one is on for as long as the trouble lasts for which the monitor [sends you a message](getting-started.md#5-get-a-message-when-something-is-wrong), so you can use it in an automation. The voltages and digital inputs appear with your first recording to this computer, without the SD card. They are the newest sample every 10 seconds. While the board records to its card, they are not available.
+
+When the monitor stops or its computer loses power, all values become "unavailable". With a loss of power, that takes up to a minute.
+
+To stop, run the command again and leave the address empty. At its next start, the monitor takes its boards out of Home Assistant. Do the same before you change to another broker.
+
+### The topics
+
+`<monitor>` is a name of 8 characters, which the command shows, and `<board>` is the number of the board.
+
+| Topic | What it has |
+| --- | --- |
+| `daqifi-monitor/<monitor>/status` | `online` or `offline` |
+| `daqifi-monitor/<monitor>/board/<board>` | The state in JSON, at each change and at least once a minute. What the monitor does not know is `null`. |
+| `daqifi-monitor/<monitor>/board/<board>/values` | `{"AI0":1.25,"DIO0":true}`, every 10 seconds while the samples come straight to this computer |
+| `homeassistant/device/daqifi_<monitor>_<board>/config` | The description for Home Assistant |
+
+The broker keeps the newest message of each of these topics, except the values. Everyone who can write to the broker can send false messages in the name of the monitor, so give it a password.
+
+If your broker has rules for each user, the one of the monitor must be allowed to write to `daqifi-monitor/#` and `homeassistant/device/#`. It needs no right to read.
+
+## OPC UA
+
+Control systems and historians in factories read machines with [OPC UA](https://opcfoundation.org/about/opc-technologies/opc-ua/). The monitor can be an OPC UA server, with a folder for each board. They can only read. Nobody can write a value or change a recording through it.
+
+1. On the computer of the monitor, open <http://localhost:8787>, open "OPC UA for a factory" and choose "Turn on". If the other program runs on another computer, also choose "Other computers can reach it". The page shows a password once. Copy it.
+2. In the other program, make a connection to `opc.tcp://<computer>:4840`, with the name or address of the computer of the monitor. The firewall of that computer has to let port 4840 through.
+3. Choose the security policy `Basic256Sha256` and the mode "Sign & Encrypt". The name of the user is `daqifi`.
+4. The other program asks whether you trust the certificate of "DAQiFi Monitor". Compare the fingerprint (or thumbprint) that it shows with the one on the page of the monitor. Accept the certificate only if they are the same. It stays the same after a restart.
+
+In [Ignition](https://inductiveautomation.com/ignition/) 8.3, this is under "Connections", "OPC", "Connections", "Create", "OPC UA Connection". Under "Quick Client", you then see the values.
+
+![Ignition shows the voltages of two inputs, the battery and the recording of a board](../.github/images/ignition.webp)
+
+[Telegraf](https://docs.influxdata.com/telegraf/v1/input-plugins/opcua/) reads them with this configuration:
+
+```toml
+[[inputs.opcua]]
+  endpoint = "opc.tcp://<computer>:4840"
+  security_policy = "Basic256Sha256"
+  security_mode = "SignAndEncrypt"
+  auth_method = "UserName"
+  username = "daqifi"
+  password = "<password>"
+  nodes = [
+    {name="online", namespace="2", identifier_type="s", identifier="1.Online"},
+    {name="ai0", namespace="2", identifier_type="s", identifier="1.AI0"},
+  ]
+```
+
+### The addresses
+
+The namespace is `https://github.com/daqifi/daqifi-monitor`. In it, `1.AI0` is the input AI0 of board 1. So the full address is `nsu=https://github.com/daqifi/daqifi-monitor;s=1.AI0`. It stays the same when you give the board another name.
+
+| Address | What it is |
+| --- | --- |
+| `1.Online` | The monitor reached the board at its last look |
+| `1.LastContact` | When it last did |
+| `1.Battery` | The charge of the battery in percent |
+| `1.RecordingWanted` | True from your start of a recording until your stop |
+| `1.Recording` | True if that recording runs |
+| `1.Samples` | Samples in the current file. It begins again with each file. |
+| `1.LostSamples` | What is lost in the current file. Only for a recording to the card. |
+| `1.CardTrouble` | True after the card failed, until it has proved that it works again |
+| `1.CardFree` | Free bytes on the card, as they were after the last collection |
+| `1.LastCollection`, `1.NextCollection` | When files came and will come |
+| `1.Trouble` | The trouble for which the monitor [sends you a message](getting-started.md#5-get-a-message-when-something-is-wrong), or an empty text |
+| `1.AI0` to `1.AI15` | The newest voltage of each analog input. Live recordings only. |
+| `1.DIO0` to `1.DIO15` | True or false for each digital input. Live recordings only. |
+
+The values are new every second. A value that the monitor does not know has a bad status and no number: "no communication" while the board is out of reach, and otherwise "out of service". So while the board records to its card, all inputs are out of service.
+
+The server has no history and no alarms. To keep the values, use a historian. For every sample, use [InfluxDB](#influxdb).
+
+After a restart of the monitor, it can take a minute until the port is open again.
+
+The certificate has the name of the computer and the addresses that it had on the day when you first turned the server on. If the computer gets another address later, some programs refuse the certificate. Connect with the name of the computer then. If that does not work in your network, make a new certificate:
+
+1. On the page of the monitor, turn OPC UA off.
+2. In the [folder of the settings](getting-started.md#where-things-are), rename the folder `opcua`.
+3. Turn OPC UA on again. There is a new password and a new certificate, with the addresses of today.
+4. In the other program, compare the new fingerprint, accept the certificate and enter the new password.

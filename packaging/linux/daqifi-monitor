@@ -3,7 +3,7 @@
 set -eu
 program=/usr/lib/daqifi-monitor/Daqifi.Monitor
 case "${1:-}" in
-  --alerts | --influx | --link)
+  --alerts | --influx | --mqtt | --link)
     if [ "$(id -u)" != 0 ]; then
       exec sudo "$0" "$@"
     fi
@@ -17,6 +17,7 @@ case "${1:-}" in
     echo "The page: http://localhost:8787"
     echo "Alerts:   daqifi-monitor --alerts"
     echo "InfluxDB: daqifi-monitor --influx"
+    echo "MQTT:     daqifi-monitor --mqtt"
     echo "The log:  journalctl -u daqifi-monitor"
     ;;
   *)

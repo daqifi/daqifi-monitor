@@ -559,4 +559,80 @@ storyline "Show the values in other programs" after "Go on when the card fails" 
   slice "Unsent Files after a sending" {
     view Unsent Files again from "Samples Sent"
   }
+
+  slice "Set Up MQTT" {
+    ui Command Line @Owner
+    command Set Up MQTT note "slices/set-up-mqtt.md" {
+      "address of the broker"?
+      "name and password"?
+    }
+    event MQTT Set Up @Recording {
+      "address of the broker"?
+    }
+  }
+
+  slice "Show Broker" {
+    view Broker from "MQTT Set Up" note "slices/set-up-mqtt.md" {
+      "address of the broker"
+    }
+    ui Monitor Page @Owner
+  }
+
+  slice "Find News" {
+    view News from "MQTT Set Up", "Board Seen", "Recording Started", "Recording without Card Started" note "slices/send-values.md" {
+      "is recording"
+      "battery level"
+      file
+    }
+  }
+
+  slice "Send Values" {
+    processor Value Sender from "News"
+    command Send Values note "slices/send-values.md" {
+      "is recording"
+      "battery level"
+      file
+    }
+    event Values Sent @Recording {
+      "is recording"
+      "battery level"
+      file
+      time assigned
+    }
+  }
+
+  slice "News after a message" {
+    view News again from "Values Sent"
+  }
+
+  slice "Offer OPC UA" {
+    ui OPC UA Form @Owner
+    command Offer OPC UA note "slices/offer-opc-ua.md" {
+      port?
+      "for other computers"?
+    }
+    event OPC UA Offered @Recording {
+      port?
+      "for other computers"?
+      password assigned
+    }
+  }
+
+  slice "Show OPC UA" {
+    view OPC UA Offer from "OPC UA Offered" note "slices/offer-opc-ua.md" {
+      port
+      "for other computers"
+    }
+    ui OPC UA Form @Owner
+  }
+
+  slice "Read OPC UA" {
+    view OPC UA Values from "OPC UA Offered", "Board Seen", "Recording Started", "Recording without Card Started" note "slices/read-opc-ua.md" {
+      "is recording"
+      "battery level"
+      file
+      time
+    }
+    ui Control System @Owner
+  }
 }

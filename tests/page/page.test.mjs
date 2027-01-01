@@ -370,6 +370,31 @@ test('INV-125, INV-126: the values for other programs are off at first, and the 
   await assert.rejects(fetch(`http://127.0.0.1:${port}/metrics`));
 });
 
+test('INV-144, INV-145: OPC UA is off at first, and the password is shown once', async () => {
+  await page.goto(address);
+  const section = page.locator('#opcua-section');
+  await section.getByText('off', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  await section.getByLabel('Port').fill(String(port));
+  assert.equal(await section.getByRole('checkbox', { name: /Other computers/ }).isChecked(), false);
+  await section.getByRole('button', { name: 'Turn on' }).click();
+  await section.getByText('It is not shown again').waitFor();
+  assert.match(await section.getByLabel('Password for OPC UA').inputValue(), /^[0-9a-f]{32}$/);
+  assert.match(await section.locator('#opcua-sha256').textContent(), /^([0-9A-F]{2} ){31}[0-9A-F]{2}$/);
+  assert.match(await section.locator('#opcua-sha1').textContent(), /^([0-9A-F]{2} ){19}[0-9A-F]{2}$/);
+  await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
+
+  await page.reload();
+  await section.getByText(`on, port ${port}`).waitFor();
+  await section.locator('summary').click();
+  assert.equal(await section.locator('#opcua-done').isVisible(), false);
+  page.on('dialog', dialog => dialog.accept());
+  await section.getByRole('button', { name: 'Turn off' }).click();
+  await section.getByText('off', { exact: true }).waitFor();
+  assert.equal(await section.locator('#opcua-fingerprint').isVisible(), false);
+});
+
 test('INV-137: the page names the files that InfluxDB refuses, and shows nothing without a database', async () => {
   const section = page.locator('#influx-section');
   await page.goto(address);
@@ -389,6 +414,26 @@ test('INV-137: the page names the files that InfluxDB refuses, and shows nothing
   await section.locator('summary').click();
   await section.getByText('does not accept the token').waitFor();
   assert.equal(await section.locator('#influx-refused').isVisible(), false);
+});
+
+test('INV-143: the page shows the MQTT broker and its trouble, and nothing without a broker', async () => {
+  const section = page.locator('#mqtt-section');
+  await page.goto(address);
+  await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
+  assert.equal(await section.isVisible(), false);
+
+  let mqtt = { host: 'broker.example.com:1883', isConnected: true, problem: null };
+  await page.route('**/api/mqtt', route => route.fulfill({ json: mqtt }));
+  await page.reload();
+  await section.getByText('connected', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  await section.getByText('broker.example.com:1883').waitFor();
+
+  mqtt = { ...mqtt, isConnected: false, problem: 'The broker does not accept the name and the password.' };
+  await page.reload();
+  await section.getByText('problem', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  await section.getByText('does not accept the name').waitFor();
 });
 
 test('INV-126: on another device the page shows that the values are on, and no button', async () => {

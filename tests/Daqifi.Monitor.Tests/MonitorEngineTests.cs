@@ -355,8 +355,7 @@ public sealed class MonitorEngineTests
         await setup.ConnectAsync();
         await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
         await setup.PassMinutesAsync(1);
-        setup.Board.CutConnection();
-        await TestSetup.Eventually(() => setup.Engine.View().LiveRows is not null);
+        await setup.CutConnectionAsync();
         var opened = 0;
         setup.Opening = () =>
         {

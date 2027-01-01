@@ -43,8 +43,7 @@ public sealed class MonitorAlertsTests
         // The file can't come to its place, as on a full disk.
         var inTheWay = setup.Library.PathOf(setup.Engine.View().Current!.Name);
         Directory.CreateDirectory(inTheWay);
-        setup.Board.CutConnection();
-        await Task.Delay(100);
+        await setup.CutConnectionAsync();
         await PassAsync(2);
         Assert.NotNull(setup.Engine.View().Problem);
         Assert.Empty(messages.Sent);
@@ -81,7 +80,9 @@ public sealed class MonitorAlertsTests
         await LookAsync(31_000_000);
         await LookAsync(30_000_000);
         Assert.Contains("31.0 MB free. This recording needs up to 12.1 MB a day", Assert.Single(messages.Sent));
+        Assert.Contains("31.0 MB free", alerts.Told);
         await LookAsync(500_000_000);
+        Assert.Null(alerts.Told);
         Assert.Contains("room again", messages.Sent[1]);
         Assert.Equal(2, messages.Sent.Count);
         folder.Delete(recursive: true);
