@@ -111,7 +111,7 @@ public sealed class AlarmBook
         return alarm.Id;
     }
 
-    /// <summary>A new value of an open alarm. It is on the disk with the next change that matters.</summary>
+    /// <summary>A new value of an open alarm. It is on the disk after the next look.</summary>
     internal void See(long id, DateTimeOffset at, double? value) => Change(id, a => a with
     {
         Last = value,
@@ -128,19 +128,26 @@ public sealed class AlarmBook
         }
     }
 
-    /// <summary>Nothing watches these any more. That is no message: the owner did it.</summary>
-    /// <param name="input">Null: all inputs.</param>
-    internal void Close(int? input, string because)
+    /// <summary>Nothing watches this input any more. That is no message: the owner did it.</summary>
+    internal void Close(int input, string because) => Close(a => a.Input == input, _ => _time.GetUtcNow(), because);
+
+    /// <summary>
+    /// The recording was stopped. The monitor can see that a minute later, or an hour for a file of the card, so the alarms
+    /// end with the last sample and not now. An alarm of a limit sees no sample without a value, but the other one does.
+    /// </summary>
+    internal void CloseAtStop() => Close(_ => true, a => _alarms.Where(o => o.Ended is null && o.Input == a.Input).Max(o => o.LastAt), "the recording was stopped");
+
+    private void Close(Func<ValueAlarm, bool> isMeant, Func<ValueAlarm, DateTimeOffset> endOf, string because)
     {
         lock (_lock)
         {
-            for (var i = 0; i < _alarms.Count; i++)
+            // All ends first: one that is closed no longer tells the end of another.
+            var ended = _alarms.Select((a, i) => (Alarm: a, Place: i)).Where(a => a.Alarm.Ended is null && isMeant(a.Alarm))
+                .Select(a => (a.Place, Alarm: a.Alarm with { Ended = endOf(a.Alarm), EndedBecause = because, IsEndTold = true })).ToList();
+            foreach (var (place, alarm) in ended)
             {
-                if (_alarms[i] is { Ended: null } open && (input is null || open.Input == input))
-                {
-                    _alarms[i] = open with { Ended = _time.GetUtcNow(), EndedBecause = because, IsEndTold = true };
-                    _isUnsaved = true;
-                }
+                _alarms[place] = alarm;
+                _isUnsaved = true;
             }
 
             if (_isUnsaved)
@@ -271,6 +278,7 @@ public sealed class AlarmBook
             }
 
             _alarms[place] = change(_alarms[place]);
+            _isUnsaved = true;
             if (mustSave)
             {
                 TrySave();

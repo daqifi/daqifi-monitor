@@ -233,7 +233,14 @@ The tests compare each kind with values calculated by hand: two points, 4 to 20 
 
 ## Alarms on values
 
-Only with the simulated board so far. The tests let a value leave its limits during a recording to the computer and to the card, and check the times, the messages, the restart and the list. No message went to a real phone, and no board was part of it.
+On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and commit 0f0f29a9. An output of the board was wired to its input AI0, with a limit of 50 % for 5 seconds. The messages went to a small receiver on the same computer.
+
+- Over USB, straight to the computer: 3 seconds above the limit gave no message. Later the value went above the limit and stayed there, and the message came about 6 seconds after the switch. One more came 15 minutes after the first, and none after the confirmation. When the value was low again, the message "well again" came 61 seconds later. The file has 113,066 rows at 100 Hz, without a gap.
+- Over WiFi, with a connection cut for two minutes while the alarm was open: one alarm in the list, not two. A second one later had its own entry.
+- Not seen yet: an alarm from a file of the card. The board refused three starts on its card in both runs, and the monitor went on without the card.
+- In both of those runs the recording was stopped less than a minute after the value was low again. The list then had the time of the next look as the end, 54 and 53 seconds after the stop. Now it has the time of the last sample (INV-163). That correction ran only with the simulated board so far.
+
+No message went to a real phone, and no real sensor was connected.
 
 ## A full disk and broken connections, with a real board
 

@@ -703,7 +703,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
         if (_saved is { Plan: null, Current: null, ToCollect.Count: 0 })
         {
-            Alarms.Close(null, "the recording was stopped");
+            Alarms.CloseAtStop();
         }
     }
 

@@ -222,7 +222,7 @@ public sealed class ValueAlarmTests
         bench.IsStopped = true;
         bench.Time.Skip(TimeSpan.FromHours(1));
         await bench.SendAsync();
-        bench.Book.Close(null, "the recording was stopped");
+        bench.Book.CloseAtStop();
         await bench.SendAsync();
 
         Assert.Single(bench.Messages.Sent);
@@ -392,6 +392,51 @@ public sealed class ValueAlarmTests
         await setup.StopAsync();
         await setup.PassMinutesAsync(1);
         Assert.Equal("the recording was stopped", Assert.Single(setup.Engine.View().ValueAlarms).EndedBecause);
+    }
+
+    [Theory(DisplayName = "INV-163: A stop ends an alarm at its last sample, also when the value was well again for less than a minute")]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task A_stop_ends_an_alarm_at_its_last_sample(bool withoutCard, bool isWell)
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (_, _) => 3;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit());
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(3);
+        var wellFrom = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input == 5 && isWell && at >= wellFrom ? 1 : 3;
+        setup.Time.Skip(TimeSpan.FromSeconds(20));
+        await setup.Engine.StopAsync(default);
+        var stoppedAt = setup.Time.GetUtcNow();
+        await setup.PassMinutesAsync(3);
+
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.Equal("the recording was stopped", alarm.EndedBecause);
+        Assert.InRange((alarm.Ended!.Value - stoppedAt).TotalSeconds, -3, 1);
+    }
+
+    [Fact(DisplayName = "INV-163: A stop ends the alarm of a limit at the last sample, also when the sensor had no value any more")]
+    public void A_stop_ends_an_alarm_without_a_value_at_its_last_sample()
+    {
+        using var bench = new Bench
+        {
+            Sensor = new Sensor { Input = 5, Name = "Water", Unit = "°C", Kind = SensorKind.ThermistorToGround, R25 = 10_000, Beta = 3950, Resistor = 10_000, Supply = 3.3 },
+            Limit = Limit(high: 40),
+        };
+        bench.Feed(10, 0.5);
+        bench.Feed(90, 3.3);
+        bench.Time.Skip(TimeSpan.FromMinutes(1));
+        bench.Book.TrySaveAgain();
+        bench.Restart();
+        bench.Book.CloseAtStop();
+
+        Assert.Equal(2, bench.Book.All().Count);
+        Assert.All(bench.Book.All(), a => Assert.InRange((a.Ended!.Value - _start).TotalSeconds, 97, 100));
     }
 
     [Fact(DisplayName = "INV-167: A list of alarms that can't be written ends no recording, and is written later")]
