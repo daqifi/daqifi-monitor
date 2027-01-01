@@ -93,8 +93,9 @@ public sealed record MonitorOptions
                     options = options with { LinkTo = value };
                     i++;
                     break;
-                case "--data" when value is not null:
-                    options = options with { DataFolder = value };
+                case "--data" when !string.IsNullOrWhiteSpace(value):
+                    // A file is sent by its full path only.
+                    options = options with { DataFolder = Path.GetFullPath(value) };
                     i++;
                     break;
                 case "--port" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 0 and <= 65535:
