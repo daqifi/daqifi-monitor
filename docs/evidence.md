@@ -240,6 +240,10 @@ On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of vers
 - With a full disk during a recording straight to the computer, a stop 8 seconds later did not reach the board, twice. The page said that the recording had stopped, and the board streamed until there was room again. Now the monitor asks the board first (INV-032, INV-154). That correction ran only with the simulated board so far.
 - The last sample in the file was 3 to 4 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
+## The times in a table, in another time zone
+
+On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
