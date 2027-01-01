@@ -142,4 +142,18 @@ if [ "$system" = linux ]; then list() { sudo ls "$1"; }; else list() { ls "$1"; 
 list "$data/recordings"
 [ "$(list "$data/recordings" | grep -c '\.bin$')" -ge 1 ] || fail "the recording is gone"
 [ ! -e "$program" ] || fail "the program is still there"
+
+if [ "$system" = windows ]; then
+  say "The folder that is left, with something in it that is not from the monitor"
+  powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-folder.ps1 -Package "$(cygpath -w "$(realpath "$new")")" -AfterRemoval \
+    || fail "the installer does not leave the folder as it is"
+  say "Install it again, with the recordings from before"
+  install "$new" || fail "it does not install again"
+  wait_for "the page does not come" page_is_there
+  wait_for "the recording is not on the page" is_complete
+  powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-rights.ps1 || fail "the rights are wrong"
+  remove
+  wait_for "the page is still there" page_is_gone
+fi
+
 say "All good"

@@ -69,6 +69,10 @@ jobs:
           find out -maxdepth 1 -type f -exec mv {} newer/ \;
           git checkout src/Daqifi.Monitor/Daqifi.Monitor.csproj
           ls -l package newer
+      - name: Install where the data folder is there already
+        if: matrix.system == 'windows'
+        shell: powershell
+        run: packaging\windows\test-folder.ps1 -Package (Get-Item package\*.exe).FullName
       - name: Install, record, update and remove
         env:
           SYSTEM: ${{ matrix.system }}
