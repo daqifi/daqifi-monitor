@@ -1,0 +1,9 @@
+# Reads a DAQiFi Monitor. Put the token of its page into the file daqifi-token beside this one.
+scrape_configs:
+  - job_name: daqifi
+    scrape_interval: 15s
+    authorization:
+      credentials_file: daqifi-token
+    static_configs:
+      # Another computer: its name or address, and "Other computers can reach it" on the page.
+      - targets: ["localhost:8789"]

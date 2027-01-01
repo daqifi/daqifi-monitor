@@ -168,6 +168,27 @@
       <p id="alerts-done" class="notice" role="status" hidden></p>
       <p id="alerts-answer" class="notice problem" role="alert" hidden></p>
     </details>
+
+    <details id="values-section" class="card" hidden>
+      <summary>Values for Grafana and Prometheus <span id="values-now" class="quiet"></span></summary>
+      <p class="quiet">Prometheus can read how all boards are, and Grafana can draw it. The voltages are in it only while you record to this computer, without the SD card. Nobody can change anything through it. <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/other-programs.md" target="_blank" rel="noreferrer">How to set it up</a></p>
+      <p id="values-elsewhere" class="quiet" hidden>To change this, open the page on the computer of the monitor, at <code>http://localhost:8787</code>.</p>
+      <p id="values-problem" class="notice problem" hidden></p>
+      <form id="values-form">
+        <label>Port
+          <input id="values-port" type="number" min="1024" max="65535" required>
+        </label>
+        <label class="check"><input id="values-others" type="checkbox" aria-describedby="values-others-text"> Other computers can reach it</label>
+        <p id="values-others-text" class="quiet">Leave this off if Prometheus runs on this computer. The values cross your network without encryption.</p>
+        <button id="values-on" type="submit">Turn on</button>
+      </form>
+      <button id="values-off" type="button" hidden>Turn off</button>
+      <div id="values-done" class="notice" role="status" hidden>
+        <p>It is on, at port <span id="values-done-port"></span>. Prometheus needs this token. It is not shown again.</p>
+        <input id="values-token" readonly aria-label="Token">
+      </div>
+      <p id="values-answer" class="notice problem" role="alert" hidden></p>
+    </details>
     <p id="removed" class="notice" role="status" hidden></p>
     <p id="web-end" class="row quiet" hidden><span id="reported"></span> <button id="logout" type="button">Log out</button></p>
   </main>

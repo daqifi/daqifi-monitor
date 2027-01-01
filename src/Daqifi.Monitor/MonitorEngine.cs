@@ -37,7 +37,19 @@ public sealed record MonitorView(
     /// <summary>A recording should run, or a file of one has still to come.</summary>
     [JsonIgnore]
     public bool HasWork { get; init; }
+
+    /// <summary>What the board counted in the file that it writes to its card. Null: not known.</summary>
+    [JsonIgnore]
+    public StreamCounters? Counters { get; init; }
+
+    /// <summary>The inputs at this moment. Null: no samples come straight here. The board gives no voltage while it records to its card.</summary>
+    [JsonIgnore]
+    public InputValues? Values { get; init; }
 }
+
+/// <param name="Volts">For each analog input of the recording, by its number.</param>
+/// <param name="Digital">For DIO0 and up. Empty if the recording has no digital inputs.</param>
+public sealed record InputValues(IReadOnlyDictionary<int, double> Volts, IReadOnlyList<bool> Digital);
 
 /// <summary>How the card did since the start of the file, as far as the looks at it can tell.</summary>
 internal sealed record CardWatch(string File, StreamCounters Last, DateTimeOffset GoodSince)
@@ -68,6 +80,9 @@ public sealed class MonitorEngine : IDisposable
     private const int MaxBrokenDownloads = 3;
     private const int BadLooksBeforeRestart = 3;
     private const int FailuresBeforeDetour = 3;
+
+    /// <summary>After this time without a sample, the last one is no value of this moment.</summary>
+    private static readonly TimeSpan _valuesLast = TimeSpan.FromSeconds(10);
 
     private const int UsbInterface = 0;
     private const int WifiInterface = 1;
@@ -196,8 +211,34 @@ public sealed class MonitorEngine : IDisposable
                 CardTrouble = _saved.CardTrouble,
                 LiveRows = _live?.Rows,
                 HasWork = _saved.Plan is not null || _saved.Current is not null || _saved.ToCollect.Count > 0,
+                Counters = _watch is { } watch && watch.File == _saved.Current?.Name ? watch.Last : null,
+                Values = ValuesNow(),
             };
         }
+    }
+
+    private InputValues? ValuesNow()
+    {
+        if (_live is not { HasEnded: false, Last: { } last } || _saved.Plan is not { } plan || _status is not { } status
+            || (_time.GetUtcNow() - last.At).Duration() > _valuesLast)
+        {
+            return null;
+        }
+
+        // The board sends the inputs by their numbers. When one is missing, nobody can tell which.
+        var inputs = plan.Channels.Order().ToList();
+        var scaling = BoardScaling.From(status.Configuration);
+        var volts = new Dictionary<int, double>();
+        for (var i = 0; i < inputs.Count && last.Analog.Count == inputs.Count; i++)
+        {
+            if (scaling.ToVolts(inputs[i], last.Analog[i]) is { } value)
+            {
+                volts[inputs[i]] = value;
+            }
+        }
+
+        var digital = plan.Digital ? last.Digital.ToArray().SelectMany(b => Enumerable.Range(0, 8).Select(bit => (b >> bit & 1) == 1)).ToList() : [];
+        return new InputValues(volts, digital);
     }
 
     /// <summary>
