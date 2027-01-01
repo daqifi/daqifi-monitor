@@ -145,6 +145,41 @@ public sealed class ReportTests
         Assert.Contains($"{first.Name}: It can't be read", refused.Message);
     }
 
+    [Theory(DisplayName = "INV-172, INV-173, INV-174: A file that lost its end or was replaced is named, also if what is left lies before the chosen time")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shortened_file_is_named(bool isReplaced)
+    {
+        await using var setup = await RecordAsync();
+        var files = setup.Library.List().OrderBy(r => r.SamplesFrom).Select(r => setup.Library.PathOf(r.Name)).ToList();
+        var bytes = await File.ReadAllBytesAsync(files[isReplaced ? 2 : 0]);
+        await File.WriteAllBytesAsync(files[0], isReplaced ? bytes : bytes[..(bytes.Length / 2)]);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(6_000, summary.Rows);
+        Assert.Contains("has changed since it came", summary.Files[0].Problem);
+        var text = TextOf(setup, summary);
+        Assert.Contains("changed or not readable", text);
+        Assert.Contains("something is missing or not known", text);
+        Assert.DoesNotContain("No sample of a recording is missing", text);
+        Assert.DoesNotContain("Unchanged since they came", text);
+    }
+
+    [Theory(DisplayName = "INV-172, INV-174: A file without a known time is named, unless it came before the chosen time")]
+    [InlineData(40, false)]
+    [InlineData(300, true)]
+    public async Task A_file_without_a_time_is_named(int cameAfterMinutes, bool isNamed)
+    {
+        await using var setup = await RecordAsync();
+        var undated = new RecordingInfo { Name = "old.bin", CardPath = "old.bin", Size = 1, Crc32 = "", DownloadedAt = _start.AddMinutes(cameAfterMinutes) };
+        await setup.Library.ReceiveAsync(undated with { Crc32 = System.IO.Hashing.Crc32.HashToUInt32([1]).ToString("X8", CultureInfo.InvariantCulture) }, new MemoryStream([1]), default);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(12_000, summary.Rows);
+        Assert.Equal(isNamed, summary.Files.Any(f => f.Info.Name == "old.bin"));
+        Assert.Equal(!isNamed, TextOf(setup, summary).Contains("No sample of a recording is missing", StringComparison.Ordinal));
+    }
+
     [Fact(DisplayName = "INV-171: Each input has its own values, also with unused inputs before it")]
     public async Task Each_input_has_its_own_values()
     {

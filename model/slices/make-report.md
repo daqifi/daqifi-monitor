@@ -27,6 +27,7 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 | The chosen time begins in the middle of a file | The owner makes the report | The values before it are not in the report. |
 | The SD card lost samples | The owner makes the report | The report is not called complete. The place is in the list and red in the charts. |
 | Somebody changed a file after it came | The owner makes the report | The report names the file. |
+| A file before the chosen time has changed, and nothing in it is from that time | The owner makes the report | The report names the file. It may have had samples from that time. |
 | A recording from before this version | The owner makes the report | The board is not known. Everything else is there. |
 
 ## Decisions
