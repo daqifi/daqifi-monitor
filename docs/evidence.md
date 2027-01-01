@@ -264,6 +264,8 @@ Corrected after this measurement:
 - The first sending of a year to InfluxDB wrote 4.8 GB to the disk, because the whole list of sent files was written after each file. Now it is 1.2 MB, and the sending of 8,760 short files took 10 seconds in place of 33.
 - A chart that was not open before could not be opened while the disk was full (INV-180).
 
+While the monitor ran, 50 of 200 recordings were deleted and 50 were moved away and back. The page followed each time, InfluxDB got the others, and nothing failed. With a board that is off, the log grows by one line a minute, about 38 MB in a year.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
