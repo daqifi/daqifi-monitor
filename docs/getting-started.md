@@ -25,7 +25,7 @@ The monitor runs as a service. It starts with the computer, before anybody logs 
 1. Unpack the file.
 2. Open Terminal. Type `sh` and a space, drag `install.command` into the window, and press Return.
 
-If macOS asks for access to the local network, allow it. The monitor needs it for boards on WiFi.
+If macOS asks for access to the local network, allow it. The monitor needs it for boards on WiFi. You can change this later in System Settings, Privacy & Security, Local Network.
 
 The monitor starts at each login and keeps the Mac awake. After a restart of a Mac with FileVault, nothing runs until someone logs in.
 
