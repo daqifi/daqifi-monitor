@@ -52,6 +52,21 @@ public sealed class SensorTests
     [InlineData(SensorKind.Voltage, double.NaN)]
     public void A_voltage_that_a_sensor_can_not_give_has_no_value(string kind, double volts) => Assert.Null(Thermistor(kind).ToValue(volts));
 
+    [Fact(DisplayName = "INV-154: A sensor that the disk does not take is not set up, and the owner hears it")]
+    public async Task A_sensor_that_the_disk_does_not_take_is_not_set_up()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        Directory.CreateDirectory(setup.StatePath + ".new");
+
+        Assert.Contains("can't save this", Assert.Throws<MonitorException>(() => setup.Engine.SetSensor(Oven(3) with { Name = "Other" })).Message);
+        Assert.Contains("can't save this", Assert.Throws<MonitorException>(() => setup.Engine.RemoveSensor(Oven().Input)).Message);
+
+        Assert.Equal(Oven().Input, Assert.Single(setup.Engine.View().Sensors).Input);
+        Directory.Delete(setup.StatePath + ".new");
+    }
+
     [Fact(DisplayName = "INV-158: A setup that has no answer is refused, and changes nothing")]
     public async Task A_setup_that_has_no_answer_is_refused()
     {

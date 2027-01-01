@@ -401,13 +401,34 @@ public sealed partial class RecordingLibrary
         return PathOf(info.Name) + LiveEnd;
     }
 
+    /// <summary>
+    /// Makes a recording of the samples that came. It can be tried again after the disk took no file: the info has its place
+    /// first, and the samples move last.
+    /// </summary>
     public RecordingInfo? FinishLive(string name, string? fault, DateTimeOffset? firstSampleAt = null)
     {
         var live = PathOf(name) + LiveEnd;
+        if (!File.Exists(live) && File.Exists(PathOf(name)))
+        {
+            return ReadInfo(InfoPathOf(name));
+        }
+
         if (!File.Exists(live) || ReadInfo(InfoPathOf(name)) is not { } info)
         {
             File.Delete(InfoPathOf(name));
             return null;
+        }
+
+        if (info.Crc32.Length > 0)
+        {
+            // Only the move is left. What ended the recording is in the info already.
+            lock (_pairs)
+            {
+                File.Move(live, PathOf(name), overwrite: false);
+                Interlocked.Increment(ref _saves);
+            }
+
+            return info;
         }
 
         var crc = new Crc32();
@@ -425,8 +446,8 @@ public sealed partial class RecordingLibrary
         };
         lock (_pairs)
         {
-            File.Move(live, PathOf(name), overwrite: false);
             SaveInfo(info);
+            File.Move(live, PathOf(name), overwrite: false);
         }
 
         return info;

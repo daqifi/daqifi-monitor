@@ -17,6 +17,7 @@ The owner ends the recording and gets the last file.
 - INV-098 — Some firmware refuses to tell its state during a recording. Then ask only whether the board streams, and to where. When it refuses to tell to where, the stream can be that of another program. Then leave it alone, keep the stop open and tell the owner.
 - INV-100 — When a stop is open and the board streams without the proof of INV-099, show that and offer the owner to stop it anyway, after a question. Only the owner decides this. Never do it on another board, or without an open recording of the monitor.
 - INV-090 — Answer a stop as soon as the board has stopped, and copy the files after it. During a copy the board has stopped already, so answer at once.
+- INV-154 — Stop the board also when this computer can't save a file. Say then that the recording can start again if the monitor restarts before it can save, and finish the files when the disk takes them. A start that can't be saved does not begin. A setup that can't be saved does not count, and the owner hears it.
 
 ## Scenarios
 
@@ -27,6 +28,7 @@ The owner ends the recording and gets the last file.
 | The board refuses to tell its state | A minute passes, or the owner stops the recording | Show that it records, without its battery. Stop it at once, like any other board. |
 | The board streams, and it can be another program | The owner stops the recording | Do not stop it. Say why, and offer "Stop it anyway". |
 | A collection runs | The owner stops the recording | Say at once that it stopped. Finish the copy and start no next file. |
+| The disk of the computer takes no file | The owner stops the recording | Stop the board. Say that the stop is not saved, and save it as soon as the disk takes it. |
 
 ## Why the answer does not wait
 
