@@ -123,3 +123,13 @@ If you use the web version, take a recording away on this computer first and the
 To update, install the newer file in the same way. A recording to the SD card goes on during the update.
 
 To remove it, use "Installed apps" on Windows, `uninstall.command` on a Mac, and `sudo apt remove daqifi-monitor` on Linux. The recordings stay on the computer.
+
+### Windows says that the data folder is there already
+
+On Windows, a new installation takes over the folder from an earlier one, with its recordings and settings. If other users can change something in that folder, or if it has a link to another place, the installer stops and changes nothing.
+
+1. Rename `C:\ProgramData\DAQiFi Monitor`, for example to `DAQiFi Monitor old`. Don't delete it.
+2. Start the installer again.
+3. In a Command Prompt that you opened with "Run as administrator", run `net stop DAQiFiMonitor`.
+4. Copy, and don't move, what you know from the old folder to the same place in the new one: your files in `recordings`, and the settings beside that folder. Leave out links and files that you don't know.
+5. Run `net start DAQiFiMonitor`, and look at the page for your recordings.

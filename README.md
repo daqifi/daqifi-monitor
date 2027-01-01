@@ -71,6 +71,14 @@ daqifi-monitor --web --name monitor.example.com
 
 With `--name`, it listens on port 8788 for other computers. Put a proxy with HTTPS in front of it, and let only that proxy reach the port. Without `--name`, only the server itself can open the page.
 
+A password can have 1,000 characters at most. To change it:
+
+1. Stop the web version on the server.
+2. Run `daqifi-monitor --web-setup` again, as the same user and with the same `--data` if you use it. Enter the address for alerts again too. The key changes with the password.
+3. Start the web version again, and log in with the new password.
+4. On the computer beside the board, run the command with `--link` again, as below, and give it the new key. The monitor has to start again to use it. Wait for the end of a recording that goes straight to the computer. One on the SD card goes on.
+5. Look at the page on the server: the state of the board has to be new.
+
 On the computer beside the board, run the command for alerts from [Get started](docs/getting-started.md#5-get-a-message-when-something-is-wrong) once, but with `--link https://monitor.example.com` in place of `--alerts`. It asks for the key.
 
 ## When the card fails

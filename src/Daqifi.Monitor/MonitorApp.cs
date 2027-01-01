@@ -54,6 +54,9 @@ public static class MonitorApp
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
+    /// <summary>More than the longest request of the page. Each one that takes more says so, as the files for a server do.</summary>
+    private const long MaxRequest = 64 << 10;
+
     public static async Task<WebApplication> CreateAsync(
         MonitorOptions options,
         IBoardFinder? finder = null,
@@ -172,7 +175,11 @@ public static class MonitorApp
         });
         // Does nothing unless Windows started this program as a service. The log is then in the Event Viewer.
         builder.Services.AddWindowsService(o => o.ServiceName = "DAQiFi Monitor");
-        builder.WebHost.ConfigureKestrel(k => k.Listen(address, port));
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.Limits.MaxRequestBodySize = MaxRequest;
+            k.Listen(address, port);
+        });
         return builder;
     }
 
@@ -197,7 +204,8 @@ public static class MonitorApp
         var known = host is "localhost" or "127.0.0.1" or "[::1]" || host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(host, publicName, StringComparison.OrdinalIgnoreCase);
         var changes = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
-        if (!known || (changes && !context.Request.Headers.ContainsKey(RequestHeader) && !context.Request.Headers.ContainsKey("Authorization")))
+        var hasKey = context.Request.Path.StartsWithSegments("/link") && context.Request.Headers.ContainsKey("Authorization");
+        if (!known || (changes && !hasKey && !context.Request.Headers.ContainsKey(RequestHeader)) || IsOfAnotherSite(context.Request))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -211,6 +219,14 @@ public static class MonitorApp
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
         await next(context);
     }
+
+    /// <summary>
+    /// Whether the browser says that a page of another site asks for more than the page itself. A program says nothing of
+    /// a site, and a typed address is of none.
+    /// </summary>
+    private static bool IsOfAnotherSite(HttpRequest request) =>
+        (request.Path.StartsWithSegments("/api") || request.Path.StartsWithSegments("/at"))
+        && request.Headers["Sec-Fetch-Site"].ToString() is not ("" or "same-origin" or "none");
 
     /// <summary>
     /// Whether the page is open on this computer. The monitor listens nowhere else, so a request from another device comes

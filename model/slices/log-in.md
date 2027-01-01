@@ -13,7 +13,7 @@ The web version is open to the internet, so a password protects everything but t
 ## Invariants
 
 - INV-054 — Without a login, show no state, no recording and no hint if a recording exists.
-- INV-055 — After 10 wrong passwords in a minute, refuse each password until the minute is over. Someone who is logged in stays logged in.
+- INV-055 — After 10 wrong passwords in a minute, refuse each password until the minute is over. Someone who is logged in stays logged in. Refuse a login of more than 64 KB.
 - INV-056 — Scripts and other sites can not read or use the cookie of the login. It ends after 30 days or at the logout.
 
 ## Scenarios
