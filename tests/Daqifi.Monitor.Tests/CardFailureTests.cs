@@ -319,8 +319,7 @@ public sealed class CardFailureTests
     {
         await using var setup = await RecordingAsync(isUsb, TestSetup.Plan() with { WithoutCard = true });
         await setup.PassMinutesAsync(10);
-        setup.Board.CutConnection();
-        await Task.Delay(100);
+        await setup.CutConnectionAsync();
 
         await setup.PassMinutesAsync(2);
 
@@ -343,8 +342,7 @@ public sealed class CardFailureTests
             written = file;
             throw new IOException("The disk failed.");
         };
-        setup.Board.CutConnection();
-        await Task.Delay(100);
+        await setup.CutConnectionAsync();
 
         setup.ToDisk = file => file.Flush(flushToDisk: true);
         await setup.PassMinutesAsync(2);
@@ -363,7 +361,7 @@ public sealed class CardFailureTests
         await setup.PassMinutesAsync(10);
         setup.Board.BetweenSamples = Encoding.ASCII.GetBytes(something);
         await setup.PassAsync(_minute);
-        await Task.Delay(100);
+        await TestSetup.Eventually(() => setup.Engine.LiveHasEnded);
 
         await setup.PassMinutesAsync(2);
 

@@ -211,6 +211,9 @@ public sealed class MonitorEngine : IDisposable
     internal Func<string, bool> PortIsThere { get; init; } =
         port => port.StartsWith('/') ? File.Exists(port) : SerialPort.GetPortNames().Contains(port, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Whether nothing more comes from the recording straight to the computer.</summary>
+    internal bool LiveHasEnded => _live is null or { HasEnded: true };
+
     public MonitorView View()
     {
         lock (_lock)
