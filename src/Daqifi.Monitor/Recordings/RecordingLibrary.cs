@@ -137,6 +137,9 @@ public sealed partial class RecordingLibrary
 
     public string Folder { get; }
 
+    /// <summary>How many bytes this program can still write here.</summary>
+    public long FreeSpace() => new DriveInfo(Folder).AvailableFreeSpace;
+
     public IReadOnlyList<RecordingInfo> List() =>
         Directory.EnumerateFiles(Folder, "*.info.json")
             .Select(ReadInfo)

@@ -130,6 +130,53 @@ public sealed class MonitorEngineTests
         Assert.True(setup.Board.Streaming);
     }
 
+    [Fact(DisplayName = "INV-140: With a full disk, a recording on the card goes on, and its file comes when there is room")]
+    public async Task With_a_full_disk_a_recording_on_the_card_goes_on()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.FreeSpace = 5_000_000;
+        for (var i = 0; i < 6; i++)
+        {
+            await setup.PassAsync(_hour / 2);
+            Assert.True(setup.Board.Streaming);
+        }
+
+        Assert.Empty(setup.Library.List());
+        Assert.Empty(setup.Board.Files.Keys);
+        Assert.Contains("disk of the computer is full", Assert.Single(setup.Engine.View().Events, e => e.IsProblem).Text);
+        Assert.Contains("is full", (await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CollectNowAsync(default))).Message);
+        Assert.True(setup.Board.Streaming);
+
+        setup.FreeSpace = 1_000_000_000;
+        await setup.PassAsync(_minute);
+
+        Assert.Single(setup.Library.List());
+        Assert.Null(setup.Engine.View().RoomTrouble);
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-140: When a file can't be saved here, the next recording starts at once")]
+    public async Task When_a_file_can_not_be_saved_here_the_next_recording_starts_at_once()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        var name = setup.Engine.View().Current!.Name;
+        var inTheWay = setup.Library.PathOf(name) + ".part";
+        Directory.CreateDirectory(inTheWay);
+
+        await setup.PassAsync(_hour);
+
+        Assert.True(setup.Board.Streaming);
+        Assert.Empty(setup.Library.List());
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be saved here", StringComparison.Ordinal));
+        Directory.Delete(inTheWay);
+        await setup.PassAsync(_hour);
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
     [Fact(DisplayName = "INV-020, INV-022: A download that breaks off leaves no file and is tried again")]
     public async Task A_download_that_breaks_off_leaves_no_file_and_is_tried_again()
     {

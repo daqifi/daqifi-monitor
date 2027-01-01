@@ -27,11 +27,11 @@ public sealed record ValuesOffer(bool IsOn, int? Port, bool ForOthers);
 /// <param name="IsSilent">Whether its monitor sends no reports. Only a server sees that.</param>
 public sealed record BoardLine(
     int Id, string Name, string? GivenName, string? Host, string? Problem, DateTimeOffset? LastSeenAt, RecordingPlan? Plan,
-    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent)
+    Activity? Activity, CardTrouble? CardTrouble, bool IsRecording, bool StreamsElsewhere, bool IsInDoubt, bool IsSilent, string? RoomTrouble)
 {
     public static BoardLine Of(int id, string name, string? givenName, MonitorView? view, bool isSilent = false) => new(
         id, name, givenName, view?.Host, view?.Problem, view?.LastSeenAt, view?.Plan, view?.Activity, view?.CardTrouble,
-        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent);
+        view?.Board?.Recording ?? false, view?.Board?.StreamsElsewhere ?? false, view?.Current?.IsInDoubt ?? false, isSilent, view?.RoomTrouble);
 }
 
 /// <summary>
