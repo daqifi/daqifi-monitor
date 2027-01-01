@@ -74,6 +74,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The size at which the next file of a recording begins. A real board keeps its samples whole there.</summary>
     public long SplitsAt { get; init; } = Boards.Board.MaxFileSize;
 
+    /// <summary>When the board made the first sample of the last recording.</summary>
+    public DateTimeOffset FirstRowAt => _startedAt;
+
     public ulong SerialNumber { get; set; } = 1234;
 
     /// <summary>The next downloads end after this many bytes, and the connection with them.</summary>
@@ -128,6 +131,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>The rest of a stream, which comes in front of the next answer of the error queue.</summary>
     public byte[] StreamRest { get; set; } = [];
 
+    /// <summary>Comes once between two samples of a stream over this connection.</summary>
+    public byte[] BetweenSamples { get; set; } = [];
+
     /// <summary>So many commands that switch the WiFi module off are still refused, as by a board that has just started.</summary>
     public int WifiOffRefusals { get; set; }
 
@@ -171,6 +177,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
 
     /// <summary>What happens after each answer with the whole state, as a pause of the WiFi.</summary>
     public Action StateTold { get; set; } = () => { };
+
+    /// <summary>What happens between the command to start and the first sample.</summary>
+    public Action Starting { get; set; } = () => { };
 
     /// <summary>Whether the board counts the data that a card without a sound does not take.</summary>
     public bool CountsLoss { get; set; } = true;
@@ -404,6 +413,8 @@ public sealed class SimulatedBoard : IAsyncDisposable
     {
         if (Streaming && Interface == (IsOnUsb ? 0 : 1))
         {
+            stream.Write(BetweenSamples);
+            BetweenSamples = [];
             // The first sample comes at once, so that a stream shows itself.
             var due = Rows(_startedAt, _time.GetUtcNow()) + 1;
             stream.Write(Samples(_startedAt, _sentRows, due, _mask, _rate, _digital));
@@ -564,6 +575,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
                 _file = arguments.Trim('"');
                 return "";
             case "SYST:STR:START":
+                Starting();
                 return Start(int.Parse(arguments, CultureInfo.InvariantCulture));
             case "SYST:STOR:SD:SPAC?" when _sdEnabled && !IsBusy():
                 return string.Create(CultureInfo.InvariantCulture, $"{CardSize - _files.Values.Sum(f => (long)f.Length)},{CardSize}\r\n");

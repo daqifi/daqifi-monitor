@@ -8,6 +8,7 @@ let busy = 0;
 let fleet = [];
 
 let alerts = null; // The server that gets the messages, and whether this device can change it.
+let influx = null; // How the sending to InfluxDB goes.
 let values = null; // Whether other programs can read the values, and whether this device can change it.
 let shown = null; // The number of the board on the page.
 
@@ -90,7 +91,10 @@ async function refresh() {
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
     if (!news.web && !alerts) await askForAlerts();
-    if (!news.web) await askForValues();
+    if (!news.web) {
+      await askForValues();
+      influx = await fetch('api/influx').then(answer => answer.ok ? answer.json() : null).catch(() => null);
+    }
     $('lost').hidden = true;
   } catch {
     $('lost').hidden = false;
@@ -128,6 +132,7 @@ function render() {
   }
   renderAlerts();
   renderValues();
+  renderInflux();
   // A long file of one board is no reason to wait with another one.
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button')) button.disabled = busy > 0 || lost;
 }
@@ -541,6 +546,16 @@ function renderValues() {
   $('values-form').hidden = !values?.canChange;
   $('values-on').textContent = values?.isOn ? 'Save and make a new token' : 'Turn on';
   $('values-off').hidden = !values?.canChange || !values.isOn;
+}
+function renderInflux() {
+  $('influx-section').hidden = !influx?.host && !influx?.problem;
+  if ($('influx-section').hidden) return;
+  const { host, waiting, problem, refused } = influx;
+  $('influx-now').textContent = problem ? 'problem' : waiting === 1 ? '1 file to send' : waiting ? `${waiting} files to send` : 'nothing to send';
+  $('influx-host').textContent = host ?? 'InfluxDB';
+  say('influx-problem', problem);
+  $('influx-refused').hidden = !refused.length;
+  $('influx-files').replaceChildren(...refused.map(text => make('li', text)));
 }
 const setValues = offer => act('values-answer', async () => {
   $('values-done').hidden = true;

@@ -98,6 +98,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>How many bytes are free on the disk of the computer.</summary>
     public long FreeSpace { get; set; } = 1_000_000_000_000;
 
+    /// <summary>Brings a recording that came straight here to the disk.</summary>
+    public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
+
     /// <summary>Runs before each new connection.</summary>
     public Action Opening { get; set; } = () => { };
 
@@ -190,6 +193,7 @@ internal sealed class TestSetup : IAsyncDisposable
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
             FreeSpace = () => FreeSpace,
+            ToDisk = file => ToDisk(file),
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>
             {

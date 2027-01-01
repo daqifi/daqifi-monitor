@@ -80,6 +80,13 @@ public static class MonitorApp
             ValuesDesk.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<TimeProvider>(), s.GetRequiredService<ILogger<ValuesDesk>>()));
         builder.Services.AddHostedService(s => s.GetRequiredService<ValuesDesk>());
 
+        builder.Services.AddSingleton(s => new InfluxSender(
+            InfluxSetup.SettingsPath(options), s.GetRequiredService<Fleet>(), s.GetRequiredService<ILogger<InfluxSender>>())
+        {
+            Every = reportEvery ?? TimeSpan.FromMinutes(1),
+        });
+        builder.Services.AddHostedService(s => s.GetRequiredService<InfluxSender>());
+
         if (PrivateFile.Read<WebLink>(LinkPath(options)) is { } link)
         {
             // A long file takes its time. The reports have a limit of their own.
@@ -241,6 +248,7 @@ public static class MonitorApp
             values.Problem,
             CanChange = IsFromHere(context),
         }));
+        app.MapGet("/api/influx", (InfluxSender influx) => Results.Ok(influx.View));
         app.MapPost("/api/values", async (ValuesOffer offer, HttpContext context, ValuesDesk values) =>
         {
             if (!IsFromHere(context))

@@ -52,6 +52,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 
     public int RateHz { get; init; }
 
+    /// <summary>The time of its first sample, by the count of the board. Null: the board did not tell it, and the start was a little before it.</summary>
+    public DateTimeOffset? FirstSampleAt { get; init; }
+
     /// <summary>Whether it comes straight to this computer, and not to the card.</summary>
     public bool IsLive { get; init; }
 
@@ -130,6 +133,9 @@ public sealed class StateStore(string path)
 {
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
+    /// <summary>The state was there and could not be read. It is kept beside the new one.</summary>
+    public bool WasUnreadable { get; private set; }
+
     public SavedState Load()
     {
         if (!File.Exists(path))
@@ -144,6 +150,7 @@ public sealed class StateStore(string path)
         catch (JsonException)
         {
             File.Move(path, path + ".unreadable", overwrite: true);
+            WasUnreadable = true;
             return new SavedState();
         }
     }
@@ -151,7 +158,6 @@ public sealed class StateStore(string path)
     public void Save(SavedState state)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path + ".new", JsonSerializer.Serialize(state, _json));
-        File.Move(path + ".new", path, overwrite: true);
+        SafeFile.Replace(path, stream => JsonSerializer.Serialize(stream, state, _json));
     }
 }

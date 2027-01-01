@@ -1,3 +1,4 @@
+using System.Text;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 
@@ -329,6 +330,49 @@ public sealed class CardFailureTests
         Assert.Equal(6001, (await setup.Library.GetPreviewAsync(first, default)).Rows);
         Assert.Equal(HealthState.Gaps, first.Health!.State);
         Assert.Contains("connection ended", first.Health.Text);
+    }
+
+    [Fact(DisplayName = "INV-075: When the disk reports a failure at the end, the file is closed and has all that arrived")]
+    public async Task When_the_disk_reports_a_failure_at_the_end_the_file_has_all_that_arrived()
+    {
+        await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        FileStream? written = null;
+        setup.ToDisk = file =>
+        {
+            written = file;
+            throw new IOException("The disk failed.");
+        };
+        setup.Board.CutConnection();
+        await Task.Delay(100);
+
+        setup.ToDisk = file => file.Flush(flushToDisk: true);
+        await setup.PassMinutesAsync(2);
+
+        Assert.False(written!.CanWrite);
+        Assert.Equal(6001, (await setup.Library.GetPreviewAsync(Assert.Single(setup.Library.List()), default)).Rows);
+    }
+
+    [Theory(DisplayName = "INV-075, INV-076: When something else comes between the samples, what arrived stays and the next file starts")]
+    [InlineData("**ERROR: -200,\"Execution error\"\r\n")]
+    [InlineData("**")]
+    [InlineData("\0\0\0")]
+    public async Task When_something_else_comes_between_the_samples_the_next_file_starts(string something)
+    {
+        await using var setup = await RecordingAsync(isUsb: true, TestSetup.Plan() with { WithoutCard = true });
+        await setup.PassMinutesAsync(10);
+        setup.Board.BetweenSamples = Encoding.ASCII.GetBytes(something);
+        await setup.PassAsync(_minute);
+        await Task.Delay(100);
+
+        await setup.PassMinutesAsync(2);
+
+        Assert.True(setup.Engine.View().Current!.IsLive);
+        Assert.InRange(setup.Engine.View().LiveRows!.Value, 601, 1801);
+        var first = Assert.Single(setup.Library.List());
+        Assert.InRange((await setup.Library.GetPreviewAsync(first, default)).Rows, 6001, 7801);
+        Assert.Equal(HealthState.Gaps, first.Health!.State);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("samples stopped coming", StringComparison.Ordinal));
     }
 
     [Fact(DisplayName = "INV-075: A restart of the monitor keeps what arrived")]

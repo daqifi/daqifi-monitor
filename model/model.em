@@ -517,4 +517,46 @@ storyline "Show the values in other programs" after "Go on when the card fails" 
     }
     ui Dashboard @Owner
   }
+
+  slice "Set Up Influx" {
+    ui Command Line @Owner
+    command Set Up Influx note "slices/set-up-influx.md" {
+      "address of the database"?
+      token?
+      "also earlier recordings"?
+    }
+    event Influx Set Up @Recording {
+      "address of the database"?
+      "also earlier recordings"?
+    }
+  }
+
+  slice "Show Database" {
+    view Database from "Influx Set Up" note "slices/set-up-influx.md" {
+      "address of the database"
+    }
+    ui Monitor Page @Owner
+  }
+
+  slice "Find Unsent Files" {
+    view Unsent Files from "Influx Set Up", "Recording Checked" note "slices/send-samples.md" {
+      files
+      "also earlier recordings"
+    }
+  }
+
+  slice "Send Samples" {
+    processor Sample Sender from "Unsent Files"
+    command Send Samples note "slices/send-samples.md" {
+      files
+    }
+    event Samples Sent @Library {
+      files
+      time assigned
+    }
+  }
+
+  slice "Unsent Files after a sending" {
+    view Unsent Files again from "Samples Sent"
+  }
 }

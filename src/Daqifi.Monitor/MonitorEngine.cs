@@ -94,6 +94,8 @@ public sealed class MonitorEngine : IDisposable
     private const string Stopped = "Recording stopped.";
     private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
+    private const string Unreadable = "The settings of this board can't be read, so the monitor does not know its board or its recording. "
+        + "Choose the board and start the recording again. The board can still record to its card, and all files stay.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
 
     /// <summary>
@@ -158,6 +160,12 @@ public sealed class MonitorEngine : IDisposable
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
         _saved = store.Load();
         FreeSpace = library.FreeSpace;
+
+        if (store.WasUnreadable)
+        {
+            _log.LogError("{Event}", Unreadable);
+            (_saved, _isUnsaved) = (_saved with { Events = [new MonitorEvent(time.GetUtcNow(), IsProblem: true, Unreadable)] }, true);
+        }
     }
 
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>
@@ -192,6 +200,9 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>How many bytes are free where the recordings are.</summary>
     internal Func<long> FreeSpace { get; init; }
+
+    /// <summary>Brings all bytes of a recording that came straight here to the disk, at its end.</summary>
+    internal Action<FileStream> ToDisk { get; init; } = file => file.Flush(flushToDisk: true);
 
     /// <summary>Whether the clock of the computer follows a time server.</summary>
     internal Func<bool> IsClockSynced { get; init; } = RunTime.IsClockSynced;
@@ -1050,7 +1061,7 @@ public sealed class MonitorEngine : IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, ToDisk, ct);
             lock (_lock)
             {
                 _live = live;
@@ -1098,7 +1109,7 @@ public sealed class MonitorEngine : IDisposable
         await live.StopAsync();
         SeeLive(live);
         var fault = live.Fault is { } reason ? $"The connection ended, so data is missing after this file: {reason}" : null;
-        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault) : null;
+        var info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow) : null;
         lock (_lock)
         {
             _live = null;
@@ -1362,7 +1373,7 @@ public sealed class MonitorEngine : IDisposable
             var path = part < noted.Count ? noted[part].Path : null;
             var name = path is not null ? path[(path.LastIndexOf('/') + 1)..]
                 : part == 0 ? started.Name : string.Create(CultureInfo.InvariantCulture, $"{stem}-{part}.bin");
-            var first = part == 0 ? started : started with { StartedAt = default };
+            var first = part == 0 ? started : started with { StartedAt = default, FirstSampleAt = null };
             if (name == started.BrokenPart && _library.FindCardName(name) is null)
             {
                 missing = 0;
@@ -1513,7 +1524,10 @@ public sealed class MonitorEngine : IDisposable
             cardPath,
             size,
             started is null ? null : new RecordingOrigin(
-                started.Name, started.RateHz, started.Label, started.StartedAt == default ? null : started.StartedAt, started.Counted, started.Faults),
+                started.Name, started.RateHz, started.Label, started.StartedAt == default ? null : started.StartedAt, started.Counted, started.Faults)
+            {
+                FirstSampleAt = started.FirstSampleAt,
+            },
             status.Configuration,
             _time.GetUtcNow(),
             new ActivityProgress(this, $"Downloading {name}"),
@@ -1585,8 +1599,18 @@ public sealed class MonitorEngine : IDisposable
         {
             await Wait(_headStart, ct);
             var askedAt = Now();
+            var asked = _time.GetLocalNow();
             var counters = await board.GetCountersAsync(ct);
-            file = file with { SeenSamples = counters.Samples, Seen = askedAt };
+
+            // The board counted at some moment between the question and the answer.
+            var counted = asked + ((_time.GetLocalNow() - asked) / 2);
+            file = file with
+            {
+                SeenSamples = counters.Samples,
+                Seen = askedAt,
+                // The last sample is half a step old on average.
+                FirstSampleAt = counters.Samples > 0 ? counted.AddSeconds(-((counters.Ticks ?? counters.Samples) - 0.5) / file.RateHz) : null,
+            };
             Change(s => s with { Current = file });
             if (await board.GetStreamClockAsync(counters, ct) is { } clock)
             {

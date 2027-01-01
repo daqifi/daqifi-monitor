@@ -116,6 +116,28 @@ public sealed class MonitorEngineTests
         Assert.Equal(HealthState.Gaps, Assert.Single(setup.Library.List()).Health!.State);
     }
 
+    [Theory(DisplayName = "INV-016: Settings that a loss of power damaged are kept, and the owner is told")]
+    [InlineData(0)]
+    [InlineData(500)]
+    public async Task Damaged_settings_are_kept_and_the_owner_is_told(int zeros)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Engine.Dispose();
+        await File.WriteAllBytesAsync(setup.StatePath, new byte[zeros]);
+
+        setup.Restart();
+        await setup.Engine.TickAsync(default);
+
+        Assert.Contains("can't be read", Assert.Single(setup.Engine.View().Events, e => e.IsProblem).Text);
+        Assert.Equal(zeros, new FileInfo(setup.StatePath + ".unreadable").Length);
+
+        // Said once, and it stays in the list.
+        setup.Restart();
+        Assert.Single(setup.Engine.View().Events);
+    }
+
     [Fact(DisplayName = "INV-016: A restart of the computer does not lose the recording")]
     public async Task A_restart_of_the_computer_does_not_lose_the_recording()
     {

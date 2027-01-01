@@ -358,6 +358,27 @@ test('INV-125, INV-126: the values for other programs are off at first, and the 
   await assert.rejects(fetch(`http://127.0.0.1:${port}/metrics`));
 });
 
+test('INV-137: the page names the files that InfluxDB refuses, and shows nothing without a database', async () => {
+  const section = page.locator('#influx-section');
+  await page.goto(address);
+  await page.locator('#values-section').getByText('off', { exact: true }).waitFor();
+  assert.equal(await section.isVisible(), false);
+
+  let influx = { host: 'db.example.com:8086', waiting: 2, problem: null, refused: ['log_1.bin: <b>too old</b>'] };
+  await page.route('**/api/influx', route => route.fulfill({ json: influx }));
+  await page.reload();
+  await section.getByText('2 files to send').waitFor();
+  await section.locator('summary').click();
+  await section.getByText('log_1.bin: <b>too old</b>').waitFor();
+
+  influx = { ...influx, problem: 'InfluxDB does not accept the token.', refused: [] };
+  await page.reload();
+  await section.getByText('problem', { exact: true }).waitFor();
+  await section.locator('summary').click();
+  await section.getByText('does not accept the token').waitFor();
+  assert.equal(await section.locator('#influx-refused').isVisible(), false);
+});
+
 test('INV-126: on another device the page shows that the values are on, and no button', async () => {
   await page.route('**/api/values', route => route.fulfill({ json: { isOn: true, port: 8789, forOthers: true, problem: null, canChange: false } }));
   await page.goto(address);
