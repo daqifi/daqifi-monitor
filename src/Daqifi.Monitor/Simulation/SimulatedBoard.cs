@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using Daqifi.Core.Communication.Messages;
 using Google.Protobuf;
 
@@ -13,7 +14,7 @@ namespace Daqifi.Monitor.Simulation;
 /// of firmware 3.10.0: one client at a time, and only questions about the state while it records.
 /// Its recordings hold the samples that a board would have written since the start.
 /// </summary>
-public sealed class SimulatedBoard : IAsyncDisposable
+public sealed partial class SimulatedBoard : IAsyncDisposable
 {
     private const uint TimestampHz = 42_000_000;
     private const long CardSize = 7_800_000_000;
@@ -505,6 +506,12 @@ public sealed class SimulatedBoard : IAsyncDisposable
             await HoldsDownloads.WaitAsync(_stop.Token);
         }
 
+        if (Streaming && Interface == 1 && !IsOnUsb && command != "SYST:SYSINFOPB?")
+        {
+            await WriteBetweenSamplesAsync(answer, command, stream);
+            return true;
+        }
+
         // In parts, so that a client has to put them together.
         for (var i = 0; i < answer.Length; i += 1400)
         {
@@ -512,6 +519,24 @@ public sealed class SimulatedBoard : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Firmware 3.10.0 writes an answer in pieces, and the task that sends the samples goes first. So over WiFi, samples come
+    /// between the pieces. Each line of the counters is one piece.
+    /// </summary>
+    private async Task WriteBetweenSamplesAsync(byte[] answer, string command, NetworkStream stream)
+    {
+        var pieces = (command == "SYST:STR:STATS?" ? AfterLine() : AroundSeparators()).Split(Encoding.ASCII.GetString(answer));
+        foreach (var piece in pieces.Where(p => p.Length > 0))
+        {
+            await Task.Delay(2, _stop.Token);
+            lock (_lock)
+            {
+                SendDue(stream);
+                stream.Write(Encoding.ASCII.GetBytes(piece));
+            }
+        }
     }
 
     private string Answer(string line, string command, string arguments)
@@ -901,4 +926,10 @@ public sealed class SimulatedBoard : IAsyncDisposable
         message.WriteDelimitedTo(bytes);
         return bytes.ToArray();
     }
+
+    [GeneratedRegex(@"(?<=[,;])|(?=[,;])|(?=\r\n)")]
+    private static partial Regex AroundSeparators();
+
+    [GeneratedRegex(@"(?<=\n)")]
+    private static partial Regex AfterLine();
 }

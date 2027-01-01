@@ -170,7 +170,11 @@ On 2027-01-01, on Linux, with the simulated board and the real programs in conta
 - The monitor was killed. Three seconds later all values were unavailable. After its next start they were back.
 - After an empty address and a restart of the monitor, Home Assistant had no board of it any more, and the broker had no message.
 
-Not checked: a real board, a broker with TLS, and a loss of power of the computer.
+- Mosquitto with TLS, a password and a certificate from a private authority: the setup refused the broker until this computer trusted that authority, and named the certificate as the reason. After that it refused a wrong password and accepted the right one. An earlier build refused the trusted certificate too, because nobody could tell whether it was revoked. With a list of revoked certificates on a web server, Mosquitto was refused with a revoked certificate and accepted with a good one. When that server never answered, the setup took 15 seconds and accepted the broker.
+
+On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 over USB, the package of commit fe332a0 and a small broker without a password or TLS: live values arrived every 10 seconds, and a switched input followed within 2 seconds. There were no values after the recording or during one to the card. The monitor was back 10 seconds after the broker was started again. When the monitor was killed, the broker said offline within the same second.
+
+Not checked: a real board with Mosquitto or Home Assistant, and a loss of power of the computer.
 
 ## OPC UA
 
@@ -192,6 +196,8 @@ On 2027-01-01, on a Mac, with one real board on firmware 3.10.0 and a build of t
 - During a recording to the card, neither had a voltage.
 - Every sample in the files was in the database with the same time and values: 30,137 from a recording to the computer, 73,436 from three files of the card, and 44,289 from a recording over USB at 1,000 samples a second.
 - The same wire shows how good the times are. At 1,000 samples a second over USB, a switch was in the file 5 to 12 ms after the command. At 100 a second it was 12 to 30 ms.
+- Over WiFi at 100 samples a second, the monitor was killed during a recording to the computer and started again. The board still sent its samples, and the first look could not read its state. The second one could, and the next file began 65 seconds after the kill.
+- The same at 1,000 samples a second with 8 inputs, with a build that ends such a stream before its first question: no look could read the board, three times. The reason is in the bytes that the board sent then. At this rate, samples came between the pieces of all 10 answers, and at 100 a second in 1 of 5. Firmware 3.10.0 ends a WiFi stream by itself 60 seconds after its client left, and then the monitor went on. Since then the monitor takes the samples out first. It reads all 15 answers from the recorded bytes, and the simulated board mixes them in the same way. This correction was not yet tried on a real board.
 - Over WiFi at 1,000 samples a second, the first test had the switch 8 ms before the command, and 12.5 ms before it 18 seconds later. Nobody knows why. In a second test of 10 minutes it was 14 ms after the command at the start and 11 ms after it at the end, as two ordinary clocks differ.
 
 ## Not known yet

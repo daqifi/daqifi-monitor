@@ -156,9 +156,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>How long the last samples of a stream may take to arrive after its stop.</summary>
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Opens a connection to a board. The third argument decides whether to end a stream that comes over the cable.</summary>
-    internal Func<string, int, Func<StreamFacts, bool>, CancellationToken, Task<BoardSession>> Open { get; init; } =
-        (host, port, isOurs, ct) => BoardSession.OpenAsync(host, port, ct, isOurs);
+    /// <summary>Opens a connection to a board. The third argument decides whether to end a stream that comes over it, and the fourth says whether one can come over the network.</summary>
+    internal Func<string, int, Func<StreamFacts, bool>, bool, CancellationToken, Task<BoardSession>> Open { get; init; } =
+        (host, port, isOurs, canStream, ct) => BoardSession.OpenAsync(host, port, ct, isOurs, canStream);
 
     internal Func<TimeSpan, CancellationToken, Task> Wait { get; init; } = Task.Delay;
 
@@ -1482,7 +1482,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             try
             {
                 var askedAt = Now();
-                return await Open(host, port, facts => Owns(facts, askedAt), ct);
+                return await Open(host, port, facts => Owns(facts, askedAt), _saved.Current is { IsLive: true }, ct);
             }
             catch (BoardInUseException) when (_saved.Current is not null && host == _saved.Host)
             {
