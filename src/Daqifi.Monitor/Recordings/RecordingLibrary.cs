@@ -637,15 +637,15 @@ public sealed partial class RecordingLibrary
         }
 
         var from = info.SamplesFrom ?? throw new InvalidDataException("Its time is not known.");
-        var inputs = session.AnalogChannelNumbers;
         var digitalInputs = info.Scaling?.DigitalPorts ?? 0;
         await foreach (var entry in session.Samples.WithCancellation(ct))
         {
+            // Both lists have the numbers of the inputs themselves, in the order of the voltages.
+            var inputs = entry.AnalogChannelNumbers ?? session.AnalogChannelNumbers;
             var analog = new (int, double)[entry.AnalogValues.Count];
             for (var i = 0; i < analog.Length; i++)
             {
-                var place = entry.AnalogChannelNumbers is { } places && i < places.Count ? places[i] : i;
-                analog[i] = (inputs is not null && place < inputs.Count ? inputs[place] : place, entry.AnalogValues[i]);
+                analog[i] = (inputs is not null && i < inputs.Count ? inputs[i] : i, entry.AnalogValues[i]);
             }
 
             // Not by the local time itself: an hour of it comes twice in autumn.
