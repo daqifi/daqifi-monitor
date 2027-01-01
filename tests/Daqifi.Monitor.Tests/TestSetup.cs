@@ -98,6 +98,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>How many bytes are free on the disk of the computer.</summary>
     public long FreeSpace { get; set; } = 1_000_000_000_000;
 
+    /// <summary>Whether a recording that comes straight here finds no room for its samples. The message has the path, as that of the system.</summary>
+    public bool IsDiskFull { get; set; }
+
     /// <summary>Brings a recording that came straight here to the disk.</summary>
     public Action<FileStream> ToDisk { get; set; } = file => file.Flush(flushToDisk: true);
 
@@ -192,6 +195,12 @@ internal sealed class TestSetup : IAsyncDisposable
         Directory.Delete(_folder, recursive: true);
     }
 
+    private sealed class LiveFile(string path, TestSetup setup) : FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read)
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            setup.IsDiskFull ? throw new IOException($"No space left on device : '{Name}'") : base.WriteAsync(buffer, cancellationToken);
+    }
+
     private (RecordingLibrary, MonitorEngine) Open()
     {
         var library = new RecordingLibrary(Path.Combine(_folder, "recordings"));
@@ -201,6 +210,7 @@ internal sealed class TestSetup : IAsyncDisposable
             Run = Time.Run,
             IsClockSynced = () => Time.IsSynced,
             FreeSpace = () => FreeSpace,
+            CreateLive = path => new LiveFile(path, this),
             ToDisk = file => ToDisk(file),
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>

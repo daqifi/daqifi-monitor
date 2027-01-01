@@ -22,7 +22,7 @@ public sealed class LiveRecording
     private readonly FileStream _file;
     private readonly CancellationTokenSource _end = new();
     private readonly Task _reading;
-    private volatile string? _fault;
+    private volatile string? _fault, _diskError;
     private readonly Func<Moment> _now;
     private readonly Action<FileStream> _toDisk;
     private long _rows = 1;
@@ -56,12 +56,22 @@ public sealed class LiveRecording
     /// <summary>Why it ended by itself, or null.</summary>
     public string? Fault => _fault;
 
+    /// <summary>What this computer said when it could not save a sample, for the log. It can have a path in it. Null: it saved all.</summary>
+    public string? DiskError => _diskError;
+
+    /// <summary>Whether the board itself has said that it streams no more. Only then may the owner hear that it stopped.</summary>
+    public bool IsBoardStopped { get; set; }
+
+    /// <summary>The owner has heard that the stop did not reach the board, so the end of the stream is news.</summary>
+    public bool OwesStop { get; set; }
+
     /// <summary>How long the last samples may take to arrive after the stop.</summary>
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
     public static async Task<LiveRecording> StartAsync(
-        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now, Action<FileStream> toDisk, CancellationToken ct)
+        BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now,
+        Func<string, FileStream> create, Action<FileStream> toDisk, CancellationToken ct)
     {
         FileStream? file = null;
         try
@@ -70,7 +80,7 @@ public sealed class LiveRecording
 
             // The board begins with samples or with an error. The first byte of a sample is its length.
             var (first, sample) = await ReadFrameAsync(session, ct);
-            file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 14);
+            file = create(path);
             HeaderOf(request, board).WriteDelimitedTo(file);
             await file.WriteAsync(first, ct);
             await file.FlushAsync(ct);
@@ -146,7 +156,12 @@ public sealed class LiveRecording
         {
             _fault = _end.IsCancellationRequested ? null : $"The board sent an error between two samples: {e.Error}";
         }
-        catch (Exception e) when (e is BoardUnreachableException or IOException)
+        catch (IOException e)
+        {
+            // Only the file throws this. What did not fit is lost, also after a stop.
+            DiskFailed(e);
+        }
+        catch (BoardUnreachableException e)
         {
             // The connection also ends when the board closes it right after a stop.
             _fault = _end.IsCancellationRequested ? null : e.Message;
@@ -159,7 +174,7 @@ public sealed class LiveRecording
             }
             catch (IOException e)
             {
-                _fault ??= e.Message;
+                DiskFailed(e);
             }
 
             // Also after a failure before. What the file has can be read and moved only when it is closed.
@@ -169,9 +184,15 @@ public sealed class LiveRecording
             }
             catch (IOException e)
             {
-                _fault ??= e.Message;
+                DiskFailed(e);
             }
         }
+    }
+
+    private void DiskFailed(IOException e)
+    {
+        _diskError ??= e.Message;
+        _fault ??= "The computer could not save all samples. Is its disk full?";
     }
 
     /// <summary>One sample with its length in front, as it is in a file of the card.</summary>
