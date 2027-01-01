@@ -411,6 +411,36 @@ public sealed class MonitorEngineTests
         Assert.False(setup.Board.Streaming);
     }
 
+    [Theory(DisplayName = "INV-154, INV-075: A start or another choice of the board right after such a stop finishes the recording first")]
+    [InlineData("live")]
+    [InlineData("card")]
+    [InlineData("board")]
+    public async Task What_comes_right_after_such_a_stop_finishes_the_recording_first(string next)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        var name = setup.Engine.View().Current!.Name;
+        var inTheWay = setup.Library.PathOf(name) + ".info.json.new";
+        Directory.CreateDirectory(inTheWay);
+        await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.StopAsync(default));
+        Task GoOnAsync() => next == "board"
+            ? setup.ConnectAsync()
+            : setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = next == "live" }, default);
+
+        // The disk still fails.
+        Assert.Contains("can't finish its file", (await Assert.ThrowsAsync<MonitorException>(GoOnAsync)).Message);
+        Assert.False(setup.Board.Streaming);
+
+        Directory.Delete(inTheWay);
+        await GoOnAsync();
+
+        var recording = Assert.Single(setup.Library.List());
+        Assert.Equal(name, recording.Name);
+        Assert.Equal(new FileInfo(setup.Library.PathOf(name)).Length, recording.Size);
+        Assert.Equal(next != "board", setup.Board.Streaming);
+    }
+
     [Theory(DisplayName = "INV-154: A start that the disk refuses leaves nothing behind")]
     [InlineData(false)]
     [InlineData(true)]

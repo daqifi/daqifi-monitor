@@ -321,6 +321,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             throw new MonitorException("Stop the recording before you choose another board.");
         }
 
+        await FinishStoppedLiveAsync();
         var status = await UseBoardAsync(host, port, async board =>
         {
             var status = await board.GetStatusAsync(ct);
@@ -368,6 +369,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             throw new MonitorException("The board records already. Stop that recording first.");
         }
+
+        await FinishStoppedLiveAsync();
 
         // The trouble of the last recording says nothing about this one: the owner can have changed the card.
         Change(s => s with { CardTrouble = null });
@@ -481,19 +484,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             isRunning |= DropPlan();
             try
             {
-                await EndLiveAsync();
+                await FinishStoppedLiveAsync();
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (MonitorException)
             {
-                // The stream has ended. The samples are here, and the next look makes a recording of them.
-                _log.LogWarning("After the stop: {Message}", OneLine(e.Message));
                 if (isRunning)
                 {
                     Note(Stopped);
                 }
 
                 ThrowIfStopIsUnsaved();
-                throw new MonitorException("The recording has stopped, but the monitor can't finish its file on this computer. Is the disk full? It tries again every minute.");
+                throw;
             }
 
             _isStopCertain = isCertain;
@@ -1056,6 +1057,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         ShowNothing();
+    }
+
+    /// <summary>
+    /// Ends a recording that comes straight here, after its stop. When the disk takes no file, the samples stay, and the next look
+    /// makes a recording of them. Until then no other recording can start, and no other board can come: both forget the name of this one.
+    /// </summary>
+    private async Task FinishStoppedLiveAsync()
+    {
+        try
+        {
+            await EndLiveAsync();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning("After the stop: {Message}", OneLine(e.Message));
+            throw new MonitorException("The recording has stopped, but the monitor can't finish its file on this computer. Is the disk full? It tries again every minute.");
+        }
     }
 
     /// <summary>The list of events has the end of the samples. Without this, the owner can't see there that the recording goes on.</summary>
