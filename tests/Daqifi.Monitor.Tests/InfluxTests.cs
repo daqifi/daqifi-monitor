@@ -104,6 +104,37 @@ public sealed class InfluxTests : IAsyncLifetime
         Assert.Equal(double.Parse(row[1], CultureInfo.InvariantCulture), double.Parse(first, CultureInfo.InvariantCulture), 6);
     }
 
+    [Theory(DisplayName = "INV-134, INV-170: Each voltage has the name of its own input, also with unused inputs between them")]
+    [InlineData(true, new[] { 1, 2 })]
+    [InlineData(false, new[] { 1, 2 })]
+    [InlineData(true, new[] { 0, 1, 3, 5 })]
+    [InlineData(false, new[] { 0, 1, 3, 5 })]
+    public async Task Each_voltage_has_the_name_of_its_own_input(bool withoutCard, int[] channels)
+    {
+        await SetUpAsync();
+        await RestartAsync();
+        await Engine.StartAsync(TestSetup.Plan() with { RateHz = 1000, WithoutCard = withoutCard, Channels = channels }, default);
+        await Task.Delay(200);
+        await Engine.StopAsync(default);
+        await TestSetup.Eventually(() => Library.List().Count > 0);
+        await SentAsync();
+
+        // The table takes the names from the file by another way, so it can check them.
+        var table = new StringWriter();
+        await Library.WriteCsvAsync(Assert.Single(Library.List()), table, default);
+        var lines = table.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(["Time", .. channels.Select(c => $"AI{c} (V)")], lines[0].TrimStart('\uFEFF').Split(',')[..(channels.Length + 1)]);
+        var sent = _influx.Points.OrderBy(p => p.Key.At).Select(p => p.Value).ToList();
+        Assert.Equal(lines.Length - 1, sent.Count);
+        // At some moments, two inputs of the simulated board have the same voltage.
+        Assert.Contains(lines.Skip(1), l => l.Split(',')[1..(channels.Length + 1)].Distinct().Count() == channels.Length);
+        Assert.All(lines.Skip(1).Zip(sent), pair =>
+        {
+            var volts = pair.First.Split(',')[1..(channels.Length + 1)];
+            Assert.Equal(channels.Select((c, i) => $"AI{c}={volts[i]}"), pair.Second.Split(',').Where(f => f.StartsWith("AI", StringComparison.Ordinal)));
+        });
+    }
+
     [Fact(DisplayName = "INV-134, INV-137: After a break, each sample is there once, and a restart sends nothing again")]
     public async Task After_a_break_each_sample_is_there_once()
     {
