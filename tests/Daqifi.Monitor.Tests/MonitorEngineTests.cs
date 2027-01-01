@@ -258,6 +258,65 @@ public sealed class MonitorEngineTests
         Assert.Equal(2, setup.Library.List().Count);
     }
 
+    [Fact(DisplayName = "INV-022: A file that always ends the connection does not stop the recording after each hour")]
+    public async Task A_file_that_always_ends_the_connection_does_not_stop_the_recording_after_each_hour()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.BrokenFile = setup.Engine.View().Current!.Name;
+
+        var looksWithoutRecording = 0;
+        for (var passed = TimeSpan.Zero; passed < 48 * _hour;)
+        {
+            var step = setup.Board.Streaming ? _hour / 2 : _minute;
+            await setup.PassAsync(step);
+            passed += step;
+            looksWithoutRecording += setup.Board.Streaming ? 0 : 1;
+        }
+
+        // Three at first, and then after 1, 2, 4, and every 8 hours.
+        Assert.InRange(looksWithoutRecording, 9, 11);
+        Assert.InRange(setup.Library.List().Count, 44, 48);
+
+        setup.Board.BrokenFile = null;
+        await setup.Engine.CollectNowAsync(default);
+        Assert.Contains(setup.Library.List(), r => r.Name == "log_20261231_050000.bin");
+    }
+
+    [Fact(DisplayName = "INV-023: A recording that the card refuses does not hold up the next one")]
+    public async Task A_recording_that_the_card_refuses_does_not_hold_up_the_next_one()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        setup.Board.UnreadableFile = setup.Engine.View().Current!.Name;
+
+        await setup.PassAsync(_hour);
+        Assert.Empty(setup.Library.List());
+        await setup.PassAsync(_hour);
+
+        Assert.NotEqual(setup.Board.UnreadableFile, Assert.Single(setup.Library.List()).Name);
+        Assert.True(setup.Board.Streaming);
+    }
+
+    [Fact(DisplayName = "INV-023, INV-025: Without the note of the board, a file that can't be read does not hide the one after it")]
+    public async Task Without_the_note_an_unreadable_file_does_not_hide_the_one_after_it()
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        setup.Board.WritesNoNote = true;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassMinutesAsync(60);
+        setup.Board.UnreadableFile = "-1.bin";
+
+        await setup.StopAsync();
+
+        Assert.Equal(
+            ["log_20261231_050000-2.bin", "log_20261231_050000.bin"],
+            setup.Library.List().Select(r => r.Name).Order(StringComparer.Ordinal));
+    }
+
     [Fact(DisplayName = "INV-101: Files on the card of the earlier board wait until the owner chooses that board again")]
     public async Task Files_on_the_card_of_the_earlier_board_wait_for_it()
     {
