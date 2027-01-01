@@ -107,6 +107,27 @@ test('INV-057: a silent monitor is shown as silent, and not with its old state',
   assert.equal(await page.locator('#facts').textContent(), '');
 });
 
+for (const [isLive, words] of [
+  [false, /recording to its SD card, and it goes on without the computer\.$/],
+  [true, /recording straight to that computer\. Without the computer, it records nothing\.$/],
+]) {
+  test(`INV-178: a silent monitor and a recording ${isLive ? 'straight to the computer' : 'on the SD card'}`, async () => {
+    await page.route('**/api/state', async route => {
+      const answer = await route.fetch();
+      if (!answer.ok()) return route.fulfill({ response: answer });
+      const state = await answer.json();
+      state.web = { isSilent: true, reportedAt: new Date().toISOString() };
+      state.monitor.plan = { channels: [0], rateHz: 100, collectEveryMinutes: 15 };
+      state.monitor.current = { name: 'a.bin', startedAt: new Date().toISOString(), isLive };
+      await route.fulfill({ json: state });
+    });
+    await page.goto(address);
+    await logIn(password);
+    await page.getByText('Monitor silent').waitFor();
+    assert.match(await page.locator('#problem').textContent(), words);
+  });
+}
+
 test('INV-081, INV-082: a link shows the recording to a visitor, until the owner ends it', async () => {
   await page.goto(address);
   await logIn(password);
