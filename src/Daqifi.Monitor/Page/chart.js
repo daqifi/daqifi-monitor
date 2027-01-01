@@ -52,6 +52,7 @@ function chart(series, preview, width) {
   // When the page gets another width, the picture is stretched, but the text in it keeps its shape.
   new ResizeObserver(([entry]) => {
     const scale = entry.contentRect.width / width;
+    if (!scale) return; // The picture is hidden.
     for (const text of picture.querySelectorAll('text')) text.setAttribute('transform', `translate(${text.getAttribute('x')} 0) scale(${1 / scale} 1) translate(${-text.getAttribute('x')} 0)`);
   }).observe(picture);
 

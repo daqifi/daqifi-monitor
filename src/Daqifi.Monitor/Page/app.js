@@ -611,7 +611,7 @@ const search = (listId, answerId, verb, use) => act(answerId, async () => {
     }
     return item;
   }));
-  if (!boards.length) throw new Error('No board answered. Check that it is on and in this network, or type its address.');
+  if (!boards.length) throw new Error('No board answered. Check that it is on, and on a USB cable of this computer or in the same network. You can also type its address.');
 });
 $('find').addEventListener('click', () => search('found', 'address-answer', 'Connect', board => ask(at('api/board'), board)));
 $('find-new').addEventListener('click', () => search('found-new', 'add-answer', 'Add', add));
