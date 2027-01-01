@@ -30,4 +30,5 @@ The owner names an MQTT broker that gets the state of the boards, for example th
 | The broker has a certificate from a private authority that this computer trusts | The owner enters an address with `mqtts://` | Accept it, also if nobody can tell whether the certificate was revoked: a private authority often has no place to ask. |
 | The certificate is expired, revoked or for another name, or its authority is not trusted here | The owner enters the address | Refuse it, and name the certificate as the reason. |
 | A broker is set up | The owner gives an empty address | At the next start, take the boards out of Home Assistant and out of the broker. Then forget the settings. |
+| The broker refuses to forget the boards | The monitor takes them out | Say on the page which topics to allow, and try again until it works. |
 | The monitor still takes its boards out of the old broker | The owner sets up another one | Keep the new settings. Send there from the next start of the monitor. |

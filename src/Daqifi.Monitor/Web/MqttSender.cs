@@ -163,7 +163,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
 
             if (settings.IsLeaving)
             {
-                await MqttSettings.TrySendAsync(client, settings.StatusTopic, "", true, ct);
+                await settings.SendAsync(client, settings.StatusTopic, "", true, ct);
                 return;
             }
         }
@@ -200,8 +200,11 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         // Without the inputs there is none: it would take them out of Home Assistant.
         if (known is not null && Describe(settings, station, view, known) is var description && _described.GetValueOrDefault(station.Id) != description)
         {
-            // Who does not use Home Assistant need not allow this one. The setup says so.
-            await MqttSettings.TrySendAsync(client, settings.DiscoveryTopic(station.Id), description, true, ct);
+            if (settings.HasHomeAssistant)
+            {
+                await settings.SendAsync(client, settings.DiscoveryTopic(station.Id), description, true, ct);
+            }
+
             _described[station.Id] = description;
         }
 
@@ -382,11 +385,15 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
         }
     }
 
-    /// <summary>An empty message takes what the broker kept away. A broker that refuses it has nothing from here.</summary>
+    /// <summary>An empty message takes what the broker kept away. If the broker refuses it, the monitor tries again later.</summary>
     private static async Task ForgetAsync(IMqttClient client, MqttSettings settings, int board, CancellationToken ct)
     {
-        await MqttSettings.TrySendAsync(client, settings.DiscoveryTopic(board), "", true, ct);
-        await MqttSettings.TrySendAsync(client, settings.BoardTopic(board), "", true, ct);
+        if (settings.HasHomeAssistant)
+        {
+            await settings.SendAsync(client, settings.DiscoveryTopic(board), "", true, ct);
+        }
+
+        await settings.SendAsync(client, settings.BoardTopic(board), "", true, ct);
     }
 
     /// <summary>A broker sends the last will only if the connection breaks, and not after a proper end.</summary>

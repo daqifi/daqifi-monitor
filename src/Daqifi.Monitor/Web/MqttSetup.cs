@@ -17,7 +17,9 @@ namespace Daqifi.Monitor.Web;
 /// <param name="IsVersion5">
 /// The broker knows version 5, in which it says when it refuses a message. In version 3.1.1 it can't, and everything looks fine here.
 /// </param>
-public sealed record MqttSettings(string Address, string? User, string? Password, string Id, bool IsLeaving = false, bool IsVersion5 = false)
+/// <param name="HasHomeAssistant">False if the broker refused the messages for Home Assistant in the setup. Then none go there.</param>
+public sealed record MqttSettings(
+    string Address, string? User, string? Password, string Id, bool IsLeaving = false, bool IsVersion5 = false, bool HasHomeAssistant = true)
 {
     public const string HomeAssistant = "homeassistant";
 
@@ -191,7 +193,6 @@ public static class MqttSetup
             user.Length == 0 ? null : user,
             password,
             before is not null && before.Address == address ? before.Id : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4)));
-        bool isFound;
         try
         {
             using (var client = new MqttClientFactory().CreateMqttClient())
@@ -200,7 +201,7 @@ public static class MqttSetup
                 await client.DisconnectAsync();
             }
 
-            (settings, isFound) = await TryVersion5Async(settings);
+            settings = await TryVersion5Async(settings);
         }
         catch (MonitorException e)
         {
@@ -209,9 +210,10 @@ public static class MqttSetup
 
         PrivateFile.Write(SettingsPath(options), settings);
         output.WriteLine($"\nThe broker accepts the monitor. From its next start, it sends the state of the boards there, under {settings.Topic}.");
-        if (!isFound)
+        if (!settings.HasHomeAssistant)
         {
-            output.WriteLine($"Home Assistant will not find the boards, because the broker does not let this user write to {MqttSettings.HomeAssistant}/#. Other programs get all messages.");
+            output.WriteLine($"Home Assistant will not find the boards, because the broker does not let this user write to {MqttSettings.HomeAssistant}/#. Other programs get all messages. To change that, allow it and run --mqtt again."
+                + (before is { HasHomeAssistant: true } && before.Id == settings.Id ? " Boards that are there from earlier stay until you delete them in Home Assistant." : ""));
         }
     }
 
@@ -219,8 +221,7 @@ public static class MqttSetup
     /// Uses version 5 if the broker knows it, and then finds out whether this user may write. An old broker can refuse the
     /// version, hang up, or say nothing at all. So this comes after a connection that worked, and is no fault.
     /// </summary>
-    /// <returns>The settings, and false if only Home Assistant will not get its messages.</returns>
-    private static async Task<(MqttSettings Settings, bool IsFound)> TryVersion5Async(MqttSettings settings)
+    private static async Task<MqttSettings> TryVersion5Async(MqttSettings settings)
     {
         var newer = settings with { IsVersion5 = true, ConnectLimit = TimeSpan.FromSeconds(5) };
         using var client = new MqttClientFactory().CreateMqttClient();
@@ -230,16 +231,16 @@ public static class MqttSetup
         }
         catch (Exception e) when (e is MonitorException or MqttProtocolViolationException)
         {
-            return (settings, true);
+            return settings;
         }
 
         try
         {
             // Empty and not kept, so nobody takes them for news. They only show whether this user may write there.
             await newer.SendAsync(client, $"{settings.Topic}/setup", "", false, default);
-            var isFound = await MqttSettings.TrySendAsync(client, settings.DiscoveryTopic(0), "", false, default);
+            var hasHomeAssistant = await MqttSettings.TrySendAsync(client, settings.DiscoveryTopic(0), "", false, default);
             await client.DisconnectAsync();
-            return (settings with { IsVersion5 = true }, isFound);
+            return settings with { IsVersion5 = true, HasHomeAssistant = hasHomeAssistant };
         }
         catch (Exception e) when (e is MqttCommunicationException or OperationCanceledException)
         {

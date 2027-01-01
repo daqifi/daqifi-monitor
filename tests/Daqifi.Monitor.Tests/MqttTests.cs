@@ -279,7 +279,7 @@ public sealed class MqttTests : IAsyncLifetime
         Assert.Null(Kept(Settings.DiscoveryTopic(1)));
     }
 
-    [Fact(DisplayName = "INV-143: The page says when the broker begins to refuse the messages, and the leaving still ends")]
+    [Fact(DisplayName = "INV-143: The page says when the broker begins to refuse the messages, and the boards leave the broker when it allows them again")]
     public async Task The_page_says_when_the_broker_refuses_the_messages()
     {
         await ConnectAsync();
@@ -291,7 +291,31 @@ public sealed class MqttTests : IAsyncLifetime
         await _app.StopAsync();
         await _app.DisposeAsync();
         await StartAsync();
+        await TestSetup.Eventually(() => View.Problem?.Contains("refuses the messages", StringComparison.Ordinal) == true);
+        Assert.NotEmpty(await _broker.GetRetainedMessagesAsync());
+        Assert.True(Settings.IsLeaving);
+
+        _isRefused = _ => false;
         await TestSetup.Eventually(() => !File.Exists(SettingsPath) && View.Host is null);
+        Assert.Empty(await _broker.GetRetainedMessagesAsync());
+    }
+
+    [Fact(DisplayName = "INV-142, INV-143: A removed board that the broker refuses to forget goes when it allows it again")]
+    public async Task A_removed_board_goes_when_the_broker_allows_it_again()
+    {
+        await ConnectAsync();
+        await using var other = new SimulatedBoard { SerialNumber = 99 };
+        var added = await Fleet.AddAsync("127.0.0.1", other.Port, "Other", default);
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is not null && Kept(Settings.BoardTopic(added.Id)) is not null);
+
+        _isRefused = topic => topic.StartsWith(MqttSettings.HomeAssistant, StringComparison.Ordinal);
+        await Fleet.RemoveAsync(added, default);
+        await TestSetup.Eventually(() => View.Problem?.Contains("homeassistant/#", StringComparison.Ordinal) == true);
+        Assert.NotNull(Kept(Settings.DiscoveryTopic(added.Id)));
+
+        _isRefused = _ => false;
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(added.Id)) is null && Kept(Settings.BoardTopic(added.Id)) is null);
+        await TestSetup.Eventually(() => View is { IsConnected: true, Problem: null });
     }
 
     [Fact(DisplayName = "INV-138: A broker that knows only version 3.1.1 works too")]
