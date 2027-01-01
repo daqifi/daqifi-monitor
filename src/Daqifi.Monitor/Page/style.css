@@ -85,6 +85,7 @@ details[open] summary { margin-bottom: 8px; }
 .health.complete { color: var(--good); }
 #shares-section .row span { overflow-wrap: anywhere; min-width: 0; }
 li .notice .button, li .notice button { margin: 0 0 12px; }
+li .notice select { margin: 0 0 12px; }
 main.card { display: block; }
 #fleet li { padding: 4px 0; }
 #fleet a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 10px 12px; margin: 0 -12px; min-height: 44px;
