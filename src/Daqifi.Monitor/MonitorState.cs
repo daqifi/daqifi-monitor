@@ -61,6 +61,9 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     /// <summary>When that was.</summary>
     public Moment? Seen { get; init; }
 
+    /// <summary>Where its stream was on the counter of the board then. Null: the board did not tell it.</summary>
+    public StreamClock? Clock { get; init; }
+
     /// <summary>The board streams, but nothing proves that it is this recording. The monitor does not touch it then.</summary>
     public bool IsInDoubt { get; init; }
 

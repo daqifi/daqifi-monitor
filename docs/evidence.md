@@ -113,6 +113,16 @@ Not checked: two real boards on Windows, on Linux or over WiFi, a real search wh
 - A board with firmware 3.9.1 cut a long list of files over WiFi and then stopped answering (daqifi-app issue 857).
 - WiFi can stall during a recording to the card (firmware issues 881 and 1234).
 
+## A recording after a restart of the computer
+
+On 2027-01-01, from the source of firmware 3.10.0 and with the simulated board only:
+
+- The board tells the count of its own 42 MHz counter at the last sample, the counts between two samples and how many samples were due. No stream resets that counter, so these numbers show where a stream began (INV-123).
+- With them, the monitor knew its recording after a restart of the computer, also with a clock that was 10 hours slow or almost 3 years fast. It left alone a recording that another program had started meanwhile.
+- The source also shows that the event register of the board misses a start without a stop before it. The monitor does not use it.
+
+No real board has run this. A test has to show that the board reads its counter within 0.2 ms after each sample, and that its answers over WiFi are fast enough for the proof at 1,000 Hz. Without that, the monitor asks the owner as before. A real restart of a computer during a recording has not been tried either.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

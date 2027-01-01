@@ -628,8 +628,8 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>
     /// The one decision whether a stream is the recording that the monitor started last. The board does not tell the name
     /// of its file during a stream. So the board has to be the same one, the stream has to go where ours went, the mark and
-    /// the rate of our start have to be on the board, and there have to be more samples than a stream could have that began after the
-    /// monitor last saw ours. The counters start at zero with each stream. In all other cases the owner decides.
+    /// the rate of our start have to be on the board. Then either the stream began at the same place on the counter of the board,
+    /// or it has more samples than a stream could have that began after the monitor last saw ours. In all other cases the owner decides.
     /// </summary>
     /// <param name="askedAt">When the question for the samples went out, or before that.</param>
     private bool Owns(StreamFacts facts, Moment askedAt)
@@ -667,38 +667,41 @@ public sealed class MonitorEngine : IDisposable
                 $"mark {mark} for {current.Mark}, rate {rate} for {current.RateHz}, target {target} for {current.Interface}, {counters.Samples} samples after {current.SeenSamples}"));
         }
 
-        // After a restart of the computer, only its clock tells how long that took, and the clock can be wrong.
         if (current is not { SeenSamples: { } seen, Seen: { } seenAt })
         {
             return IsUnproven("its samples were not seen after the start");
         }
 
-        if (Now().Since(seenAt) is not var (least, most))
+        // A program that sets no largest file leaves our mark there. So the stream has to have begun where ours did, or it must
+        // have more samples than one that began after the last look. Lost samples don't count here: the board can count one in two places.
+        var clock = current.Clock is { } earlier ? facts.Clock?.After(earlier) : null;
+        if (Now().Since(seenAt) is var (least, most))
         {
-            return IsUnproven("the time since the last look is not certain");
+            var numbers = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{counters.Samples} samples and {counters.LostSamples} lost, after {seen} samples {least.TotalSeconds:0.0} to {most.TotalSeconds:0.0} seconds before");
+            double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
+            var error = Samples(most) * ClockError;
+            var slack = Samples(_slack) + error;
+            var isAhead = counters.Samples - seen - Samples(most) > slack;
+            var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
+            if (isAhead || isBehind)
+            {
+                return IsReplaced(numbers);
+            }
+
+            if (clock is null && counters.Samples <= MostSamples(most, current.RateHz))
+            {
+                return IsUnproven(numbers);
+            }
+        }
+        else if (clock is null)
+        {
+            // After a restart of the computer, only its clock tells how long that took, and the clock can be wrong.
+            return IsUnproven("the time since the last look is not certain, and the starting stamp does not prove it");
         }
 
-        var numbers = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{counters.Samples} samples and {counters.LostSamples} lost, after {seen} samples {least.TotalSeconds:0.0} to {most.TotalSeconds:0.0} seconds before");
-        double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
-        var error = Samples(most) * ClockError;
-        var slack = Samples(_slack) + error;
-        var isAhead = counters.Samples - seen - Samples(most) > slack;
-        var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
-        if (isAhead || isBehind)
-        {
-            return IsReplaced(numbers);
-        }
-
-        // A program that sets no largest file leaves our mark there. So a stream that began after the last look must not
-        // be able to have this many samples. Lost samples don't count here: the board can count one in two places.
-        if (counters.Samples <= MostSamples(most, current.RateHz))
-        {
-            return IsUnproven(numbers);
-        }
-
-        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt } });
+        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock ?? current.Clock } });
         return true;
 
         // Another stream, so ours has ended. Later its samples could fit by chance.
@@ -761,7 +764,7 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// The counters that the board has after a stream, if they are those of our file. A stream of another program can begin
-    /// and end between two looks and leave our mark there. So there have to be more samples than it could have.
+    /// and end between two looks and leave our mark there. So the same proof is needed as for a stream that still runs.
     /// </summary>
     private async Task<StreamCounters?> OwnCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
@@ -772,7 +775,8 @@ public sealed class MonitorEngine : IDisposable
 
         var facts = await board.GetStreamFactsAsync(null, ct);
         return facts.Mark == mark && facts.RateHz == file.RateHz && facts.Counters is { } counters && counters.Samples + 1 >= seen
-            && Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)
+            && ((file.Clock is { } earlier && facts.Clock?.After(earlier) is not null)
+                || (Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)))
             ? counters
             : null;
     }
@@ -1451,8 +1455,8 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>
-    /// Another program can't start a stream while this connection is open. So the samples of these seconds tell the
-    /// recording from each later one. Without them it runs too, but a stop needs the owner.
+    /// Another program can't start a stream while this connection is open. So the samples of these seconds and the starting
+    /// stamp tell the recording from each later one. Without them it runs too, but a stop needs the owner.
     /// </summary>
     private async Task SeeStartAsync(Board board, StartedFile file, CancellationToken ct)
     {
@@ -1461,7 +1465,12 @@ public sealed class MonitorEngine : IDisposable
             await Wait(_headStart, ct);
             var askedAt = Now();
             var counters = await board.GetCountersAsync(ct);
-            Change(s => s with { Current = file with { SeenSamples = counters.Samples, Seen = askedAt } });
+            file = file with { SeenSamples = counters.Samples, Seen = askedAt };
+            Change(s => s with { Current = file });
+            if (await board.GetStreamClockAsync(counters, ct) is { } clock)
+            {
+                Change(s => s with { Current = file with { Clock = clock } });
+            }
         }
         catch (Exception e) when (e is BoardRefusedException or BoardUnreachableException)
         {

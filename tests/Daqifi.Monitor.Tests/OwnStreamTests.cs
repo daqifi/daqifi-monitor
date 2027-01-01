@@ -222,12 +222,121 @@ public class OwnStreamTests
         await AssertNothingEndsItAsync(setup, stops);
     }
 
-    [Theory(DisplayName = "INV-099, INV-100: After a restart of the computer the recording goes on, and the owner can stop it")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task After_a_restart_of_the_computer_the_owner_decides(bool isUsb)
+    [Theory(DisplayName = "INV-099, INV-123: After a restart of the computer the monitor knows its own recording, whatever its clock says")]
+    [InlineData(false, 0, 36_000)]
+    [InlineData(true, 0, 36_000)]
+    [InlineData(false, -36_000, 60)]
+    [InlineData(false, 90_000_000, 777)]
+    public async Task After_a_restart_of_the_computer_the_monitor_knows_its_own_recording(bool isUsb, int off, int seconds)
     {
         await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(TimeSpan.FromSeconds(seconds));
+        setup.Time.Off = TimeSpan.FromSeconds(off);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+        await setup.PassAsync(_minute);
+
+        Assert.False(setup.Engine.View().Current!.IsInDoubt);
+        Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+
+        // And again, from the values of the look after the restart.
+        setup.Time.RestartComputer();
+        setup.Restart();
+        await setup.StopAsync();
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Theory(DisplayName = "INV-005, INV-123: After a restart of the computer, a recording that replaced ours without a stop is not ours")]
+    [InlineData(3)]
+    [InlineData(102)]
+    [InlineData(3_600)]
+    public async Task A_recording_that_replaced_ours_without_a_stop_is_not_ours(int seconds)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Engine.Dispose();
+        setup.Time.Pass(TimeSpan.FromSeconds(seconds));
+        setup.Board.StreamTo(2);
+        setup.Time.Pass(10 * _hour);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops: true);
+    }
+
+    [Fact(DisplayName = "INV-099, INV-123: After days without a look, the monitor knows a recording that it saw for a moment")]
+    public async Task After_days_the_monitor_knows_a_recording_that_it_saw_for_a_moment()
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Restart();
+        setup.Time.Pass(100 * _hour);
+
+        await setup.StopAsync();
+
+        Assert.False(setup.Board.Streaming);
+        Assert.Single(setup.Library.List());
+    }
+
+    [Fact(DisplayName = "INV-070, INV-123: After a restart of the computer, a card that failed in our recording is known as such")]
+    public async Task After_a_restart_of_the_computer_a_failed_card_is_known()
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Board.LoseCard();
+        setup.Board.EndRecording();
+        setup.Time.Pass(_hour);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        await setup.PassAsync(_minute);
+
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+    }
+
+    // The counter of the board: 42 MHz, and 42,000 counts from one sample to the next.
+    [Theory(DisplayName = "INV-123: A starting stamp proves a stream only when the numbers of the board are exact enough")]
+    [InlineData(1_000, 0, 0, true)]
+    [InlineData(1_000, 8_400, 0, true)]
+    [InlineData(1_000, -8_400, 0, true)]
+    [InlineData(1_000, 8_401, 0, false)]
+    [InlineData(1_000, 21_000, 0, false)]
+    [InlineData(1_000, 42_000, 0, false)]
+    [InlineData(1_000, 42_000, 1, true)]
+    [InlineData(5_000_000_000, 0, 0, true)]
+    [InlineData(5_000_000_000, 42_000, 0, false)]
+    [InlineData(1_000, 0, 200, true)]
+    [InlineData(1_000, 0, 300, false)]
+    public void A_starting_stamp_needs_exact_numbers(long samples, int off, int spread, bool fits)
+    {
+        const uint PerSample = 42_000;
+        var earlier = new StreamClock(4_000_000_000, 5_000, 5_000, PerSample, 42_000_000);
+        var now = new StreamClock(
+            unchecked((uint)(4_000_000_000 + (samples * PerSample) + off)), 5_000 + samples, 5_000 + samples + spread, PerSample, 42_000_000);
+
+        Assert.Equal(fits, now.After(earlier) is not null);
+        Assert.Null((now with { PerSample = PerSample + 4 }).After(earlier));
+    }
+
+    [Fact(DisplayName = "INV-123: Each look that fits leaves fewer possible numbers of samples")]
+    public void Each_look_that_fits_leaves_fewer_possible_numbers()
+    {
+        // At the first look, 5,040 samples were right, and at the second one 65,010.
+        var first = new StreamClock(0, 5_000, 5_100, 42_000, 42_000_000);
+        var second = new StreamClock(unchecked((uint)((65_010L - 5_040) * 42_000)), 65_000, 65_120, 42_000, 42_000_000);
+
+        var known = second.After(first)!;
+
+        Assert.Equal((65_000, 65_070), (known.First, known.Last));
+    }
+
+    [Theory(DisplayName = "INV-099, INV-100, INV-123: Without a starting stamp the recording goes on after a restart of the computer, and the owner can stop it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Without_a_starting_stamp_the_owner_decides(bool isUsb)
+    {
+        await using var setup = await RecordingAsync(isUsb, TestSetup.Plan(collectEvery: null));
+        setup.Board.TellsStamps = false;
         await setup.PassAsync(_minute);
         setup.Time.RestartComputer();
         setup.Restart();
@@ -485,6 +594,8 @@ public class OwnStreamTests
     public async Task Three_early_ends_in_a_row_with_the_card_off_lead_around_the_card()
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        // With a starting stamp, the first end already proves that the card failed in our recording.
+        setup.Board.TellsStamps = false;
         for (var i = 0; i < 3; i++)
         {
             Assert.Equal(2, setup.Board.Interface);

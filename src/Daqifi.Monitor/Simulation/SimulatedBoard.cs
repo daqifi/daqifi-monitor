@@ -39,6 +39,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     private string _file = "default.bin";
     private DateTimeOffset _startedAt;
     private DateTimeOffset _endedAt;
+    private DateTimeOffset _bootedAt;
     private readonly List<(DateTimeOffset From, DateTimeOffset To)> _parts = [];
     private readonly List<string> _log = [];
     private DateTimeOffset? _partFrom;
@@ -51,6 +52,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
     public SimulatedBoard(TimeProvider? time = null, int port = 0)
     {
         _time = time ?? TimeProvider.System;
+        _bootedAt = _time.GetUtcNow() - TimeSpan.FromHours(1);
         _listener = new TcpListener(IPAddress.Loopback, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -164,6 +166,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>If set, the board loses its card so long after each start of a recording.</summary>
     public TimeSpan? CardLastsFor { get; set; }
 
+    /// <summary>Whether it tells where its stream is on its counter. An early build of 3.10.0 does not.</summary>
+    public bool TellsStamps { get; set; } = true;
+
     /// <summary>Whether the board counts the data that a card without a sound does not take.</summary>
     public bool CountsLoss { get; set; } = true;
 
@@ -254,7 +259,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
         lock (_lock)
         {
             Finish(losesPower: true);
-            (_startedAt, _endedAt, _largestFile) = (default, default, NoLargestFile);
+            (_startedAt, _endedAt, _largestFile, _bootedAt) = (default, default, NoLargestFile, _time.GetUtcNow());
             _parts.Clear();
             (_sdEnabled, _wifiPower) = (true, true);
             // On the cable, a real board comes back in standby. Without one it stays off, and this board makes it easier.
@@ -706,6 +711,7 @@ public sealed class SimulatedBoard : IAsyncDisposable
             EncoderDroppedSamples=0
             DioDroppedSamples=0
             MidStreamRefusals=0
+            {(TellsStamps ? $"TimerISRCalls={samples}" : "")}
             """).ReplaceLineEndings("\r\n") + "\r\n";
     }
 
@@ -821,6 +827,15 @@ public sealed class SimulatedBoard : IAsyncDisposable
             DeviceFwRev = "3.10.0",
             DeviceSn = SerialNumber,
         };
+        if (TellsStamps && _rate > 0)
+        {
+            // The counter runs from the start of the board, and no stream resets it. Here, up to 0.05 ms pass until it is read.
+            var samples = Rows(_startedAt, Streaming ? _time.GetUtcNow() : _endedAt);
+            var perSample = TimestampHz / (uint)_rate;
+            state.TimestampTicksPerSample = perSample;
+            state.MsgTimeStamp = unchecked((uint)((long)((_startedAt - _bootedAt).TotalSeconds * TimestampHz) + (samples * perSample) + (samples * 997 % 2100)));
+        }
+
         state.AnalogInPortRange.AddRange(Enumerable.Repeat(5f, 16));
         state.AnalogInIntScaleM.AddRange(Enumerable.Repeat(1f, 16));
         state.AnalogInCalM.AddRange(Enumerable.Repeat(1f, 16));

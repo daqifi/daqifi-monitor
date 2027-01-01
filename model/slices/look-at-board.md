@@ -13,7 +13,8 @@ Once a minute, the monitor asks the board how it is.
 ## Invariants
 
 - INV-005 — Send only questions while another program streams from the board. Never stop that stream.
-- INV-099 — Stop a stream only when all of this fits: the serial number of the board, the place where the stream goes, the mark that the monitor set before the start, the rate, and more samples than a stream could have that began after the monitor last saw the recording. Measure that time with the running time of the computer, never only with its clock. After a restart of the computer the proof is not possible. The same rule holds for each stop, for a collection, after a card failure and for the greeting over USB. Otherwise leave the stream alone.
+- INV-099 — Stop a stream only when all of this fits: the serial number of the board, the place where the stream goes, the mark that the monitor set before the start, the rate, samples that did not go back, and one of two proofs that no later stream can give. Either the starting stamp of the stream is that of the recording (INV-123), or it has more samples than a stream could have that began after the monitor last saw the recording. Measure that time with the running time of the computer, never only with its clock. The same rule holds for each stop, for a collection, after a card failure and for the greeting over USB. Otherwise leave the stream alone.
+- INV-123 — Compare starting stamps only by the numbers of the board, never by a clock of the computer. When the board does not tell them, or its answers leave a chance above 1 in 1,000 that another stream fits, they prove nothing.
 - INV-006 — Use only the questions that the board answers during a recording, so that a look never disturbs one.
 - INV-007 — Continue to look after any failure. No failure of one look ends the monitor.
 
@@ -25,9 +26,11 @@ Once a minute, the monitor asks the board how it is.
 | The app streams from the board | A minute passes, also when a collection is due | Store that the board is in use. Change nothing on it. |
 | Another program ended the recording and started one of its own | A look, a collection or a stop comes | Leave it alone, say so on the page and in an alert. Record again after it ends. |
 | The monitor or the network was off for ten hours, and the board recorded on | The next look comes | Know the recording by its mark and its samples, and go on. |
-| The computer restarted, and the board recorded on | The next look comes | Leave the stream alone and ask the owner. The recording goes on. |
+| The computer restarted, and the board recorded on | The next look comes | Know the recording by its starting stamp, and go on, whatever the clock of the computer says. |
+| The computer restarted, and another program replaced the recording meanwhile, with or without a stop | The next look comes | Leave the stream alone and ask the owner. |
+| The computer restarted, and the board does not tell its time stamps | The next look comes | Leave the stream alone and ask the owner. The recording goes on. |
 | The clock of the computer was set, forward or back | A look, a collection or a stop comes | Decide the same as with the right clock. |
-| The monitor saw a recording for one minute, and then nothing for days | The next look comes | Leave the stream alone and ask the owner. |
+| The monitor saw a recording for one minute, and then nothing for days | The next look comes | Know the recording by its starting stamp, and go on. Without time stamps, ask the owner. |
 | Another board has the address now, also between two connections of one start | A look, a start or a stop comes | Leave it alone and look for the own board. |
 | The board has no network for five hours | The network is back | Store its state again at the next look. |
 
@@ -37,9 +40,21 @@ The board does not tell the name of its file during a stream (firmware source, 3
 
 A program that sets no size leaves the mark there. So the mark alone proves nothing. The rate has to be the same too, because the samples of a faster stream could fit by chance. Another stream can only have begun after the monitor last saw its own. The board has to have more samples than such a stream could have by now, with 0.05% for the clocks. So each start keeps its connection for 5 seconds. No other program can start a stream then, and the recording is 5 seconds ahead of each later one.
 
-The clock of a computer can be wrong or be set. So the monitor measures the time since its last look with the running time of the computer, which nobody can set and which goes on during sleep. That holds only until the computer restarts. After a restart, the monitor can't tell its recording from one that another program began meanwhile, and the owner decides. A restart ends a recording that comes over USB from a board without a battery, so there is nothing to decide then. On Windows it also ends when the user who runs the monitor logs out. The service of the installer has no login, so an update does not end it.
+The clock of a computer can be wrong or be set. So the monitor measures the time since its last look with the running time of the computer, which nobody can set and which goes on during sleep. That holds only until the computer restarts. From then on only the starting stamp proves a recording. A restart ends a recording that comes over USB from a board without a battery, so there is nothing to decide then. On Windows it also ends when the user who runs the monitor logs out. The service of the installer has no login, so an update does not end it.
 
-The price: a recording that the monitor saw only for a short time can't prove itself after a long break. After 5 seconds this lasts for less than 3 hours, after one minute for about 1.5 days. Then the owner has to decide, although the recording is the monitor's own. The recording itself goes on.
+Without the starting stamp, a recording that the monitor saw only for a short time can't prove itself after a long break. After 5 seconds this lasts for less than 3 hours, after one minute for about 1.5 days. Then the owner has to decide, although the recording is the monitor's own. The recording itself goes on.
+
+### The starting stamp
+
+The board has a 32-bit counter that runs from its start at 42 MHz and begins again after about 102 seconds. No stream resets it. The timer that takes the samples has the same source. Each sample is therefore a fixed number of counts after the one before, and the board tells that number. `SYST:SYSInfoPB?` tells the count at the last sample, and `TimerISRCalls` in `SYST:STR:STATS?` how many samples the stream was due until then. The last count, less the counts of all those samples, is where the stream began. Each stream begins somewhere else, also one that another program starts without a stop. (Firmware source, 3.10.0.)
+
+At each look the monitor asks for the number of samples, the count, and the number of samples again. It keeps these values. At the next look, the counts between both have to be those of a whole number of samples that is possible by the numbers of samples. They can be off by 0.2 ms, for the time that the board needs to read its counter.
+
+The board goes on between the questions, so several numbers of samples are possible. Each makes it more likely that another stream fits by chance: 1 in 250,000 for one number at 42 MHz, and 1 in 1,000 for 255. With more than that the answers prove nothing. At 1,000 samples per second, that is a quarter of a second for both looks together. Each look that fits leaves fewer possible numbers for the next one. This chance matters only for a stream that also has the mark, the rate and enough samples.
+
+The event register of the board (`STATus:OPERation:EVENt?`) would be simpler, but it has a hole: a start without a stop before it leaves no event there, so a replaced recording would look like the monitor's own.
+
+The monitor can't ask for the count over the connection that carries the stream. So a recording straight to the computer has no starting stamp. An early build of 3.10.0 that refuses its state during a recording has none either. Both keep the proof by samples.
 
 A recording that began with version 0.2.11 or older has no mark. Stop it before the update, or with "Stop it anyway".
 
