@@ -84,6 +84,104 @@ public sealed class RecordingLibraryTests
         Assert.StartsWith("Relative Time (s)", table.ToString());
     }
 
+    [Theory(DisplayName = "INV-077, INV-089: The verdict about a recording says what is missing, and what nobody knows")]
+    [InlineData(100, 0, 100L, true, HealthState.Complete, null)]
+    [InlineData(100, 0, 110L, true, HealthState.Complete, null)]                       // one second at the end
+    [InlineData(100, 0, 111L, true, HealthState.Gaps, "11 of 111 samples are missing.")]
+    [InlineData(100, 1, 101L, true, HealthState.Gaps, "1 of 101 samples are missing.")]
+    [InlineData(100, 7, 127L, true, HealthState.Gaps, "27 of 127 samples are missing.")]  // 7 in the middle, 20 at the end
+    [InlineData(100, 7, null, true, HealthState.Gaps, "7 of 107 samples are missing.")]
+    [InlineData(100, 0, 500L, false, HealthState.Unknown, "Some of its files are still on the SD card.")]
+    [InlineData(100, 7, 500L, false, HealthState.Gaps, "7 of 107 samples are missing.")]
+    [InlineData(100, 0, null, true, HealthState.Unknown, "The board has no counters of it any more, so the monitor can't tell if the end is missing.")]
+    [InlineData(0, 0, 0L, true, HealthState.Unknown, "The board has no counters of it any more, so the monitor can't tell if the end is missing.")]
+    public async Task The_verdict_says_what_is_missing(int rows, int lost, long? counted, bool isWhole, HealthState state, string? text)
+    {
+        await using var setup = new TestSetup();
+        // At 10 Hz. The gap is in the middle.
+        var stamps = Enumerable.Range(1, rows).Select(row => (uint)((row + (row <= rows / 2 ? 0 : lost)) * 100));
+        await ReceiveAsync(setup.Library, "a.bin", stamps, counted);
+
+        Assert.Equal(new RecordingHealth(state, text), await setup.Library.CheckAsync("a.bin", isWhole, default));
+        Assert.Equal(new RecordingHealth(state, text), setup.Library.Find("a.bin")!.Health);
+    }
+
+    [Theory(DisplayName = "INV-027, INV-136: A later file begins at the time that the clock of the board gives it")]
+    [InlineData(1_000u, 1_000u)]
+    [InlineData(uint.MaxValue - 2_000, 1_000u)]    // the clock begins again inside of the first file
+    [InlineData(uint.MaxValue - 5_050, 1_000u)]    // and between two files
+    [InlineData(1_000u, 1_000_000_000u)]           // and every 4.3 s, which is less than one file
+    public async Task A_later_file_begins_at_the_time_of_the_board(uint stamp, uint ticksPerSecond)
+    {
+        await using var setup = new TestSetup();
+        var library = setup.Library;
+        // 50 samples in each of twelve files, at 10 Hz. Five are lost after the first file.
+        for (var part = 0; part < 12; part++)
+        {
+            var from = part * 50 + (part == 0 ? 0 : 5);
+            await ReceiveAsync(library, NameOf(part), Enumerable.Range(from, 50).Select(i => unchecked(stamp + (uint)i * (ticksPerSecond / 10))), ticksPerSecond: ticksPerSecond);
+        }
+
+        await library.PlacePartsAsync("log.bin", default);
+
+        for (var part = 1; part < 12; part++)
+        {
+            Assert.Equal(_start.AddSeconds(part * 5 + 0.5), library.Find(NameOf(part))!.SamplesFrom);
+        }
+    }
+
+    [Fact(DisplayName = "INV-027, INV-136: After a file that is not here, no later one gets a time")]
+    public async Task After_a_file_that_is_not_here_no_later_one_gets_a_time()
+    {
+        await using var setup = new TestSetup();
+        var library = setup.Library;
+        foreach (var part in (int[])[0, 1, 3, 4])
+        {
+            await ReceiveAsync(library, NameOf(part), Enumerable.Range(part * 50 + 1, 50).Select(i => (uint)i * 100));
+        }
+
+        await library.PlacePartsAsync("log.bin", default);
+
+        Assert.Equal(_start.AddSeconds(5), library.Find(NameOf(1))!.SamplesFrom);
+        Assert.Null(library.Find(NameOf(3))!.SamplesFrom);
+        Assert.Null(library.Find(NameOf(4))!.SamplesFrom);
+
+        // The missing file comes.
+        await ReceiveAsync(library, NameOf(2), Enumerable.Range(101, 50).Select(i => (uint)i * 100));
+        await library.CheckAsync("log.bin", isWhole: true, default);
+
+        Assert.Equal(_start.AddSeconds(20), library.Find(NameOf(4))!.SamplesFrom);
+    }
+
+    private static readonly DateTimeOffset _start = new(2026, 12, 31, 8, 0, 0, TimeSpan.FromHours(-7));
+
+    private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";
+
+    /// <summary>A file of samples at 10 Hz, after the message about the board that begins each file.</summary>
+    private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000)
+    {
+        using var file = new MemoryStream();
+        new DaqifiOutMessage { MsgTimeStamp = 77, TimestampFreq = ticksPerSecond, AnalogInPortNum = 16, AnalogInRes = 4096 }.WriteDelimitedTo(file);
+        foreach (var stamp in stamps)
+        {
+            new DaqifiOutMessage { MsgTimeStamp = stamp, AnalogInData = { 100 } }.WriteDelimitedTo(file);
+        }
+
+        var bytes = file.ToArray();
+        var info = new RecordingInfo
+        {
+            Name = name,
+            CardPath = name,
+            Recording = name.Split('-', '.')[0] + ".bin",
+            Size = bytes.Length,
+            Crc32 = CrcOf(bytes),
+            RateHz = 10,
+            Counted = counted,
+            StartedAt = name.Contains('-', StringComparison.Ordinal) ? null : _start,
+        };
+        await library.ReceiveAsync(info, new MemoryStream(bytes), default);
+    }
+
     [Fact(DisplayName = "INV-097: Two recordings that arrive at once under one name never mix")]
     public async Task Two_recordings_that_arrive_at_once_under_one_name_never_mix()
     {
