@@ -24,6 +24,9 @@ With a board on a USB cable, you need no network at all. The Windows installer a
 | The monitor | Your InfluxDB, for example TCP 8086 | Samples of finished recordings | A token. Encrypted with `https://` |
 | The monitor | The address for messages, for example at Slack, TCP 443 | Messages when something is wrong | Always encrypted, except to the same computer |
 | The monitor | Your server with the web version, TCP 443 | The page for anywhere | A key. Always encrypted, except to the same computer |
+| Your HTTPS proxy | TCP 8788 on that server | The web version behind the proxy | No encryption of its own. Let only the proxy reach it |
+
+The web version answers only its own server at first, on TCP 8788. Started with `--web --name`, it listens on that port on all IPv4 addresses of the server. Put a proxy with HTTPS in front of it, and close the port to everybody but that proxy.
 
 Prometheus and OPC UA are for the same computer at first. Choose "Other computers can reach it" to open the port for others, and open it in the firewall too. Both can only read: no command and no recording is behind these ports. The [guide for other programs](other-programs.md) has the steps.
 
@@ -33,6 +36,7 @@ Prometheus and OPC UA are for the same computer at first. Choose "Other computer
 - **Everybody in your Tailscale network** can do that too, after you ran `tailscale serve`, except for the address for messages and the ports for other programs. Those change only on the computer itself. [Limit the access](https://tailscale.com/kb/1018/acls) if other people are in that network.
 - **Everybody in the network of a board** can send commands to it, also without the monitor. The board has no password of its own. In a network with people you don't trust, put the boards into a separate WiFi that only the computer of the monitor can reach, or use the USB cable.
 - **The owner of the web version** sees the state and the recordings with a password. Nobody can control a board there.
+- **Everybody with a link that the owner shared** sees one recording of the web version and can download it as CSV, without a password. That ends when the link expires or the owner ends it. They don't get the original file and can't control a board.
 
 A board that isn't in your WiFi opens one of its own, and that one has no password at first.
 
