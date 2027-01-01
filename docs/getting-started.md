@@ -98,6 +98,22 @@ You can't change the address from another device. With version 0.4.0, on a compu
 | Mac | `DAQiFi Monitor` in your home folder | `~/Library/Logs/DAQiFi Monitor.log` |
 | Raspberry Pi and Linux | `/var/lib/daqifi-monitor` | `journalctl -u daqifi-monitor` |
 
+The recordings of the first board are in the folder `recordings` there, and those of each other board in `boards/2/recordings`, `boards/3/recordings` and so on.
+
+## Make room on the disk
+
+The monitor never deletes a recording. One input at 10 samples per second needs about 4 GB a year, and 8 inputs at 1,000 samples per second need about 2 GB a day. The form for a new recording shows the number for your choice. The monitor tells you when the room is enough for less than a day.
+
+To make room, move old recordings to another disk, or delete them. You don't have to stop the monitor.
+
+1. Open the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00.
+2. Move or delete all files that begin with this name, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
+3. The page shows the change within seconds.
+
+To see a moved recording on the page again, put all its files back. Without its `.info.json`, a recording is not on the page.
+
+If you use the web version, delete a recording on this computer first and then on the server. In the other order, the monitor sends it to the server again. Files on the SD card stay as they are.
+
 ## Update or remove it
 
 To update, install the newer file in the same way. A recording to the SD card goes on during the update.

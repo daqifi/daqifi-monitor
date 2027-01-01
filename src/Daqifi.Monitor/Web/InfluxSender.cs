@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
@@ -42,6 +43,12 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
 
     /// <summary>How long to wait if the database is busy and does not say for how long.</summary>
     public TimeSpan BusyWait { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How often the list of sent files is written while more files wait. With a year of files, a list after each one would be
+    /// gigabytes. What a loss of power takes from it is sent again, and that changes nothing in the database.
+    /// </summary>
+    public TimeSpan SaveEvery { get; init; } = TimeSpan.FromSeconds(10);
 
     public InfluxView View => _view;
 
@@ -111,7 +118,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
     /// <summary>Returns what keeps a file back that is not the fault of the database, or null.</summary>
     private async Task<string?> SendAllAsync(InfluxSettings settings, CancellationToken ct)
     {
-        var work = fleet.Stations.Select(s => (Station: s, Sent: ReadSent(s, settings), Files: new Queue<RecordingInfo>())).ToList();
+        var work = fleet.Stations.Select(s => (Station: s, Sent: ReadSent(s, settings).ToDictionary(f => f.Name), Files: new Queue<RecordingInfo>())).ToList();
         var unplaced = new List<string>();
         foreach (var (station, sent, files) in work)
         {
@@ -138,33 +145,54 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
         void Show() => _view = _view with
         {
             Waiting = work.Sum(w => w.Files.Count) + unread.Count,
-            Refused = [.. work.SelectMany(w => w.Sent.Files).Where(f => f.Problem is not null).Select(f => $"{f.Name}: {f.Problem}"), .. unplaced],
+            Refused = [.. work.SelectMany(w => w.Sent.Values).Where(f => f.Problem is not null).Select(f => $"{f.Name}: {f.Problem}"), .. unplaced],
         };
 
         Show();
-        for (var i = 0; i < work.Count; i++)
+        foreach (var (station, sent, files) in work)
         {
-            while (work[i].Files.TryPeek(out var file))
+            var isSaved = true;
+            var saved = Stopwatch.StartNew();
+            void Save()
             {
-                var (station, sent, files) = work[i];
-                string? problem;
-                try
-                {
-                    problem = await SendAsync(settings, station, file, ct);
-                }
-                catch (FileBusyException)
-                {
-                    files.Dequeue();
-                    unread.Add(file.Name);
-                    continue;
-                }
+                PrivateFile.Write(SentPath(station), new SentFiles(settings.Target, [.. sent.Values]));
+                isSaved = true;
+                saved.Restart();
+            }
 
-                sent = sent with { Files = [.. sent.Files.Where(f => f.Name != file.Name), new SentFile(file.Name, file.Size, file.Crc32, problem)] };
-                PrivateFile.Write(SentPath(station), sent);
-                files.Dequeue();
-                work[i] = (station, sent, files);
-                _view = _view with { Problem = null };
-                Show();
+            try
+            {
+                while (files.TryPeek(out var file))
+                {
+                    try
+                    {
+                        sent[file.Name] = new SentFile(file.Name, file.Size, file.Crc32, await SendAsync(settings, station, file, ct));
+                    }
+                    catch (FileBusyException)
+                    {
+                        files.Dequeue();
+                        unread.Add(file.Name);
+                        continue;
+                    }
+
+                    files.Dequeue();
+                    isSaved = false;
+                    if (files.Count == 0 || saved.Elapsed >= SaveEvery)
+                    {
+                        Save();
+                    }
+
+                    _view = _view with { Problem = null };
+                    Show();
+                }
+            }
+            finally
+            {
+                // The database can go away, or the program can stop, before the next time.
+                if (!isSaved)
+                {
+                    Save();
+                }
             }
         }
 
@@ -172,9 +200,9 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
     }
 
     /// <summary>A recording goes there after its check, like to the web version. A file of another program has none.</summary>
-    private static bool IsDue(RecordingInfo file, Station station, InfluxSettings settings, SentFiles sent) =>
+    private static bool IsDue(RecordingInfo file, Station station, InfluxSettings settings, Dictionary<string, SentFile> sent) =>
         (file.Recording is null || file.Health is not null)
-        && !sent.Files.Any(s => s.Is(file))
+        && !(sent.TryGetValue(file.Name, out var known) && known.Is(file))
         && (settings.From is not { } from || ArrivedAt(file, station) >= from);
 
     /// <summary>A live recording arrives until its last sample, and not when it began.</summary>
@@ -183,13 +211,14 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
 
     private static string SentPath(Station station) => Path.Combine(station.Folder, "influx-sent.json");
 
-    private static SentFiles ReadSent(Station station, InfluxSettings settings)
+    private static IEnumerable<SentFile> ReadSent(Station station, InfluxSettings settings)
     {
         try
         {
             if (PrivateFile.Read<SentFiles>(SentPath(station)) is { Files: not null } sent && sent.Target == settings.Target)
             {
-                return sent;
+                // A file that somebody changed by hand can have an entry without a name. Only that recording is sent again.
+                return sent.Files.Where(f => f is { Name: not null }).DistinctBy(f => f.Name);
             }
         }
         catch (JsonException)
@@ -197,7 +226,7 @@ public sealed class InfluxSender(string path, Fleet fleet, ILogger<InfluxSender>
             // A second sending changes nothing in the database.
         }
 
-        return new SentFiles(settings.Target, []);
+        return [];
     }
 
     /// <summary>Returns why the database does not take some of the file. If the trouble is not in the file, it throws.</summary>
