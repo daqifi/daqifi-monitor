@@ -92,6 +92,13 @@ public sealed record BoardScaling(
         PortRange = Range,
         InternalScaleM = InternalM,
     };
+
+    /// <summary>The voltage for a raw number, by the rule of Daqifi.Core for a file. Null: the board did not tell its full scale.</summary>
+    public double? ToVolts(int input, int raw)
+    {
+        double Of(double[]? values, double other) => input < values?.Length ? values[input] : other;
+        return FullScale == 0 ? null : (raw / (double)FullScale * Of(Range, 1) * Of(CalM, 1) * Of(InternalM, 1)) + Of(CalB, 0);
+    }
 }
 
 public sealed record PreviewSeries(string Name, double?[] Low, double?[] High);

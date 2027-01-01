@@ -4,6 +4,9 @@ using Google.Protobuf;
 
 namespace Daqifi.Monitor.Recordings;
 
+/// <summary>The last sample of a recording that comes straight here, in the raw numbers of the board.</summary>
+public sealed record LastSample(DateTimeOffset At, IReadOnlyList<int> Analog, ReadOnlyMemory<byte> Digital);
+
 /// <summary>
 /// A recording that the board sends here while it measures, for a card that can't take it. The file has the same
 /// form as one from the card. It keeps the connection for as long as it runs.
@@ -23,10 +26,12 @@ public sealed class LiveRecording
     private readonly Func<Moment> _now;
     private long _rows = 1;
     private volatile Moment _lastRow;
+    private volatile LastSample _last;
 
-    private LiveRecording(BoardSession session, FileStream file, Func<Moment> now)
+    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, Func<Moment> now)
     {
         (_session, _file, _now, _lastRow) = (session, file, now, now());
+        _last = SampleOf(first);
         _reading = Task.Run(ReadAsync);
     }
 
@@ -34,6 +39,8 @@ public sealed class LiveRecording
 
     /// <summary>When the last sample came. No other stream of the board can have begun before that.</summary>
     public Moment LastRow => _lastRow;
+
+    public LastSample Last => _last;
 
     public bool HasEnded => _reading.IsCompleted;
 
@@ -53,12 +60,12 @@ public sealed class LiveRecording
             await new Board(session) { BusyRetryDelay = busyWait }.StartStreamAsync(request, isUsb, ct);
 
             // The board begins with samples or with an error. The first byte of a sample is its length.
-            var first = await ReadFrameAsync(session, ct);
+            var (first, sample) = await ReadFrameAsync(session, ct);
             file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 14);
             HeaderOf(request, board).WriteDelimitedTo(file);
             await file.WriteAsync(first, ct);
             await file.FlushAsync(ct);
-            return new LiveRecording(session, file, now) { LastWait = lastWait };
+            return new LiveRecording(session, file, sample, now) { LastWait = lastWait };
         }
         catch
         {
@@ -101,9 +108,11 @@ public sealed class LiveRecording
             var flushedAt = Environment.TickCount64;
             while (true)
             {
-                await _file.WriteAsync(await ReadFrameAsync(_session, _end.Token));
+                var (frame, sample) = await ReadFrameAsync(_session, _end.Token);
+                await _file.WriteAsync(frame);
                 Interlocked.Increment(ref _rows);
                 _lastRow = _now();
+                _last = SampleOf(sample);
 
                 // So that a stop of the computer loses seconds, not hours.
                 if (Environment.TickCount64 - flushedAt > 5000)
@@ -137,7 +146,7 @@ public sealed class LiveRecording
     }
 
     /// <summary>One sample with its length in front, as it is in a file of the card.</summary>
-    private static async Task<byte[]> ReadFrameAsync(BoardSession session, CancellationToken ct)
+    private static async Task<(byte[] Frame, DaqifiOutMessage Sample)> ReadFrameAsync(BoardSession session, CancellationToken ct)
     {
         while (true)
         {
@@ -189,10 +198,12 @@ public sealed class LiveRecording
             // The board can also send its state in between.
             if (message.MsgTimeStamp != 0 && (message.AnalogInData.Count > 0 || message.AnalogInDataFloat.Count > 0 || message.DigitalData.Length > 0))
             {
-                return frame;
+                return (frame, message);
             }
         }
     }
+
+    private LastSample SampleOf(DaqifiOutMessage message) => new(_lastRow.At, message.AnalogInData, message.DigitalData.Memory);
 
     /// <summary>What the board writes at the start of a file on its card. Without the serial number.</summary>
     private static DaqifiOutMessage HeaderOf(RecordingRequest request, BoardStatus board)
