@@ -98,12 +98,13 @@ public static class WebApp
 
     private static void MapBoard(IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/state", (HttpContext context) => Station(context) is { } station
+        app.MapGet("/api/state", (HttpContext context) => Station(context) is { } station && station.Library.Look() is var list
             ? Results.Ok(new
             {
                 station.Desk.State.Monitor,
                 Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
-                Recordings = station.Library.List().Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
+                RecordingsMark = list.Mark,
+                Recordings = MonitorApp.HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
                 Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),
             })
             : Results.NotFound());

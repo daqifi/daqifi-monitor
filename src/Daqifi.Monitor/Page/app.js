@@ -65,7 +65,8 @@ async function refresh() {
     let answer = await fetch('api/fleet');
     const boards = answer.ok ? await answer.json() : [];
     const board = Number(address ?? shown ?? boards[0]?.id);
-    if (answer.ok) answer = await fetch(`at/${board}/api/state`);
+    const before = shown === board ? state : null;
+    if (answer.ok) answer = await fetch(`at/${board}/api/state`, { headers: before?.recordingsMark ? { 'X-DAQiFi-Recordings': before.recordingsMark } : {} });
     if (answer.status === 404) {
       // Another page has removed this board. The next one must not take its place without a word.
       if (address !== chosenBoard()) return;
@@ -87,6 +88,8 @@ async function refresh() {
     }
     if (!answer.ok) throw new Error();
     const news = await answer.json();
+    // The monitor leaves out a list that the page has already.
+    news.recordings ??= before.recordings;
     // The owner can have chosen another board since the question.
     if (address !== chosenBoard()) return;
     [state, fleet, shown] = [news, boards, board];
@@ -137,10 +140,11 @@ function render() {
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button')) button.disabled = busy > 0 || lost;
 }
 
-const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && b.cardTrouble));
+const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || (b.plan && (b.cardTrouble || b.roomTrouble)));
 const doing = b => b.isSilent ? 'The monitor is silent' : b.problem ? `No contact${b.lastSeenAt ? ` since ${when(b.lastSeenAt).replace(/^[TY]/, c => c.toLowerCase())}` : ''}`
   : b.isInDoubt ? 'In use, perhaps by another program'
     : b.plan && b.cardTrouble ? 'The SD card is in trouble'
+    : b.plan && b.roomTrouble ? 'The disk of the computer is nearly full'
       : b.activity ? b.activity.text
         : b.plan ? ['Recording', b.plan.label].filter(Boolean).join(' · ')
           : b.isRecording ? 'Recording, started by another program' : b.streamsElsewhere ? 'In use by another program'
@@ -222,6 +226,7 @@ function renderBoard(m) {
       ? `The samples come straight to the computer. The card gets its next try ${when(trouble.detourUntil)}.`
       : 'The monitor started a new file on the card.'} Data is missing.`
     : null);
+  say('room-problem', m.plan && m.roomTrouble);
 
   $('activity').hidden = !m.activity;
   if (m.activity) {

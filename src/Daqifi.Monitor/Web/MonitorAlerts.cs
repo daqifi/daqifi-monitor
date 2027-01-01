@@ -34,8 +34,9 @@ public sealed class MonitorAlerts
     public Task WatchAsync(CancellationToken ct)
     {
         var view = _engine.View();
+        var now = _time.GetUtcNow();
         return _alarms.WatchAsync(
-            Trouble.WithRecording(view, _states.Recording.Since, _time.GetUtcNow()), Trouble.WithCard(view), isStopped: view.Plan is null, ct);
+            Trouble.WithRecording(view, _states.Recording.Since, now), Trouble.WithCard(view), Trouble.WithRoom(view, _states.Room.Since, now), isStopped: view.Plan is null, ct);
     }
 
     /// <summary>Asks for the address, tries it with a message, and keeps it.</summary>
