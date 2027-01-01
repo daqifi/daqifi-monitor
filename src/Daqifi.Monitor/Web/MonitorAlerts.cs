@@ -30,7 +30,7 @@ public sealed class MonitorAlerts
     }
 
     /// <summary>The trouble that the owner was told of and that is not over, or null.</summary>
-    public string? Told => _states.Recording.Alerted ?? _states.Card.Alerted;
+    public string? Told => _states.Recording.Alerted ?? _states.Card.Alerted ?? _states.Room.Alerted;
 
     public static string SettingsPath(MonitorOptions options) => Path.Combine(options.Folder, "alerts.json");
 
