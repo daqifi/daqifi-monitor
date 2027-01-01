@@ -84,31 +84,15 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>After this time without a sample, the last one is no value of this moment.</summary>
     private static readonly TimeSpan _valuesLast = TimeSpan.FromSeconds(10);
 
-    private const int UsbInterface = 0;
-    private const int WifiInterface = 1;
-    private const int CardInterface = 2;
-
     private const string Stopped = "Recording stopped.";
     private const string CableHelps = "Over a USB cable, a board can give files that it refuses over WiFi.";
     private const string InDoubt = "The board streams, and nothing proves that it is the recording of the monitor. It can be another program, so the monitor leaves it alone.";
-
-    /// <summary>
-    /// How much the clocks of the board and of the computer may differ. Up to 1,000 Hz, the timer of the board adds less
-    /// than 0.0001: it counts at 10.5 MHz.
-    /// </summary>
-    private const double ClockError = 0.0005;
 
     /// <summary>The slowest recording writes a sector of 512 bytes after some looks, so less than this tells nothing.</summary>
     private const long EnoughToWrite = 4096;
 
     /// <summary>For so long the card has to take all data until its trouble is over.</summary>
     private static readonly TimeSpan _proof = TimeSpan.FromMinutes(30);
-
-    /// <summary>How late the answer with the samples of a stream may come. The greeting over USB can take some seconds.</summary>
-    private static readonly TimeSpan _slack = TimeSpan.FromSeconds(10);
-
-    /// <summary>A clock that Linux calls synchronized is off by less than this.</summary>
-    private static readonly TimeSpan _syncedWithin = TimeSpan.FromSeconds(16);
 
     /// <summary>For so long a start keeps its connection, until the recording is older than each later stream can be.</summary>
     private static readonly TimeSpan _headStart = TimeSpan.FromSeconds(5);
@@ -673,10 +657,8 @@ public sealed class MonitorEngine : IDisposable
     }
 
     /// <summary>
-    /// The one decision whether a stream is the recording that the monitor started last. The board does not tell the name
-    /// of its file during a stream. So the board has to be the same one, the stream has to go where ours went, the mark and
-    /// the rate of our start have to be on the board. Then either the stream began at the same place on the counter of the board,
-    /// or it has more samples than a stream could have that began after the monitor last saw ours. In all other cases the owner decides.
+    /// The one place that decides whether a stream is the recording that the monitor started last, and keeps what it saw of it.
+    /// The proof is in <see cref="StreamProof"/>.
     /// </summary>
     /// <param name="askedAt">When the question for the samples went out, or before that.</param>
     private bool Owns(StreamFacts facts, Moment askedAt)
@@ -697,69 +679,21 @@ public sealed class MonitorEngine : IDisposable
             return true;
         }
 
-        if (current.Mark is null || facts is not { Mark: { } mark, RateHz: { } rate, Interface: { } target, Counters: { } counters })
+        var verdict = StreamProof.Judge(current, facts, Now());
+        if (verdict.Doubt is { } doubt)
         {
-            return IsUnproven(
-                current.Mark is null ? "a later stream has replaced it"
-                : $"the board did not tell {(facts.Interface is null ? "where it streams" : facts.Mark is null ? "the largest file" : facts.RateHz is null ? "the rate" : "the counters")}. {facts.Refusal}");
-        }
-
-        // When the board loses its card, it goes on over USB, to nobody. Then this same stream has written to the card.
-        var isAround = target == UsbInterface && current.Interface == CardInterface && counters is not { WrittenBytes: <= 0, WriteErrors: <= 0 };
-        // The samples that came here can be one more than the board counts.
-        if (mark != current.Mark || rate != current.RateHz || (target != current.Interface && !isAround) || counters.Samples + 1 < current.SeenSamples)
-        {
-            return IsReplaced(string.Create(
-                CultureInfo.InvariantCulture,
-                $"mark {mark} for {current.Mark}, rate {rate} for {current.RateHz}, target {target} for {current.Interface}, {counters.Samples} samples after {current.SeenSamples}"));
-        }
-
-        if (current is not { SeenSamples: { } seen, Seen: { } seenAt })
-        {
-            return IsUnproven("its samples were not seen after the start");
-        }
-
-        // A program that sets no largest file leaves our mark there. So the stream has to have begun where ours did, or it must
-        // have more samples than one that began after the last look. Lost samples don't count here: the board can count one in two places.
-        var clock = SameStart(current, facts.Clock, seenAt);
-        if (Now().Since(seenAt) is var (least, most))
-        {
-            var numbers = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{counters.Samples} samples and {counters.LostSamples} lost, after {seen} samples {least.TotalSeconds:0.0} to {most.TotalSeconds:0.0} seconds before");
-            double Samples(TimeSpan time) => time.TotalSeconds * current.RateHz;
-            var error = Samples(most) * ClockError;
-            var slack = Samples(_slack) + error;
-            var isAhead = counters.Samples - seen - Samples(most) > slack;
-            var isBehind = counters.Samples + counters.LostSamples - seen - Samples(least) < -slack;
-            if (isAhead || isBehind)
+            IsUnproven(doubt);
+            if (verdict.IsReplaced)
             {
-                return IsReplaced(numbers);
+                // Later its samples could fit by chance.
+                Change(s => s with { Current = s.Current! with { Mark = null } });
             }
 
-            if (clock is null && counters.Samples <= MostSamples(most, current.RateHz))
-            {
-                return IsUnproven(numbers);
-            }
-        }
-        else if (clock is null)
-        {
-            // After a restart of the computer, only its clock tells how long that took. A wrong one can be right at a later look.
-            return IsUnproven(!current.GoesOnAfterRestart
-                ? "the computer restarted, and the owner has not allowed to go on alone then"
-                : "the computer restarted, and the starting stamp does not prove it together with a clock that follows a time server");
-        }
-
-        Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock } });
-        return true;
-
-        // Another stream, so ours has ended. Later its samples could fit by chance.
-        bool IsReplaced(string reason)
-        {
-            IsUnproven(reason);
-            Change(s => s with { Current = s.Current! with { Mark = null } });
             return false;
         }
+
+        Change(s => s with { Current = s.Current! with { SeenSamples = facts.Counters!.Samples, Seen = askedAt, Clock = verdict.Clock } });
+        return true;
 
         // Once for each doubt, so that it does not fill the log.
         bool IsUnproven(string reason)
@@ -771,38 +705,6 @@ public sealed class MonitorEngine : IDisposable
 
             return false;
         }
-    }
-
-    /// <summary>
-    /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
-    /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
-    /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when the owner allowed it, and when it
-    /// followed a time server at both looks. Then that time is off by 32 s at most.
-    /// </summary>
-    private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
-    {
-        if (file.Clock is not { } earlier || now?.After(earlier) is not { } clock)
-        {
-            return null;
-        }
-
-        var moment = Now();
-        var clocks = TimeSpan.Zero;
-        if (moment.Since(seenAt)?.Most is not { } passed)
-        {
-            clocks = 2 * _syncedWithin;
-            if (!file.GoesOnAfterRestart || !moment.IsSynced || !seenAt.IsSynced)
-            {
-                return null;
-            }
-
-            passed = moment.At - seenAt.At;
-        }
-
-        // All errors can come together and make the other stream look right. So they count twice: in what we accept, and in what it shows.
-        var error = _slack + (passed * ClockError);
-        var canBeOff = (2 * error) + clocks + TimeSpan.FromSeconds(StreamClock.MostSeconds);
-        return passed >= TimeSpan.Zero && canBeOff < clock.Turn && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
     }
 
     /// <summary>The counters of a stream in doubt can be those of another program, so they tell nothing about our file.</summary>
@@ -854,20 +756,14 @@ public sealed class MonitorEngine : IDisposable
     /// </summary>
     private async Task<StreamCounters?> OwnCountersAsync(Board board, StartedFile file, CancellationToken ct)
     {
-        if (file is not { Mark: { } mark, SeenSamples: { } seen, Seen: { } seenAt })
+        if (file is not { Mark: not null, SeenSamples: not null, Seen: not null })
         {
             return null;
         }
 
         var facts = await board.GetStreamFactsAsync(null, ct);
-        return facts.Mark == mark && facts.RateHz == file.RateHz && facts.Counters is { } counters && counters.Samples + 1 >= seen
-            && Now().Since(seenAt) is var (_, most) && counters.Samples > MostSamples(most, file.RateHz)
-            ? counters
-            : null;
+        return StreamProof.CountsAreOf(file, facts, Now()) ? facts.Counters : null;
     }
-
-    /// <summary>What a stream can have at most that began after the last look at ours.</summary>
-    private static double MostSamples(TimeSpan time, int rate) => (time.TotalSeconds * rate * (1 + ClockError)) + 1;
 
     /// <summary>
     /// Compares the counters with those of the last look. The board goes on sampling when its card takes nothing, so
@@ -1007,7 +903,7 @@ public sealed class MonitorEngine : IDisposable
             // Before the start, so that a stream without its reader is known as ours.
             var file = new StartedFile(name, now, plan.Label)
             {
-                RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? UsbInterface : WifiInterface,
+                RateHz = plan.RateHz, IsLive = true, Mark = Board.NewMark(), Interface = IsUsb ? StreamTarget.Usb : StreamTarget.Wifi,
             };
             string path;
             try
@@ -1519,7 +1415,7 @@ public sealed class MonitorEngine : IDisposable
         // Before the start: if the connection ends right after it, the file is still known.
         var file = new StartedFile(name, now, plan.Label)
         {
-            RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = CardInterface, GoesOnAfterRestart = plan.GoesOnAfterRestart,
+            RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
         };
         Change(s => s with { Current = file });
         try
