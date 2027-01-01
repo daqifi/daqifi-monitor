@@ -295,22 +295,9 @@ public sealed class ValuesTests : IAsyncLifetime
         Assert.Fail("It did not happen.");
     }
 
-    /// <summary>Below the ports that a system gives out by itself. Otherwise the board of another test can get this one in between.</summary>
     internal static int FreePort()
     {
-        while (true)
-        {
-            var port = Random.Shared.Next(20_000, 32_000);
-            using var listener = new TcpListener(IPAddress.Loopback, port);
-            try
-            {
-                listener.Start();
-                return port;
-            }
-            catch (SocketException)
-            {
-                // Another program has it.
-            }
-        }
+        using var listener = SimulatedBoard.ListenOnFreePort();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 }
