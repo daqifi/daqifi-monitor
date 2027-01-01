@@ -32,6 +32,7 @@ public sealed class LiveRecording
     {
         (_session, _file, _now, _lastRow) = (session, file, now, now());
         _last = SampleOf(first);
+        FirstRow = _last.At;
         _reading = Task.Run(ReadAsync);
     }
 
@@ -39,6 +40,9 @@ public sealed class LiveRecording
 
     /// <summary>When the last sample came. No other stream of the board can have begun before that.</summary>
     public Moment LastRow => _lastRow;
+
+    /// <summary>When the first sample came.</summary>
+    public DateTimeOffset FirstRow { get; }
 
     public LastSample Last => _last;
 

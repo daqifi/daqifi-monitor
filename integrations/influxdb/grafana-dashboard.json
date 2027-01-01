@@ -1,0 +1,189 @@
+{
+  "uid": "daqifi-recordings",
+  "title": "DAQiFi recordings",
+  "description": "Every sample of the finished recordings that DAQiFi Monitor sends to InfluxDB.",
+  "tags": [
+    "daqifi"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "source",
+        "label": "InfluxDB",
+        "type": "datasource",
+        "query": "influxdb",
+        "refresh": 1
+      },
+      {
+        "name": "bucket",
+        "label": "Bucket",
+        "type": "query",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "${source}"
+        },
+        "refresh": 1,
+        "sort": 1,
+        "query": {
+          "query": "buckets() |> filter(fn: (r) => r.name !~ /^_/) |> rename(columns: {name: \"_value\"}) |> keep(columns: [\"_value\"])",
+          "refId": "bucket"
+        }
+      },
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "influxdb",
+          "uid": "${source}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "query": {
+          "query": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"${bucket}\", tag: \"board\", predicate: (r) => r._measurement == \"daqifi\", start: v.timeRangeStart)",
+          "refId": "board"
+        },
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Voltages",
+      "description": "Each point is the mean of its time slot. Zoom in to see each sample. A pause of more than 15 minutes is a gap in the line.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${source}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "displayName": "${__field.labels.board} ${__field.labels.input}",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "insertNulls": 900000
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${source}"
+          },
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^AI/ and contains(value: r.board, set: ${board:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Digital inputs",
+      "description": "High if the input was high at any moment of the time slot.",
+      "type": "state-timeline",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${source}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 24,
+        "h": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "displayName": "${__field.labels.board} ${__field.labels.input}",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8a8f98",
+                "value": null
+              },
+              {
+                "color": "#3987e5",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "low"
+                },
+                "1": {
+                  "text": "high"
+                }
+              }
+            }
+          ],
+          "custom": {
+            "insertNulls": 900000
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${source}"
+          },
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"daqifi\" and r._field =~ /^DIO/ and contains(value: r.board, set: ${board:json}))\n  |> map(fn: (r) => ({r with _value: if r._value then 1 else 0}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> duplicate(column: \"_field\", as: \"input\")\n  |> keep(columns: [\"_time\", \"_value\", \"input\", \"board\"])\n  |> group(columns: [\"board\", \"input\"])"
+        }
+      ],
+      "options": {
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    }
+  ]
+}

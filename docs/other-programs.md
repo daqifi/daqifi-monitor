@@ -1,6 +1,13 @@
 # Show your boards in other programs
 
-The monitor can give the state of your boards, and some of their values, to other programs. This is off until you turn it on. No program can change anything through it.
+The monitor can give the state of your boards and their values to other programs. This is off until you turn it on. No program can change anything through it.
+
+| You want | Use |
+| --- | --- |
+| See how your boards are now, and get an alert | [Prometheus](#grafana-and-prometheus) |
+| Keep every sample in a database and draw it, also from the SD card | [InfluxDB](#influxdb) |
+
+You can use both at once.
 
 ## Which values come when
 
@@ -19,7 +26,7 @@ A recording without the card stops when the connection does. So use the card for
 
 ![The dashboard in Grafana: the state of a board over time, and the voltages of three inputs](../.github/images/grafana.webp)
 
-Prometheus keeps only what it reads at that moment. So it gets the voltages of a recording to this computer, but not those of a file that comes later from the SD card. At 15 seconds between two readings, it does not get each sample either. All samples are in the recording itself.
+Prometheus keeps only what it reads at that moment. So it gets the voltages of a recording to this computer, but not those of a file that comes later from the SD card. At 15 seconds between two readings, it does not get each sample either. For all samples, use [InfluxDB](#influxdb).
 
 1. On the computer of the monitor, open <http://localhost:8787>, open "Values for Grafana and Prometheus" and choose "Turn on". The page shows a token once. Copy it.
 2. Save the token in a file with the name `daqifi-token`, beside the `prometheus.yml` of your Prometheus. The file must have nothing else in it.
@@ -52,3 +59,34 @@ Each value has the number of the board in `id` and its name in `board`. A value 
 | `daqifi_digital_input` | 0 or 1 for each digital input, with `input` as `DIO0`. Live recordings only. |
 
 To get an alert from Grafana when a board should record and does not, use this rule: `daqifi_recording_wanted == 1 unless daqifi_recording_running == 1`. The monitor can also [send you a message](getting-started.md#5-get-a-message-when-something-is-wrong) by itself.
+
+## InfluxDB
+
+[InfluxDB](https://www.influxdata.com) is a database for values over time. The monitor sends every sample of a recording there after its file is on your computer and checked. So a recording to the SD card arrives as often as you collect it, at the earliest every 5 minutes, and a recording to this computer arrives after its end. Each sample has the time at which the board measured it. A break of the network loses nothing: the monitor tries again every minute.
+
+You need the address of InfluxDB, an organization, a bucket, and an API token that may write to this bucket. The token needs no other right.
+
+1. On the computer of the monitor, run the [command for your computer](getting-started.md#5-get-a-message-when-something-is-wrong), but with `--influx` in place of `--alerts`.
+2. Answer its questions. It asks InfluxDB at once whether the token works, and keeps nothing if it does not. It also asks whether to send the recordings that are on the computer already.
+3. In Grafana, add InfluxDB as a data source, with the query language Flux and a token that may read the bucket. Then choose "New", "Import", and give it [this dashboard](../integrations/influxdb/grafana-dashboard.json).
+
+![The dashboard in Grafana: the voltages of three inputs from two files of the SD card](../.github/images/influxdb.webp)
+
+The page of the monitor shows how many files it still has to send, and names a file that InfluxDB refuses. InfluxDB refuses, for example, samples that are older than the bucket keeps them.
+
+To stop, run the command again and leave the address empty. What is in the database stays there. If you choose another address or bucket, the monitor sends the recordings there from the beginning, or only new ones, as you answer.
+
+### The points
+
+| Part | Value |
+| --- | --- |
+| Measurement | `daqifi` |
+| Tags | `board`, the name of the board, and `id`, its number in this monitor |
+| Fields | `AI0` and so on in volts, `DIO0` and so on as true or false |
+| Time | In nanoseconds, in UTC |
+
+If two monitors send to one bucket, give their boards different names. Otherwise samples with the same time replace each other.
+
+A day of 16 inputs at 100 samples a second is 138 million values. Look at the limits of your InfluxDB before you send a fast recording. InfluxDB Cloud takes only so much in five minutes, and the monitor then waits as long as it is told.
+
+This was tested with InfluxDB 2. InfluxDB 3 has the same way to write, but the dashboard needs Flux, which InfluxDB 3 Core does not have.
