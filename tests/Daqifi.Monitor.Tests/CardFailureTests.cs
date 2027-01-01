@@ -61,6 +61,61 @@ public sealed class CardFailureTests
         Assert.Contains(setup.Library.List(), r => r is { IsLive: false, Health.State: HealthState.Gaps });
     }
 
+    [Theory(DisplayName = "INV-069: A card has failed when it loses data at three looks in a row, and not before")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_card_has_failed_when_it_loses_data_at_three_looks_in_a_row(bool countsLoss)
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        // Without the count, the write errors are the only sign.
+        setup.Board.CountsLoss = countsLoss;
+        await setup.PassMinutesAsync(5);
+
+        for (var i = 0; i < 2; i++)
+        {
+            await LoseAsync(looks: 2);
+            await setup.PassMinutesAsync(1);
+        }
+
+        Assert.Null(setup.Engine.View().CardTrouble);
+        Assert.Single(setup.Engine.View().Events, e => e.Text.Contains("This recording has gaps"));
+        await LoseAsync(looks: 3);
+        Assert.Contains("loses data", setup.Engine.View().CardTrouble!.Text);
+
+        async Task LoseAsync(int looks)
+        {
+            for (var i = 0; i < looks; i++)
+            {
+                setup.Board.FailWrite(TimeSpan.FromSeconds(5));
+                await setup.PassMinutesAsync(1);
+            }
+        }
+    }
+
+    [Theory(DisplayName = "INV-074: The trouble of a card is over after 30 minutes in which it took all data")]
+    [InlineData(0)]
+    [InlineData(20)]
+    public async Task The_trouble_of_a_card_is_over_after_30_good_minutes(int minutesToALoss)
+    {
+        await using var setup = await RecordingAsync(isUsb: true);
+        await setup.PassMinutesAsync(5);
+        setup.Board.LoseCard();
+        await setup.PassMinutesAsync(1);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+
+        if (minutesToALoss > 0)
+        {
+            await setup.PassMinutesAsync(minutesToALoss);
+            setup.Board.FailWrite(TimeSpan.FromSeconds(5));
+            await setup.PassMinutesAsync(1);
+        }
+
+        await setup.PassMinutesAsync(29);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+        await setup.PassMinutesAsync(2);
+        Assert.Null(setup.Engine.View().CardTrouble);
+    }
+
     [Fact(DisplayName = "INV-069: A slow recording that writes seldom is no trouble")]
     public async Task A_slow_recording_that_writes_seldom_is_no_trouble()
     {
