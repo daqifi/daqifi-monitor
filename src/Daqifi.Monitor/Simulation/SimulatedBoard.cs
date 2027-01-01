@@ -751,13 +751,12 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         {
             var first = Rows(_startedAt, from);
             var content = Rows(_startedAt, to) == first ? [] : Record(_startedAt, first, Rows(_startedAt, to), _mask, _rate, _digital);
-            for (long at = 0; at == 0 || at < content.Length; at += SplitsAt)
+            foreach (var file in Split(content))
             {
                 var path = "DAQiFi/" + folder + (number == 0
                     ? _file
                     : _file.Replace(".bin", string.Create(CultureInfo.InvariantCulture, $"-{number}.bin"), StringComparison.Ordinal));
                 number++;
-                var file = content[(int)at..(int)Math.Min(content.Length, at + SplitsAt)];
                 _files[path] = file;
                 note.Add(string.Create(CultureInfo.InvariantCulture, $"{path},{file.Length},0x{System.IO.Hashing.Crc32.HashToUInt32(file):X8}\n"));
             }
@@ -768,6 +767,29 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             _files["DAQiFi/" + _file + ".mfst"] = Encoding.ASCII.GetBytes(string.Concat(note.Take(note.Count - (losesPower ? 1 : 0))));
         }
     }
+
+    /// <summary>A real board ends a file after a whole sample that passes the limit. Each file begins with the message about the board.</summary>
+    private IEnumerable<byte[]> Split(byte[] content)
+    {
+        var header = content.Length == 0 ? 0 : EndOfMessage(content, 0);
+        var from = header;
+        do
+        {
+            var to = from;
+            while (to < content.Length && header + to - from < SplitsAt)
+            {
+                to = EndOfMessage(content, to);
+            }
+
+            yield return [.. content.AsSpan(0, header), .. content.AsSpan(from, to - from)];
+            from = to;
+        }
+        while (from < content.Length);
+    }
+
+    /// <summary>The length of a message is in one byte, or in two with 7 bits each.</summary>
+    private static int EndOfMessage(byte[] content, int at) =>
+        content[at] < 0x80 ? at + 1 + content[at] : at + 2 + ((content[at] & 0x7F) | content[at + 1] << 7);
 
     /// <summary>A sample is about 12 bytes. The board also gives counters that the monitor does not need.</summary>
     private string Counters()

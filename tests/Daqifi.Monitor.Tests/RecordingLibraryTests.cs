@@ -172,50 +172,6 @@ public sealed class RecordingLibraryTests
         Assert.Equal(new RecordingHealth(state, text), await setup.Library.CheckAsync("log.bin", isWhole: true, default));
     }
 
-    [Fact(DisplayName = "INV-077, INV-136: A sample that the board cut in two between files is no loss, and keeps no time away from the second file")]
-    public async Task A_sample_that_is_cut_in_two_between_files_is_no_loss()
-    {
-        await using var setup = new TestSetup();
-        using var file = new MemoryStream();
-        var starts = new List<int>();
-        for (var row = 0; row < 100; row++)
-        {
-            starts.Add((int)file.Length);
-            new DaqifiOutMessage
-            {
-                MsgTimeStamp = 3_000_000_000 + (uint)row * 4_200_000,
-                AnalogInData = { Enumerable.Range(0, 16).Select(input => (row * 37 + input * 211) % 4096) },
-                DigitalData = ByteString.CopyFrom(1, 2),
-            }.WriteDelimitedTo(file);
-        }
-
-        var bytes = file.ToArray();
-        for (var cut = starts[50]; cut < starts[51]; cut++)
-        {
-            await PutAsync(NameOf(0), bytes[..cut], _start);
-            await PutAsync(NameOf(1), bytes[cut..], null);
-
-            Assert.Equal(new RecordingHealth(HealthState.Complete), await setup.Library.CheckAsync("log.bin", isWhole: true, default));
-            Assert.Equal(_start.AddMilliseconds(cut == starts[50] ? 5000 : 5100), setup.Library.Find(NameOf(1))!.SamplesFrom);
-        }
-
-        Task PutAsync(string name, byte[] content, DateTimeOffset? startedAt) => setup.Library.ReceiveAsync(
-            new RecordingInfo
-            {
-                Name = name,
-                CardPath = name,
-                Recording = "log.bin",
-                Size = content.Length,
-                Crc32 = CrcOf(content),
-                RateHz = 10,
-                Counted = 100,
-                StartedAt = startedAt,
-                Scaling = new BoardScaling(16, 16, 42_000_000, 4096, null, null, null, null),
-            },
-            new MemoryStream(content),
-            default);
-    }
-
     private static readonly DateTimeOffset _start = new(2026, 12, 31, 8, 0, 0, TimeSpan.FromHours(-7));
 
     private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";

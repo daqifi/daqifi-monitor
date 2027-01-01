@@ -23,7 +23,6 @@ The owner must not trust a recording with gaps. So the monitor reads each one, a
 | An hour at 10 Hz without a fault | The files are here | Call it complete. |
 | Two writes failed, and 8 seconds are missing | The files are here | Say that 80 of 36,000 samples are missing. |
 | Five samples are lost between two files | The files are here | Say that 5 samples are missing. It is less than a second, but it is not the end. |
-| The board cut a sample in two: one file has its start, and the next one its rest | The files are here | Call it complete. The board lost nothing, but the table does not have this one sample. |
 | The board had no power | Its file is here | Say that the end is missing. |
 | One of three files can't be read | The other two are here | Say that some files are still on the card, so nobody knows if it is complete. |
 | Another program ended the recording and streamed for a while | Our file is here | Give no number of missing samples. |
