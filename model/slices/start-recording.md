@@ -16,7 +16,7 @@ The board records to its own card. A recording needs neither the network nor thi
 - INV-013 — Give each file a new name, also when the clock goes back. Never write over a file on the card or on this computer.
 - INV-014 — Say that a recording started only after the board confirmed it.
 - INV-015 — Keep no plan after the board refused the start on its card and straight to this computer. Do not try it again without the owner.
-- INV-016 — Keep the plan on the disk, so that a restart of the computer does not lose the recording.
+- INV-016 — Keep the plan on the disk, so that a restart of the computer or a loss of its power does not lose the recording. If it can't be read all the same, keep the damaged file and tell the owner.
 - INV-086 — When the card refuses the start, open it anew and try two more times. Then send the samples straight to this computer, and say so.
 - INV-104 — On a Mac and on Windows, keep the computer from going to sleep by itself while a recording should run or a file has still to come. The display may turn off.
 
@@ -30,6 +30,7 @@ The board records to its own card. A recording needs neither the network nor thi
 | The card can't be written | The owner starts | Record straight to this computer, see [record without the card](record-without-card.md). |
 | The board refuses that too | The owner starts | Show the first refusal. Record nothing and keep no plan. |
 | A recording runs | The computer starts again | Go on with the same plan. Collect the file when it is due. |
+| The saved plan is damaged | The monitor starts | Keep the damaged file. Say that the owner has to choose the board and start again. |
 
 ## Sleep
 
