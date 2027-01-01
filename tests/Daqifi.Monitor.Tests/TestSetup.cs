@@ -16,6 +16,9 @@ internal sealed class ManualTime : TimeProvider
     /// <summary>How far the clock of the computer is off.</summary>
     public TimeSpan Off { get; set; }
 
+    /// <summary>Whether the computer says that its clock follows a time server.</summary>
+    public bool IsSynced { get; set; } = true;
+
     /// <summary>The time as it is, for the board.</summary>
     public TimeProvider Real => new RealTime(this);
 
@@ -178,6 +181,7 @@ internal sealed class TestSetup : IAsyncDisposable
             new StateStore(StatePath), library, Finder, Time, NullLogger<MonitorEngine>.Instance)
         {
             Run = Time.Run,
+            IsClockSynced = () => Time.IsSynced,
             RetryDelay = TimeSpan.FromMilliseconds(20),
             Wait = (time, _) =>
             {

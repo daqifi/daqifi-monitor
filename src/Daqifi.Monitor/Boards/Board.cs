@@ -48,11 +48,17 @@ public sealed record StreamCounters(long Samples, long LostSamples, long Bytes, 
 /// <param name="Hz">The counts in a second.</param>
 public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSample, uint Hz)
 {
-    /// <summary>Another stream may fit by chance once in so many cases.</summary>
-    private const double Certainty = 1000;
+    /// <summary>
+    /// So much of the stream may pass during two looks. A stream that began less than this after ours could fit, so it has to
+    /// be clearly less than the time for which each start keeps its connection.
+    /// </summary>
+    private const double MostSeconds = 2;
 
     /// <summary>After this time the counter begins again. A stream that began exactly so much later has the same values.</summary>
     public TimeSpan Turn => TimeSpan.FromSeconds(4_294_967_296.0 / Hz);
+
+    /// <summary>At most about half a second passed during the questions, so this look and another one leave little open.</summary>
+    public bool IsNarrow => (Last - First - 1.0) * PerSample <= Hz / 2.0;
 
     /// <summary>The time from an earlier moment of the same stream until this one, by the board.</summary>
     public TimeSpan Since(StreamClock earlier) => TimeSpan.FromSeconds((double)(First - earlier.First) * PerSample / Hz);
@@ -72,7 +78,7 @@ public sealed record StreamClock(uint Stamp, long First, long Last, uint PerSamp
         var tolerance = Math.Min(Hz / 50_000, PerSample / 4);
         var least = Math.Max(0, First - earlier.Last);
         var most = Last - earlier.First;
-        if ((most - least + 1) * ((2.0 * tolerance) + 1) * Certainty > uint.MaxValue)
+        if ((double)(most - least) * PerSample > MostSeconds * Hz)
         {
             return null;
         }
@@ -200,11 +206,23 @@ public sealed class Board(BoardSession session)
                 return null;
             }
 
-            var info = await GetInfoAsync(ct);
-            var after = await GetCountersAsync(ct);
-            return info is { TimestampTicksPerSample: > 0, TimestampFreq: > 0 } && after.Ticks >= before.Ticks
-                ? new StreamClock(info.MsgTimeStamp, before.Ticks.Value, after.Ticks.Value, info.TimestampTicksPerSample, info.TimestampFreq)
-                : null;
+            // Over WiFi some answers take a second. So many samples pass meanwhile that they can prove nothing, and then it asks again.
+            StreamClock? best = null;
+            for (var i = 0; i < 3 && best?.IsNarrow != true; i++)
+            {
+                var info = await GetInfoAsync(ct);
+                var after = await GetCountersAsync(ct);
+                if (info is not { TimestampTicksPerSample: > 0, TimestampFreq: > 0 } || !(after.Ticks >= before.Ticks))
+                {
+                    return null;
+                }
+
+                var clock = new StreamClock(info.MsgTimeStamp, before.Ticks.Value, after.Ticks.Value, info.TimestampTicksPerSample, info.TimestampFreq);
+                best = best is null || clock.Last - clock.First < best.Last - best.First ? clock : best;
+                before = after;
+            }
+
+            return best;
         }
         catch (BoardRefusedException)
         {

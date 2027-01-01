@@ -162,6 +162,9 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>The time since the computer started.</summary>
     internal Func<RunTime?> Run { get; init; } = RunTime.Read;
 
+    /// <summary>Whether the clock of the computer follows a time server.</summary>
+    internal Func<bool> IsClockSynced { get; init; } = RunTime.IsClockSynced;
+
     /// <summary>Whether the computer still has this USB port.</summary>
     internal Func<string, bool> PortIsThere { get; init; } =
         port => port.StartsWith('/') ? File.Exists(port) : SerialPort.GetPortNames().Contains(port, StringComparer.OrdinalIgnoreCase);
@@ -698,7 +701,7 @@ public sealed class MonitorEngine : IDisposable
         else if (clock is null)
         {
             // After a restart of the computer, only its clock tells how long that took. A wrong one can be right at a later look.
-            return IsUnproven("the computer restarted, and the starting stamp does not prove it together with the clock");
+            return IsUnproven("the computer restarted, and the starting stamp does not prove it together with a clock that follows a time server");
         }
 
         Change(s => s with { Current = s.Current! with { SeenSamples = counters.Samples, Seen = askedAt, Clock = clock ?? facts.Clock } });
@@ -727,7 +730,8 @@ public sealed class MonitorEngine : IDisposable
     /// <summary>
     /// The place of a stream on the counter of the board, if it began where ours did. The counter begins again after about 102 s,
     /// so a stream that began exactly so much later looks the same. It lasts that much less, and the time since the last look shows this.
-    /// After a restart that time is from the clock of the computer. A wrong clock does not fit, and then the owner decides.
+    /// After a restart that time is from the clock of the computer, which could be wrong by just a turn. So it counts only when it
+    /// followed a time server at both looks. Then it is off by 32 s at most, and with the error here that is less than a turn.
     /// </summary>
     private StreamClock? SameStart(StartedFile file, StreamClock? now, Moment seenAt)
     {
@@ -737,7 +741,16 @@ public sealed class MonitorEngine : IDisposable
         }
 
         var moment = Now();
-        var passed = moment.Since(seenAt)?.Most ?? moment.At - seenAt.At;
+        if (moment.Since(seenAt)?.Most is not { } passed)
+        {
+            if (!moment.IsSynced || !seenAt.IsSynced)
+            {
+                return null;
+            }
+
+            passed = moment.At - seenAt.At;
+        }
+
         var error = _slack + (passed * ClockError);
         return passed >= TimeSpan.Zero && error < clock.Turn / 2 && (clock.Since(earlier) - passed).Duration() <= error ? clock : null;
     }
@@ -746,7 +759,12 @@ public sealed class MonitorEngine : IDisposable
     private void ForgetMarkInDoubt() =>
         Change(s => s.Current is { IsInDoubt: true } current ? s with { Current = current with { Mark = null } } : s);
 
-    private Moment Now() => new(_time.GetUtcNow(), Run());
+    private Moment Now()
+    {
+        // First, so that a clock that is corrected right now does not count as right before.
+        var isSynced = IsClockSynced();
+        return new(_time.GetUtcNow(), Run(), isSynced);
+    }
 
     /// <summary>Keeps for the page that a stream may be the recording, and says it once.</summary>
     private void Doubt(bool isInDoubt)

@@ -312,10 +312,12 @@ public class OwnStreamTests
     [InlineData(-36_000)]
     [InlineData(300)]
     [InlineData(90_000_000)]
+    [InlineData(0)]
     public async Task With_a_wrong_clock_the_monitor_waits_for_the_right_one(int off)
     {
         await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
         setup.Time.Pass(_minute);
+        setup.Time.IsSynced = false;
         setup.Time.Off = TimeSpan.FromSeconds(off);
         setup.Time.RestartComputer();
         setup.Restart();
@@ -324,6 +326,7 @@ public class OwnStreamTests
         Assert.True(setup.Board.Streaming);
 
         // The network tells the computer the time.
+        setup.Time.IsSynced = true;
         setup.Time.Off = TimeSpan.Zero;
         await setup.PassAsync(_minute);
 
@@ -332,6 +335,94 @@ public class OwnStreamTests
         Assert.False(setup.Board.Streaming);
         Assert.Single(setup.Library.List());
     }
+
+    [Theory(DisplayName = "INV-005, INV-123: With a clock that is wrong by just the missing time, a recording that began one turn later is not ours")]
+    [InlineData(72_000, -60, false, false)]
+    [InlineData(60, -95, false, false)]
+    [InlineData(60, 102, false, false)]
+    [InlineData(72_000, -60, false, true)]
+    [InlineData(72_000, -60, true, false)]
+    [InlineData(72_000, -32, true, true)]
+    public async Task With_a_clock_wrong_by_the_missing_time_a_recording_one_turn_later_is_not_ours(
+        int seconds, int off, bool wasSynced, bool isSynced)
+    {
+        foreach (var what in new[] { "collection", "stop", "collect now" })
+        {
+            await using var setup = new TestSetup();
+            await setup.ConnectAsync();
+            setup.Time.IsSynced = wasSynced;
+            var start = setup.Time.GetUtcNow();
+            setup.Started = () => start = setup.Time.GetUtcNow();
+            await setup.Engine.StartAsync(TestSetup.Plan(), default);
+            setup.Engine.Dispose();
+            setup.Time.Skip(start + TimeSpan.FromSeconds(4_294_967_296.0 / 42_000_000) - setup.Time.GetUtcNow());
+            setup.Board.StreamTo(2);
+            setup.Time.Skip(TimeSpan.FromSeconds(seconds));
+            setup.Time.Off = TimeSpan.FromSeconds(off);
+            setup.Time.IsSynced = isSynced;
+            setup.Time.RestartComputer();
+            setup.Restart();
+
+            if (what == "collection")
+            {
+                var before = setup.Board.Commands.Count;
+                await setup.PassAsync(TimeSpan.Zero);
+                await setup.PassAsync(_hour);
+
+                Assert.True(setup.Board.Streaming);
+                Assert.True(setup.Engine.View().Current!.IsInDoubt);
+                Assert.DoesNotContain(setup.Board.Commands.Skip(before), c => c == Stop);
+            }
+            else
+            {
+                await AssertNothingEndsItAsync(setup, stops: what == "stop");
+            }
+        }
+    }
+
+    [Theory(DisplayName = "INV-123: After a slow answer the monitor asks again, up to three times at one look")]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1_000, true)]
+    public async Task After_a_slow_answer_the_monitor_asks_again(int slowAnswers, bool isInDoubt)
+    {
+        await using var setup = await RecordingAsync(isUsb: false, TestSetup.Plan(collectEvery: null));
+        setup.Time.Pass(_minute);
+        setup.Time.RestartComputer();
+        setup.Restart();
+        var before = setup.Board.Commands.Count;
+        setup.Board.StateTold = () =>
+        {
+            if (slowAnswers-- > 0)
+            {
+                setup.Time.Skip(TimeSpan.FromSeconds(3));
+            }
+        };
+
+        await setup.PassAsync(_minute);
+
+        Assert.Equal(isInDoubt, setup.Engine.View().Current!.IsInDoubt);
+        Assert.InRange(setup.Board.Commands.Skip(before).Count(c => c == "SYST:SYSInfoPB?"), 1, 4);
+    }
+
+    [Fact(DisplayName = "INV-123: A clock counts only when it followed a time server at the last look too")]
+    public async Task A_clock_counts_only_when_it_followed_a_time_server_at_the_last_look_too()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Time.IsSynced = false;
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        setup.Time.IsSynced = true;
+        setup.Time.Pass(_minute);
+        setup.Time.RestartComputer();
+        setup.Restart();
+
+        await AssertNothingEndsItAsync(setup, stops: true);
+    }
+
+    [Fact(DisplayName = "INV-123: Only Linux is asked whether the clock follows a time server")]
+    public void Only_Linux_is_asked_whether_the_clock_follows_a_time_server() =>
+        Assert.True(OperatingSystem.IsLinux() || !RunTime.IsClockSynced());
 
     // The counter of the board: 42 MHz, and 42,000 counts from one sample to the next.
     [Theory(DisplayName = "INV-123: A starting stamp proves a stream only when the numbers of the board are exact enough")]
@@ -344,8 +435,8 @@ public class OwnStreamTests
     [InlineData(1_000, 42_000, 1, true)]
     [InlineData(5_000_000_000, 0, 0, true)]
     [InlineData(5_000_000_000, 42_000, 0, false)]
-    [InlineData(1_000, 0, 2_500, true)]
-    [InlineData(1_000, 0, 2_600, false)]
+    [InlineData(1_000, 0, 2_000, true)]
+    [InlineData(1_000, 0, 2_001, false)]
     public void A_starting_stamp_needs_exact_numbers(long samples, int off, int spread, bool fits)
     {
         const uint PerSample = 42_000;

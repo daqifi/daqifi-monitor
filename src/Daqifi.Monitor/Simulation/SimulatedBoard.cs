@@ -169,6 +169,9 @@ public sealed class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether it tells where its stream is on its counter. An early build of 3.10.0 does not.</summary>
     public bool TellsStamps { get; set; } = true;
 
+    /// <summary>What happens after each answer with the whole state, as a pause of the WiFi.</summary>
+    public Action StateTold { get; set; } = () => { };
+
     /// <summary>Whether the board counts the data that a card without a sound does not take.</summary>
     public bool CountsLoss { get; set; } = true;
 
@@ -447,6 +450,11 @@ public sealed class SimulatedBoard : IAsyncDisposable
                     (answer, StreamRest) = ([.. StreamRest, .. answer], []);
                 }
             }
+        }
+
+        if (command == "SYST:SYSINFOPB?")
+        {
+            StateTold();
         }
 
         if (command == "SYST:STOR:SD:GET")
