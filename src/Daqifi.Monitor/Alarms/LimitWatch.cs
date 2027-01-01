@@ -92,7 +92,7 @@ internal sealed class LimitWatch(AlarmBook book)
         {
             book.See(open.Id, at, value);
         }
-        else if ((at - side.OutsideSince.Value).TotalSeconds >= input.Limit!.AfterSeconds)
+        else if ((at - side.OutsideSince.Value).TotalSeconds >= input.Limit!.AfterSeconds && !book.Has(input.Sensor.Input, side.Name, at))
         {
             book.Begin(new ValueAlarm
             {

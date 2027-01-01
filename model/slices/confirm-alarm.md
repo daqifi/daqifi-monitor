@@ -22,7 +22,7 @@ Somebody says: I know, and I look after it. The messages end, and the list keeps
 | "Oven 2" is too hot | Dana writes a name on the phone and confirms | Send no further reminder. When the value is good again, send that. |
 | An alarm was over before anybody saw it | The owner opens the page | Show it until somebody confirms it. |
 | Dana has confirmed an alarm | Kim confirms it on a page that is still open | Refuse, and say that Dana did it. |
-| An auditor asks for last month | The owner saves the list | Give all alarms as CSV, with times in UTC. |
+| An auditor asks for last month | The owner saves the list | Give all alarms as CSV, with times in UTC. A unit such as "=1+1" gets an apostrophe in front, so that no spreadsheet takes it for a formula. |
 
 ## Limits
 

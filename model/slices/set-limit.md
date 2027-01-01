@@ -14,7 +14,7 @@ The owner says which values of a sensor are good. All others are an alarm.
 ## Invariants
 
 - INV-164 — No sensor has a limit until the owner sets one. Only a sensor with a limit gives an alarm or a message. Where the limit is set, say to which server the message goes and what is in it: the name of the sensor, its value and the limit.
-- INV-168 — Refuse a limit that has no answer: no number, a lowest value that is not below the highest one, or an input without a sensor. Refuse another unit for a sensor that has a limit, because the numbers would mean something else.
+- INV-168 — Refuse a limit that has no answer: no number, a lowest value that is not below the highest one, or an input without a sensor. Refuse another unit for a sensor that has a limit, because the numbers would mean something else. A change that the disk does not take changes nothing, and the owner hears that.
 
 ## Scenarios
 

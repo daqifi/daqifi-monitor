@@ -83,6 +83,15 @@ public sealed class AlarmBook
         }
     }
 
+    /// <summary>After a restart in the middle of a file, its samples come again. What the list has of them already is no new alarm.</summary>
+    internal bool Has(int input, string side, DateTimeOffset at)
+    {
+        lock (_lock)
+        {
+            return _alarms.Exists(a => a.Input == input && a.Side == side && a.Began <= at && at <= (a.Ended ?? a.LastAt));
+        }
+    }
+
     internal long Begin(ValueAlarm alarm)
     {
         lock (_lock)
@@ -235,9 +244,9 @@ public sealed class AlarmBook
         {
             string?[] cells =
             [
-                Iso(a.Began), Iso(a.Ended), $"AI{a.Input}", a.Name, a.Unit, a.Side switch { AlarmSide.High => "above", AlarmSide.Low => "below", _ => "no value" },
+                Iso(a.Began), Iso(a.Ended), $"AI{a.Input}", Words(a.Name), Words(a.Unit), a.Side switch { AlarmSide.High => "above", AlarmSide.Low => "below", _ => "no value" },
                 a.Limit is { } limit ? ValueAlarm.Exact(limit) : null, a.Worst is { } worst ? ValueAlarm.Exact(worst) : null,
-                a.ConfirmedBy, Iso(a.ConfirmedAt), a.EndedBecause, a.Setup,
+                Words(a.ConfirmedBy), Iso(a.ConfirmedAt), a.EndedBecause, Words(a.Setup),
             ];
             csv.AppendJoin(',', cells.Select(Cell)).Append('\n');
         }
@@ -245,6 +254,9 @@ public sealed class AlarmBook
         return csv.ToString();
 
         static string? Iso(DateTimeOffset? at) => at?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+        // A spreadsheet would take such words for a formula. The mark is its own sign for text.
+        static string? Words(string? text) => text is { Length: > 0 } && "=+-@\t\r＝＋－＠".Contains(text[0]) ? "'" + text : text;
         static string Cell(string? text) => text is null ? "" : text.AsSpan().IndexOfAny(",\"\n") < 0 ? text : $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
     }
 

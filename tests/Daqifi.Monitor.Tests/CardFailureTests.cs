@@ -538,10 +538,12 @@ public sealed class CardFailureTests
         await using var setup = await RecordingAsync(plan: TestSetup.Plan() with { WithoutCard = true });
         await setup.PassMinutesAsync(1);
         var name = setup.Engine.View().Current!.Name;
-        await setup.StopAsync();
-        // As the file was before its end.
         var path = setup.Library.PathOf(name);
+        var info = await File.ReadAllTextAsync(path + ".info.json");
+        await setup.StopAsync();
+        // As both files were before the end.
         File.Move(path, path + ".live");
+        await File.WriteAllTextAsync(path + ".info.json", info);
 
         var library = new RecordingLibrary(setup.Library.Folder);
 

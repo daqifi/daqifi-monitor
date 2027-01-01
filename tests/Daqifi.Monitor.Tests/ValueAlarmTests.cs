@@ -385,6 +385,7 @@ public sealed class ValueAlarmTests
         await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
         var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json");
         Directory.CreateDirectory(path + ".new");
+        Directory.CreateDirectory(setup.StatePath + ".new");
         setup.Board.Volts = (_, _) => 3;
         await setup.PassMinutesAsync(2);
         await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 1);
@@ -392,9 +393,113 @@ public sealed class ValueAlarmTests
         Assert.False(File.Exists(path));
 
         Directory.Delete(path + ".new");
+        Directory.Delete(setup.StatePath + ".new");
         await setup.PassMinutesAsync(1);
         Assert.Single(new AlarmBook(path, setup.Time).All());
+        Assert.Contains("above the limit of 200", await File.ReadAllTextAsync(setup.StatePath));
         Assert.NotNull(setup.Engine.View().LiveRows);
+        // The file that still runs is not in the library. So the recording has no second part.
+        Assert.Empty(setup.Library.List());
+    }
+
+    [Fact(DisplayName = "INV-164: A change of a limit that can't be kept changes nothing, and the owner hears it")]
+    public async Task A_change_that_can_not_be_kept_changes_nothing()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (_, _) => 3;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        Assert.Contains("can't save this", Assert.Throws<MonitorException>(() => setup.Engine.SetLimit(Limit())).Message);
+        Assert.Empty(setup.Engine.View().Limits);
+
+        Directory.Delete(setup.StatePath + ".new");
+        setup.Engine.SetLimit(Limit());
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(1);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 1);
+        Directory.CreateDirectory(setup.StatePath + ".new");
+        foreach (var change in new Action[] { () => setup.Engine.SetLimit(Limit(high: 400)), () => setup.Engine.RemoveLimit(5), () => setup.Engine.RemoveSensor(5) })
+        {
+            Assert.Contains("can't save this", Assert.Throws<MonitorException>(change).Message);
+            Assert.Equal(200, Assert.Single(setup.Engine.View().Limits).High);
+            Assert.Single(setup.Engine.View().Sensors);
+            Assert.Null(Assert.Single(setup.Engine.View().ValueAlarms).Ended);
+        }
+
+        Directory.Delete(setup.StatePath + ".new");
+        setup.Engine.RemoveLimit(5);
+        Assert.Equal("the alarm was turned off", setup.Engine.View().ValueAlarms[0].EndedBecause);
+    }
+
+    [Fact(DisplayName = "INV-166: A file that can't be read now is read later, before the next ones, and its samples count once")]
+    public async Task A_locked_file_is_read_later()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(after: 60));
+        var from = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input == 5 && at >= from.AddMinutes(10) && at < from.AddMinutes(20) ? 3 : 1;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(61);
+        Assert.Single(setup.Engine.View().ValueAlarms);
+
+        // As if nobody had read the first file yet.
+        var list = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json");
+        File.Delete(list);
+        var file = setup.Library.PathOf(setup.Library.List().MinBy(r => r.SamplesFrom)!.Name);
+        using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            setup.Restart();
+            await setup.PassMinutesAsync(3);
+            Assert.Empty(setup.Engine.View().ValueAlarms);
+            Assert.False(File.Exists(list));
+        }
+
+        await setup.PassMinutesAsync(2);
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.InRange((alarm.Ended!.Value - from).TotalMinutes, 19.9, 20.1);
+
+        // As if the monitor had ended before it could write that it has read the file.
+        var saved = PrivateFile.Read<SavedAlarms>(list)!;
+        Assert.NotEmpty(saved.ReadFiles);
+        PrivateFile.Write(list, saved with { ReadFiles = [] });
+        setup.Restart();
+        await setup.PassMinutesAsync(2);
+        Assert.NotEmpty(PrivateFile.Read<SavedAlarms>(list)!.ReadFiles);
+        Assert.Equal(alarm.Id, Assert.Single(setup.Engine.View().ValueAlarms).Id);
+    }
+
+    [Fact(DisplayName = "INV-166: A file that can't be read for an hour no longer holds the others up, and the owner is told")]
+    public async Task A_file_that_stays_locked_holds_nothing_up_for_long()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(after: 60));
+        var from = setup.Time.GetUtcNow();
+        setup.Board.Volts = (input, at) => input == 5 && at >= from.AddMinutes(70) && at < from.AddMinutes(80) ? 3 : 1;
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(61);
+        var list = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json");
+        File.Delete(list);
+        var name = setup.Library.List().MinBy(r => r.SamplesFrom)!.Name;
+        using (File.Open(setup.Library.PathOf(name), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            setup.Restart();
+            await setup.PassMinutesAsync(66);
+            Assert.Single(setup.Engine.View().ValueAlarms);
+            Assert.Single(setup.Engine.View().Events, e => e.IsProblem && e.Text.StartsWith($"{name} can't be read for alarms.", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact(DisplayName = "INV-165: No word in the table is a formula for a spreadsheet, and numbers stay numbers")]
+    public void No_word_is_a_formula()
+    {
+        using var bench = new Bench { Sensor = Oven() with { Unit = "=1+1" }, Limit = Limit(low: -10, high: null) };
+        bench.Feed(5, -0.5);
+        Assert.Contains(",AI5,Oven 2,'=1+1,below,-10,-50,", bench.Book.ToCsv());
     }
 
     [Fact(DisplayName = "INV-165: An unreadable list is kept, and the owner is told")]
