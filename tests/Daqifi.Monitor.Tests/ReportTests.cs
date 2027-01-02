@@ -95,7 +95,7 @@ public sealed class ReportTests
         await using var setup = await RecordHotAsync(withoutCard);
         Assert.Contains("Nobody", TextOf(setup, await SummaryAsync(setup)));
         var alarm = setup.Engine.View().ValueAlarms[0];
-        Assert.Contains(setup.Library.List(), r => r.Recording == alarm.BeganIn && r.Recording == alarm.SeenIn);
+        Assert.Contains(setup.Library.List(), r => r.Recording == alarm.SeenIn);
         setup.Engine.Alarms.Confirm(alarm.Id, "Ana Ruiz");
 
         var text = TextOf(setup, await SummaryAsync(setup)).Replace('\n', ' ');
@@ -154,7 +154,7 @@ public sealed class ReportTests
             var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "border.json");
             ValueAlarm Alarm(int id, double began, double ended, string? recording) => new()
             {
-                Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = end.AddSeconds(began), Ended = end.AddSeconds(ended), BeganIn = recording, SeenIn = recording,
+                Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = end.AddSeconds(began), Ended = end.AddSeconds(ended), SeenIn = recording,
             };
             PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, -60, 0, "a.bin"), Alarm(2, 0, 60, "b.bin"), Alarm(3, 1, 60, null), Alarm(4, -60, -1, null)] });
             var book = new AlarmBook(path, setup.Time);
@@ -166,30 +166,60 @@ public sealed class ReportTests
         }
     }
 
-    [Fact(DisplayName = "INV-198: When two recordings cover the same time, each report has its own alarms, and both have one that went on")]
+    [Fact(DisplayName = "INV-198: When two recordings cover the same time, each report has its own alarms, and one that went on is in each recording that it went through")]
     public async Task Each_report_has_its_own_alarms_when_the_clock_went_back()
     {
         await using var setup = await RecordAsync(minutes: 10);
         var file = Assert.Single(setup.Library.List());
         var bytes = await File.ReadAllBytesAsync(setup.Library.PathOf(file.Name));
         File.Delete(setup.Library.PathOf(file.Name));
-        foreach (var name in new[] { "a.bin", "b.bin" })
+        foreach (var name in new[] { "a.bin", "b.bin", "c.bin" })
         {
             await setup.Library.ReceiveAsync(file with { Name = name, CardPath = name, Recording = name }, new MemoryStream(bytes), default);
         }
 
-        ValueAlarm Alarm(int id, string? beganIn, string? seenIn) => new()
+        ValueAlarm Alarm(int id, string? seenIn) => new()
         {
-            Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = _start.AddMinutes(5), Ended = _start.AddMinutes(7.5), BeganIn = beganIn, SeenIn = seenIn,
+            Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = _start.AddMinutes(5), Ended = _start.AddMinutes(7.5), SeenIn = seenIn,
         };
         var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "same.json");
-        PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, "a.bin", "a.bin"), Alarm(2, "b.bin", "b.bin"), Alarm(3, "a.bin", "b.bin"), Alarm(4, null, null)] });
+        PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, "a.bin"), Alarm(2, "b.bin"), Alarm(3, "a.bin\nb.bin"), Alarm(4, null)] });
         var book = new AlarmBook(path, setup.Time);
         async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book, _ => false).Alarms.Select(a => a.Id).Order()];
 
-        var (ofA, ofB) = (await In("a.bin"), await In("b.bin"));
+        var (ofA, ofB, ofC) = (await In("a.bin"), await In("b.bin"), await In("c.bin"));
         Assert.Equal([1, 3, 4], ofA);
         Assert.Equal([2, 3, 4], ofB);
+        Assert.Equal([4], ofC);
+    }
+
+    [Fact(DisplayName = "INV-198: An alarm keeps each recording that it went through, also those before it was one")]
+    public async Task An_alarm_keeps_its_recordings()
+    {
+        await using var setup = new TestSetup();
+        var book = new AlarmBook(Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "names.json"), setup.Time);
+        var watch = new LimitWatch(book);
+        var limit = new ValueLimit { Input = 5, High = 200, AfterSeconds = 5 };
+        void Take(int from, int to, double volts, string recording)
+        {
+            var times = new WatchedTimes(recording);
+            for (var second = from; second < to; second++)
+            {
+                watch.Take(_start.AddSeconds(second), TimeSpan.FromSeconds(second), volts, _oven, limit, times);
+            }
+        }
+
+        // It begins in A, after 5 seconds it is an alarm in B, and it goes on through C into D, where it is well again. E is later.
+        Take(0, 3, 5, "a.bin");
+        Take(3, 20, 5, "b.bin");
+        Take(20, 30, 5, "c.bin");
+        Take(30, 40, 5, "d.bin");
+        Take(40, 120, 0, "d.bin");
+        Take(120, 130, 0, "e.bin");
+
+        var alarm = Assert.Single(book.All());
+        Assert.NotNull(alarm.Ended);
+        Assert.Equal("a.bin\nb.bin\nc.bin\nd.bin", alarm.SeenIn);
     }
 
     [Fact(DisplayName = "INV-199: A report says that alarms can be missing when the full list has removed one of its time, also after a restart")]

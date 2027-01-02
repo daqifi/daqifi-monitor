@@ -155,9 +155,8 @@ public sealed class AlarmBook
     }
 
     /// <summary>A new value of an open alarm. It is on the disk after the next look.</summary>
-    internal void See(long id, DateTimeOffset at, double? value, string? recording) => Change(id, a => a with
+    internal void See(long id, DateTimeOffset at, double? value, string? recording) => Change(id, a => a.AlsoIn(recording) with
     {
-        SeenIn = recording,
         Last = value,
         LastAt = at,
         Worst = value is not { } v ? a.Worst : a.Side == AlarmSide.High ? Math.Max(a.Worst ?? v, v) : a.Side == AlarmSide.Low ? Math.Min(a.Worst ?? v, v) : null,
