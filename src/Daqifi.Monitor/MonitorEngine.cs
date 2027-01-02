@@ -627,8 +627,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
         var watched = new WatchedLimits(status.InputLoad);
+        var back = TimeSpan.Zero;
         return (at, analog) =>
         {
+            // The time of a sample counts from the start of its file. No sample is from the future, so then the clock went back.
+            var now = _time.GetUtcNow();
+            if (at - back - now > SmallCorrection)
+            {
+                back = at - now;
+            }
+
+            at -= back;
             lock (_limits)
             {
                 foreach (var (sensor, limit) in watched.Now(_saved))
@@ -675,12 +684,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         {
             var (now, limits) = (_time.GetUtcNow(), _saved.Limits);
             var isLimitAhead = limits.Any(l => l.Since - now > SmallCorrection);
-            if (!isLimitAhead && !Alarms.IsAheadOf(now + SmallCorrection))
+            if (!isLimitAhead && !Alarms.HasReadAfter(now + SmallCorrection))
             {
                 return;
             }
 
-            Alarms.FollowClock(now, [.. _library.List().Where(r => r.DownloadedAt > now && !IsToRead(r, limits)).Select(r => r.Name)]);
+            Alarms.ReadFrom(now, [.. _library.List().Where(r => r.DownloadedAt > now && !IsToRead(r, limits)).Select(r => r.Name)]);
             if (isLimitAhead)
             {
                 Change(s => s with { Limits = [.. s.Limits.Select(l => l.Since > now ? l with { Since = now } : l)] });
@@ -697,6 +706,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     {
         Alarms.TrySaveAgain();
         var saved = _saved;
+        var isBehind = false;
         if (saved.Limits.Count > 0)
         {
             var all = _library.List();
@@ -762,6 +772,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             {
                 Alarms.HasReadAll(files, all);
             }
+
+            isBehind = files.Count > 0 && !hasAll;
+        }
+
+        if (!isBehind)
+        {
+            // Not before: a file from before the clock went back can go on with an alarm, or come again after a restart.
+            Alarms.CloseWhatIsAhead(_time.GetUtcNow());
         }
 
         if (_saved is { Plan: null, Current: null, ToCollect.Count: 0 })

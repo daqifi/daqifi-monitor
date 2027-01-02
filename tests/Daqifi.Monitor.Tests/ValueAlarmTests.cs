@@ -214,20 +214,93 @@ public sealed class ValueAlarmTests
     }
 
     /// <summary>As on a Raspberry Pi without internet: after a power cut its clock can go on days in the past.</summary>
-    [Fact(DisplayName = "INV-163: A clock that goes back holds no message up")]
-    public async Task A_clock_that_goes_back_holds_no_message_up()
+    [Fact(DisplayName = "INV-163: A clock that goes back ends an open alarm, and the next one has its messages")]
+    public async Task A_clock_that_goes_back_ends_an_open_alarm()
     {
         using var bench = new Bench();
         bench.Feed(5, 2.5);
         await bench.SendAsync();
 
         bench.Time.Off = TimeSpan.FromDays(-3);
+        bench.Book.CloseWhatIsAhead(bench.Time.GetUtcNow());
+        bench.Feed(5, 2.5);
         await bench.SendAsync();
-        await bench.SendAsync();
-        Assert.Equal(2, bench.Messages.Sent.Count);
-        bench.Time.Skip(TimeSpan.FromMinutes(15));
         await bench.SendAsync();
         Assert.Equal(3, bench.Messages.Sent.Count);
+        Assert.Contains("The clock of the computer went back, so the alarm of Oven 2 ended in the list.", bench.Messages.Sent[1]);
+        Assert.Contains("Oven 2 is 250.0 °C, above the limit", bench.Messages.Sent[2]);
+        Assert.Equal((_start.AddSeconds(3), "the clock of the computer went back"), (bench.Book.All()[0].Ended, bench.Book.All()[0].EndedBecause));
+        Assert.Contains("the clock of the computer went back", bench.Book.ToCsv());
+
+        bench.Time.Skip(TimeSpan.FromMinutes(15));
+        await bench.SendAsync();
+        Assert.Contains("is still above", bench.Messages.Sent[3]);
+    }
+
+    [Theory(DisplayName = "INV-163: A clock that was days ahead and comes back holds no message up")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_clock_that_was_ahead_holds_no_message_up(bool isOver)
+    {
+        using var bench = new Bench();
+        bench.Time.Off = TimeSpan.FromDays(3);
+        bench.Feed(5, 2.5);
+        await bench.SendAsync();
+        bench.Feed(70, isOver ? 1 : 2.5);
+
+        bench.Time.Off = TimeSpan.Zero;
+        bench.Book.CloseWhatIsAhead(bench.Time.GetUtcNow());
+        await bench.SendAsync();
+        await bench.SendAsync();
+
+        Assert.Equal(2, bench.Messages.Sent.Count);
+        Assert.Contains(isOver ? "is well again since Jan 3, 05:00" : "The clock of the computer went back", bench.Messages.Sent[1]);
+        var alarm = Assert.Single(bench.Book.All());
+        Assert.True(alarm.Ended > alarm.Began);
+    }
+
+    /// <summary>The samples stop, so the alarm is from before the wrong days, and only its messages are from them.</summary>
+    [Fact(DisplayName = "INV-163: A reminder from a clock that was days ahead does not hold the next one up")]
+    public async Task A_reminder_from_a_wrong_day_holds_none_up()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        await bench.SendAsync();
+        bench.Time.Off = TimeSpan.FromDays(3);
+        await bench.SendAsync();
+        Assert.Equal(2, bench.Messages.Sent.Count);
+
+        bench.Time.Off = TimeSpan.Zero;
+        bench.Book.CloseWhatIsAhead(bench.Time.GetUtcNow());
+        await bench.SendAsync();
+        await bench.SendAsync();
+        Assert.Equal(3, bench.Messages.Sent.Count);
+        bench.Time.Skip(TimeSpan.FromMinutes(15));
+        await bench.SendAsync();
+        Assert.Equal(4, bench.Messages.Sent.Count);
+        Assert.Null(bench.Book.All()[0].Ended);
+    }
+
+    [Theory(DisplayName = "INV-161: When the clock repeats the time of an old alarm, a new one begins")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_clock_that_repeats_a_time_hides_no_alarm(bool restarts)
+    {
+        using var bench = new Bench();
+        bench.Feed(180, 2.5);
+        bench.Feed(90, 1);
+        Assert.NotNull(Assert.Single(bench.Book.All()).Ended);
+
+        bench.Time.Off = TimeSpan.FromSeconds(-240);
+        bench.Book.CloseWhatIsAhead(bench.Time.GetUtcNow());
+        if (restarts)
+        {
+            bench.Restart();
+        }
+
+        bench.Feed(30, 2.5);
+        Assert.Equal([false, true], bench.Book.All().Select(a => a.Ended is null));
+        Assert.Null(bench.Book.All()[0].EndedBecause);
     }
 
     [Fact(DisplayName = "INV-163: After a stop of the recording, no message comes again")]
@@ -419,12 +492,38 @@ public sealed class ValueAlarmTests
         await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count > 0);
         Assert.Equal(250, Assert.Single(setup.Engine.View().ValueAlarms).Last!.Value, 0);
 
-        // It goes back once more, and the open alarm has to end.
+        // It goes back once more. The open alarm ends, and the value that is still outside begins another one.
         setup.Time.Off = TimeSpan.FromDays(-6);
+        await setup.PassMinutesAsync(70);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 2);
         setup.Board.Volts = (_, _) => 1;
-        await setup.PassMinutesAsync(125);
+        await setup.PassMinutesAsync(70);
         await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms[0].Ended is not null);
-        Assert.Null(Assert.Single(setup.Engine.View().ValueAlarms).EndedBecause);
+
+        var alarms = setup.Engine.View().ValueAlarms;
+        Assert.Equal([null, "the clock of the computer went back"], alarms.Select(a => a.EndedBecause));
+        Assert.All(alarms, a => Assert.True(a.Ended >= a.Began));
+        Assert.True(alarms[0].Ended <= setup.Time.GetUtcNow());
+    }
+
+    /// <summary>Without a copy each hour, one file goes on for weeks, and its times are still from the old clock.</summary>
+    [Fact(DisplayName = "INV-161: After the clock went back, one long live file gives one new alarm, and not one each minute")]
+    public async Task A_long_live_file_follows_the_clock()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        setup.Board.Volts = (_, _) => 2.5;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit());
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(5);
+        setup.Time.Off = TimeSpan.FromDays(-3);
+        await setup.PassMinutesAsync(10);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 2);
+
+        var alarm = setup.Engine.View().ValueAlarms[0];
+        Assert.Null(alarm.Ended);
+        Assert.InRange(setup.Time.GetUtcNow() - alarm.LastAt, TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(2));
     }
 
     [Theory(DisplayName = "INV-161, INV-166: The alarm is about its own input, also with unused inputs before it")]
