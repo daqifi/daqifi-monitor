@@ -1496,7 +1496,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             try
             {
                 SaveFirst(s => s with { Current = file });
-                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []) { Sensors = file.Sensors }, status.Configuration, now);
+                path = _library.BeginLive(new RecordingOrigin(name, plan.RateHz, plan.Label, now, null, []) { Sensors = file.Sensors, Board = status.RecordedBy }, status.Configuration, now);
             }
             catch
             {

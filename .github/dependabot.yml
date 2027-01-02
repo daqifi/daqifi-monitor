@@ -16,6 +16,9 @@ updates:
       - "/tests/Daqifi.Monitor.Tests"
     schedule:
       interval: "weekly"
+    ignore:
+      # From 6.5 on, its license is AGPL, which does not fit ours.
+      - dependency-name: "PDFsharp"
     groups:
       minor-and-patch:
         update-types:

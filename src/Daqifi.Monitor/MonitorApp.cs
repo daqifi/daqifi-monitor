@@ -56,6 +56,8 @@ public static class MonitorApp
     /// <summary>Marks what is about one board.</summary>
     private static readonly object NeedsBoard = new();
 
+    private static readonly SemaphoreSlim _report = new(1, 1);
+
     /// <summary>What a proxy adds. Tailscale always adds the first one.</summary>
     private static readonly string[] _forwarded = ["X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Forwarded", "Via", "Tailscale-User-Login"];
 
@@ -474,6 +476,22 @@ public static class MonitorApp
                     "text/html; charset=utf-8",
                     Path.GetFileNameWithoutExtension(info.Name) + ".html")
                 : Results.NotFound());
+        app.MapGet("/api/report", async (string? name, DateTimeOffset? from, DateTimeOffset? to, string? label, HttpContext context, TimeProvider time, CancellationToken ct) =>
+        {
+            if (libraryOf(context) is not { } library)
+            {
+                return Results.NotFound();
+            }
+
+            try
+            {
+                return Results.File(await ReportAsync(library, new ReportScope(name, from, to, label), time, ct), "application/pdf", "report.pdf");
+            }
+            catch (MonitorException e)
+            {
+                return Results.BadRequest(new { e.Message });
+            }
+        });
         app.MapGet("/api/recordings/{name}/csv", (string name, HttpContext context) =>
             libraryOf(context) is { } library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
         app.MapGet("/api/months/{month}/zip", (string month, HttpContext context) => SendZipAsync(month, libraryOf(context), context));
@@ -504,6 +522,20 @@ public static class MonitorApp
             }
 
             context.Abort();
+        }
+    }
+
+    /// <summary>One at a time: it reads every sample, and a small computer also has to record.</summary>
+    private static async Task<byte[]> ReportAsync(RecordingLibrary library, ReportScope scope, TimeProvider time, CancellationToken ct)
+    {
+        await _report.WaitAsync(ct);
+        try
+        {
+            return RecordingReport.Write(await RecordingSummary.ReadAsync(library, scope, ct), time.LocalTimeZone, time.GetUtcNow());
+        }
+        finally
+        {
+            _report.Release();
         }
     }
 

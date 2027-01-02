@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
+using Daqifi.Monitor.Recordings;
 
 namespace Daqifi.Monitor.Boards;
 
@@ -29,6 +30,9 @@ public sealed record BoardStatus(
     /// </summary>
     [JsonIgnore]
     public double? InputLoad => Model.StartsWith("Nq1", StringComparison.OrdinalIgnoreCase) ? 20_000 : null;
+
+    [JsonIgnore]
+    public RecordedBy RecordedBy => new(Model, Serial, Firmware);
 
     /// <summary>The board refused to tell more than its stream, so the rest is from an earlier look, or not known.</summary>
     public bool IsOld { get; init; }

@@ -660,11 +660,79 @@ function listRecordings(id, recordings) {
     answer.hidden = true;
     const share = make('button', 'Share', { type: 'button', 'aria-label': `Share the recording of ${r.startedAt ? when(r.startedAt) : r.name}` });
     share.addEventListener('click', () => showSharing(answer, r, path));
-    actions.append(share);
-    item.append(text, actions, answer, picture);
+    const report = make('button', 'Report', { type: 'button', 'aria-expanded': false, 'aria-label': `Report of the recording of ${r.startedAt ? when(r.startedAt) : r.name}` });
+    const reporting = make('form', null, { class: 'notice' });
+    reporting.hidden = true;
+    report.addEventListener('click', () => {
+      reporting.hidden = !reporting.hidden;
+      report.setAttribute('aria-expanded', !reporting.hidden);
+      if (!reporting.hidden) showReport(reporting, r);
+    });
+    actions.append(report, share);
+    item.append(text, actions, answer, reporting, picture);
     return item;
   });
 }
+
+// A long recording is many files, one for each collection. So a report is about one file, a name or a time.
+function showReport(form, r) {
+  const same = r.label ? state.recordings.filter(o => o.label === r.label).length : 0;
+  const scope = make('select', null, { 'aria-label': 'What the report is about' });
+  scope.append(make('option', 'This recording', { value: 'name' }));
+  if (same > 1) scope.append(make('option', `All ${same} recordings named “${r.label}”`, { value: 'label' }));
+  scope.append(make('option', 'All recordings in a time', { value: 'time' }));
+  const field = (words, at) => {
+    const input = make('input', null, { type: 'datetime-local', step: 1 });
+    input.value = localTime(at);
+    const label = make('label', `${words} `);
+    label.append(input);
+    return [label, input];
+  };
+  const start = new Date(r.startedAt ?? r.downloadedAt);
+  const [fromLabel, from] = field('From', start);
+  const [toLabel, to] = field('To', new Date());
+  const times = make('div', null, { class: 'times' });
+  times.append(fromLabel, toLabel);
+  times.hidden = true;
+  from.disabled = to.disabled = true;
+  scope.addEventListener('change', () => { times.hidden = from.disabled = to.disabled = scope.value !== 'time'; });
+  // While a report is made, the choice stays as it is. Otherwise the report would appear under another one.
+  const wait = isOn => {
+    go.disabled = scope.disabled = isOn;
+    from.disabled = to.disabled = isOn || scope.value !== 'time';
+  };
+  form.oninput = () => result.replaceChildren(); // A finished report is about the choice before.
+  const go = make('button', 'Make the report', { type: 'submit' });
+  const result = make('p', null, { role: 'status' });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const choice = new URLSearchParams(scope.value === 'name' ? { name: r.name } : scope.value === 'label' ? { label: r.label } : {});
+    if (scope.value === 'time') {
+      if (from.value) choice.set('from', new Date(from.value).toISOString());
+      if (to.value) choice.set('to', new Date(to.value).toISOString());
+    }
+    wait(true);
+    result.textContent = 'Making the report. A long recording can take some minutes.';
+    try {
+      const answer = await fetch(at(`api/report?${choice}`));
+      if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).message);
+      if (form.dataset.file) URL.revokeObjectURL(form.dataset.file);
+      form.dataset.file = URL.createObjectURL(await answer.blob());
+      const name = `${(scope.value === 'name' ? r.name.replace(/\.[^.]*$/, '') : scope.value === 'label' ? r.label : 'recordings').replace(/[^\p{L}\p{N}]+/gu, '-')}-report.pdf`;
+      result.replaceChildren(make('a', 'Save the report (PDF)', { class: 'button', href: form.dataset.file, download: name }));
+    } catch (e) {
+      result.textContent = (e instanceof TypeError ? '' : e.message) || 'The report could not be made.';
+    } finally {
+      wait(false);
+    }
+  };
+  form.replaceChildren(
+    make('p', 'A report is one PDF with the sensors, the lowest and highest values, the charts, what is missing and a checksum of each file.'),
+    scope, times, go, result);
+}
+
+// The form wants the time of this computer without a zone.
+const localTime = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
 
 // Two ways: a page as a file, and on a server also a link.
 function showSharing(target, r, path) {

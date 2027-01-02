@@ -2,7 +2,7 @@
 // CHROME names the browser. Without it, the Chrome of the computer is used.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -350,6 +350,41 @@ test('INV-017: during a recording the page shows the next collection, and a reco
   await page.locator('.chart').first().waitFor({ state: 'hidden' });
   await page.waitForTimeout(100);
   assert.deepEqual(errors, []);
+});
+
+test('INV-172: a report is about a recording, a name or a time, and a time without samples says so', async () => {
+  await page.goto(address);
+  const recording = page.locator('#recordings li').last();
+  await recording.getByRole('button', { name: /^Report of the recording/ }).click();
+  const scope = recording.getByLabel('What the report is about');
+  assert.equal(await recording.getByLabel('From').isVisible(), false);
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), recording.getByText('Save the report (PDF)').click()]);
+  assert.match(download.suggestedFilename(), /^[\p{L}\p{N}-]+-report\.pdf$/u);
+  assert.equal((await readFile(await download.path())).subarray(0, 5).toString(), '%PDF-');
+
+  // A slow report can't appear under another choice.
+  let release;
+  await page.route('**/api/report?*', async route => {
+    await new Promise(done => { release = done; });
+    await route.continue();
+  });
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  await recording.getByText('Making the report.').waitFor();
+  assert.equal(await scope.isDisabled(), true);
+  while (!release) await page.waitForTimeout(20);
+  release();
+  await recording.getByText('Save the report (PDF)').waitFor();
+  await page.unroute('**/api/report?*');
+
+  await scope.selectOption('time');
+  assert.equal(await recording.getByText('Save the report (PDF)').count(), 0);
+  await recording.getByLabel('From').fill('2001-01-01T00:00:00');
+  await recording.getByLabel('To', { exact: true }).fill('2001-01-02T00:00:00');
+  if (process.env.PICTURES) await recording.screenshot({ path: join(process.env.PICTURES, 'report.png') });
+  await recording.getByRole('button', { name: 'Make the report' }).click();
+  await recording.getByText(/No sample|no sample|No recording|no recording/).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
 
 test('INV-157, INV-158: a sensor is set up on the page, and a refusal says why', async () => {

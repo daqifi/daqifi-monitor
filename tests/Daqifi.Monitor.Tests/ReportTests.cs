@@ -1,0 +1,273 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Daqifi.Monitor.Recordings;
+using PdfSharp.Pdf;
+using PdfSharp.Pdf.Advanced;
+using PdfSharp.Pdf.IO;
+
+namespace Daqifi.Monitor.Tests;
+
+public sealed class ReportTests
+{
+    private static readonly DateTimeOffset _start = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+    private static readonly Sensor _oven = new()
+    {
+        Input = 5, Name = "Печь 2", Unit = "°C", Kind = SensorKind.TwoPoints, VoltsA = 0, ValueA = 0, VoltsB = 1, ValueB = 100, CalibratedOn = new DateOnly(2026, 11, 3),
+    };
+
+    /// <summary>Two files of an hour, and one of ten minutes. AI5 is at 1 V, but at 3 V for one sample after half an hour.</summary>
+    private static async Task<TestSetup> RecordAsync(bool isStopped = true)
+    {
+        var setup = new TestSetup();
+        setup.Board.Volts = (input, at) => input != 5 ? 2 : (at - _start.AddMinutes(30)).Duration() < TimeSpan.FromSeconds(0.04) ? 3 : 1;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(_oven);
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(130);
+        if (isStopped)
+        {
+            await setup.Engine.StopAsync(default);
+            await setup.PassMinutesAsync(3);
+        }
+
+        return setup;
+    }
+
+    private static Task<RecordingSummary> SummaryAsync(TestSetup setup, ReportScope? scope = null) =>
+        RecordingSummary.ReadAsync(setup.Library, scope ?? new ReportScope(null), default);
+
+    private static string TextOf(TestSetup setup, RecordingSummary summary) =>
+        TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow()));
+
+    [Fact(DisplayName = "INV-171: A report has the values of all its files, with their times, and no peak is lost")]
+    public async Task A_report_has_the_values_of_all_files()
+    {
+        await using var setup = await RecordAsync();
+        var summary = await SummaryAsync(setup);
+
+        Assert.Equal(3, summary.Files.Count);
+        Assert.Equal(78_000, summary.Rows);
+        AssertTimes(_start, _start.AddMinutes(130), summary);
+        var oven = summary.Channels[1];
+        Assert.Equal((5, "Печь 2", "°C", 78_000L), (oven.Input, oven.Name, oven.Unit, oven.Count));
+        Assert.Equal(300, oven.Highest!.Value, 0);
+        Assert.Equal(_start.AddMinutes(30), oven.HighestAt, TimeSpan.FromSeconds(0.1));
+        Assert.Equal(100, oven.Lowest!.Value, 0);
+        Assert.Equal(100, oven.Mean!.Value, 0);
+        var slot = (int)(TimeSpan.FromMinutes(30) / (summary.PictureLength / RecordingSummary.Slots));
+        Assert.Equal(oven.Highest, oven.High[slot]);
+        Assert.Null(oven.High[^1]);
+
+        var text = TextOf(setup, summary);
+        Assert.Contains("Greenhouse", text);
+        Assert.Contains("Печь 2 (°C)", text);
+        Assert.Contains("0 V is 0 °C, 1 V is 100 °C", text.Replace('\n', ' '));
+        Assert.Contains("calibrated on 2026-11-03", text.Replace('\n', ' '));
+        Assert.Contains("at 2026-12-31 05:30:00 -07:00", text);
+        Assert.Contains("No sample of a recording is missing.", text);
+    }
+
+    [Fact(DisplayName = "INV-172: A report is about the time that the owner chose, to the sample, or about one file")]
+    public async Task A_report_is_about_the_chosen_time()
+    {
+        await using var setup = await RecordAsync();
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(2, summary.Files.Count);
+        Assert.Equal(12_000, summary.Rows);
+        AssertTimes(_start.AddMinutes(50), _start.AddMinutes(70), summary);
+        Assert.Contains("2026-12-31 05:50:00 -07:00 to 2026-12-31 06:10:00 -07:00", TextOf(setup, summary));
+
+        var second = setup.Library.List().OrderBy(r => r.SamplesFrom).ElementAt(1);
+        Assert.Equal(second.Name, Assert.Single((await SummaryAsync(setup, new ReportScope(second.Name))).Files).Info.Name);
+        Assert.Equal(3, (await SummaryAsync(setup, new ReportScope(null, Label: "Greenhouse"))).Files.Count);
+        await Assert.ThrowsAsync<MonitorException>(() => SummaryAsync(setup, new ReportScope(null, Label: "Another")));
+        await Assert.ThrowsAsync<MonitorException>(() => SummaryAsync(setup, new ReportScope(null, _start.AddDays(1))));
+    }
+
+    [Fact(DisplayName = "INV-173: A report says what is missing, and never calls a recording complete that is not")]
+    public async Task A_report_says_what_is_missing()
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(20);
+        setup.Board.FailWrite(TimeSpan.FromSeconds(4));
+        await setup.PassMinutesAsync(41);
+
+        var summary = await SummaryAsync(setup);
+        var gap = Assert.Single(summary.Gaps);
+        Assert.Equal((40, 40, 1), (gap.Missing, summary.Missing, summary.GapCount));
+        var text = TextOf(setup, summary);
+        Assert.Contains("40 samples are lost", text);
+        Assert.Contains("something is missing or not known", text);
+        Assert.DoesNotContain("No sample of a recording is missing", text);
+        Assert.Contains("samples are missing.", text);
+    }
+
+    [Fact(DisplayName = "INV-174: A report has the checksum of each original file, and tells when a file has changed or can't be read")]
+    public async Task A_report_tells_when_a_file_has_changed()
+    {
+        await using var setup = await RecordAsync();
+        var files = setup.Library.List().OrderBy(r => r.SamplesFrom).Select(r => setup.Library.PathOf(r.Name)).ToList();
+        var text = TextOf(setup, await SummaryAsync(setup)).Replace("\n", "");
+        Assert.All(files, f => Assert.Contains(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(f))), text));
+        Assert.Contains("Unchanged since they came to the monitor", text);
+
+        var bytes = await File.ReadAllBytesAsync(files[0]);
+        bytes[^3] ^= 1;
+        await File.WriteAllBytesAsync(files[0], bytes);
+        File.Delete(files[1]);
+        await File.WriteAllBytesAsync(files[1], []);
+        var summary = await SummaryAsync(setup);
+        Assert.Contains("has changed since it came", summary.Files[0].Problem);
+        text = TextOf(setup, summary);
+        Assert.DoesNotContain("Unchanged since they came", text);
+        Assert.Contains("changed or not readable", text);
+    }
+
+    [Fact(DisplayName = "INV-172, INV-173, INV-174: A file that can't be read is named if it can belong to the chosen time, and alone it gives no report")]
+    public async Task A_file_that_cannot_be_read_is_named()
+    {
+        await using var setup = await RecordAsync();
+        var first = setup.Library.List().OrderBy(r => r.SamplesFrom).First();
+        using var locked = new FileStream(setup.Library.PathOf(first.Name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(first.Name, summary.Files[0].Info.Name);
+        var text = TextOf(setup, summary);
+        Assert.Contains("changed or not readable", text);
+        Assert.DoesNotContain("No sample of a recording is missing", text);
+        Assert.DoesNotContain("Unchanged since they came", text);
+
+        var refused = await Assert.ThrowsAsync<MonitorException>(() => SummaryAsync(setup, new ReportScope(null, To: _start.AddMinutes(30))));
+        Assert.Contains($"{first.Name}: It can't be read", refused.Message);
+    }
+
+    [Theory(DisplayName = "INV-172, INV-173, INV-174: A file that lost its end or was replaced is named, also if what is left lies before the chosen time")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shortened_file_is_named(bool isReplaced)
+    {
+        await using var setup = await RecordAsync();
+        var files = setup.Library.List().OrderBy(r => r.SamplesFrom).Select(r => setup.Library.PathOf(r.Name)).ToList();
+        var bytes = await File.ReadAllBytesAsync(files[isReplaced ? 2 : 0]);
+        await File.WriteAllBytesAsync(files[0], isReplaced ? bytes : bytes[..(bytes.Length / 2)]);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(6_000, summary.Rows);
+        Assert.Contains("has changed since it came", summary.Files[0].Problem);
+        var text = TextOf(setup, summary);
+        Assert.Contains("changed or not readable", text);
+        Assert.Contains("something is missing or not known", text);
+        Assert.DoesNotContain("No sample of a recording is missing", text);
+        Assert.DoesNotContain("Unchanged since they came", text);
+    }
+
+    [Theory(DisplayName = "INV-172, INV-174: A file without a known time is named, unless it came before the chosen time")]
+    [InlineData(40, false)]
+    [InlineData(300, true)]
+    public async Task A_file_without_a_time_is_named(int cameAfterMinutes, bool isNamed)
+    {
+        await using var setup = await RecordAsync();
+        var undated = new RecordingInfo { Name = "old.bin", CardPath = "old.bin", Size = 1, Crc32 = "", DownloadedAt = _start.AddMinutes(cameAfterMinutes) };
+        await setup.Library.ReceiveAsync(undated with { Crc32 = System.IO.Hashing.Crc32.HashToUInt32([1]).ToString("X8", CultureInfo.InvariantCulture) }, new MemoryStream([1]), default);
+
+        var summary = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(50), _start.AddMinutes(70)));
+        Assert.Equal(12_000, summary.Rows);
+        Assert.Equal(isNamed, summary.Files.Any(f => f.Info.Name == "old.bin"));
+        Assert.Equal(!isNamed, TextOf(setup, summary).Contains("No sample of a recording is missing", StringComparison.Ordinal));
+    }
+
+    [Fact(DisplayName = "INV-171: Each input has its own values, also with unused inputs before it")]
+    public async Task Each_input_has_its_own_values()
+    {
+        await using var setup = new TestSetup();
+        setup.Board.Volts = (input, _) => input;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { Channels = [1, 2, 4] }, default);
+        await setup.PassMinutesAsync(61);
+        var summary = await SummaryAsync(setup);
+        Assert.Equal([(1, 1d), (2, 2d), (4, 4d)], summary.Channels.Select(c => (c.Input, Math.Round(c.Mean!.Value, 2))));
+    }
+
+    [Fact(DisplayName = "INV-175: A report names the board that made the recording, and claims no standard")]
+    public async Task A_report_names_the_board()
+    {
+        await using var setup = await RecordAsync();
+        var board = setup.Library.List()[0].Board!;
+        Assert.Equal(setup.Engine.View().Board!.Serial, board.Serial);
+        var text = TextOf(setup, await SummaryAsync(setup)).Replace('\n', ' ');
+        Assert.Contains($"serial number {board.Serial}, firmware {board.Firmware}", text);
+        Assert.Contains("It does not say that a process, a sensor or this computer meets a standard or a regulation.", text);
+    }
+
+    [Fact(DisplayName = "INV-171: A sensor that changed between two files has a line and a picture for each setup")]
+    public async Task A_changed_sensor_has_two_lines()
+    {
+        await using var setup = await RecordAsync(isStopped: false);
+        setup.Engine.SetSensor(_oven with { ValueB = 200 });
+        await setup.PassMinutesAsync(120);
+        var summary = await SummaryAsync(setup);
+        Assert.Equal([0, 5, 5], summary.Channels.Select(c => c.Input));
+        Assert.Equal([100d, 200d], summary.Channels.Skip(1).Select(c => Math.Round(c.Lowest!.Value)));
+    }
+
+    /// <summary>The first and the last sample lie less than one step of 0.1 s inside the time.</summary>
+    private static void AssertTimes(DateTimeOffset from, DateTimeOffset to, RecordingSummary summary)
+    {
+        Assert.InRange(summary.From!.Value, from, from.AddSeconds(0.1));
+        Assert.InRange(summary.To!.Value, to.AddSeconds(-0.1), to);
+    }
+
+    /// <summary>The words of all pages, as a reader of the file can select them. A line of the page is a line here.</summary>
+    internal static string TextOf(byte[] pdf)
+    {
+        var text = new StringBuilder();
+        using var document = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Import);
+        foreach (var page in document.Pages)
+        {
+            var fonts = page.Resources!.Elements.GetDictionary("/Font")!;
+            var maps = fonts.Elements.Keys.ToDictionary(k => k, k => MapOf(fonts.Elements.GetDictionary(k)!));
+            var font = "";
+            var content = Encoding.Latin1.GetString(ContentOf(page));
+            foreach (Match match in Regex.Matches(content, @"(/F\d+) [\d.-]+ Tf|<([0-9A-Fa-f]+)> ?Tj|\(((?:\\.|[^\\)])*)\) ?Tj", RegexOptions.Singleline))
+            {
+                if (match.Groups[1].Success)
+                {
+                    font = match.Groups[1].Value;
+                }
+                else if (match.Groups[2].Success && maps[font] is { } map)
+                {
+                    text.AppendJoin("", match.Groups[2].Value.Chunk(4).Select(c => map[int.Parse(c, NumberStyles.HexNumber, CultureInfo.InvariantCulture)])).Append('\n');
+                }
+                else
+                {
+                    text.Append(Regex.Replace(match.Groups[3].Value, @"\\(.)", "$1")).Append('\n');
+                }
+            }
+        }
+
+        return text.ToString();
+    }
+
+    private static byte[] ContentOf(PdfPage page) =>
+        [.. page.Contents.Elements.Select(e => e is PdfReference { Value: PdfDictionary d } ? d : (PdfDictionary)e).SelectMany(d => d.Stream.UnfilteredValue.Append((byte)'\n'))];
+
+    private static Dictionary<int, string>? MapOf(PdfDictionary font)
+    {
+        if (font.Elements.GetDictionary("/ToUnicode") is not { } unicode)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<int, string>();
+        foreach (Match m in Regex.Matches(Encoding.Latin1.GetString(unicode.Stream.UnfilteredValue), "<([0-9A-Fa-f]{4})>\\s*<([0-9A-Fa-f]{4})>\\s*<([0-9A-Fa-f]{4})>"))
+        {
+            map[Convert.ToInt32(m.Groups[1].Value, 16)] = ((char)Convert.ToInt32(m.Groups[3].Value, 16)).ToString();
+        }
+
+        return map;
+    }
+}
