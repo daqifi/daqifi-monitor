@@ -23,25 +23,10 @@ public sealed record ReportAlarms(IReadOnlyList<ValueAlarm> Alarms, int Unread, 
     }
 
     /// <summary>
-    /// An alarm of one recording is in no other one, also if both cover the same time because the clock went back. An alarm that
-    /// went on into another recording goes by the time. It has whole seconds, and another recording can begin or end in the same
-    /// second. Then the name of the recording tells. An alarm of an older version has no name, and is rather shown than left out.
+    /// The times alone are not enough: another recording can begin in the same second, or cover the same time because the clock
+    /// went back. So the names of the recordings decide. An alarm of an older version has none, and is rather shown than left out.
     /// </summary>
-    private static bool WasOpenIn(ValueAlarm alarm, SummaryFile file)
-    {
-        var second = TimeSpan.FromSeconds(1);
-        if (file is not { From: { } from, To: { } to } || alarm.Began > to || alarm.Ended + second <= from)
-        {
-            return false;
-        }
-
-        if (alarm.BeganIn is { } only && alarm.SeenIn == only && only != file.Info.Recording)
-        {
-            return false;
-        }
-
-        return (alarm.Began + second <= to || IsIn(alarm.BeganIn)) && (alarm.Ended is not { } end || end > from || IsIn(alarm.SeenIn));
-
-        bool IsIn(string? recording) => recording is null || recording == file.Info.Recording;
-    }
+    private static bool WasOpenIn(ValueAlarm alarm, SummaryFile file) =>
+        file is { From: { } from, To: { } to } && alarm.Began <= to && !(alarm.Ended + TimeSpan.FromSeconds(1) <= from)
+        && (alarm.SeenIn is null || alarm.IsSeenIn(file.Info.Recording));
 }
