@@ -162,7 +162,7 @@ public sealed class SensorTests
         {
             var cells = line.Split(',').Skip(1).Take(4).Select(c => double.Parse(c, CultureInfo.InvariantCulture)).ToArray();
             Assert.Equal(cells[0], cells[1]);
-            Assert.Equal((cells[2] - 1) * 50, cells[3], 3);
+            Assert.Equal((cells[2] - 1) * 50, cells[3], 0.001);
         });
     }
 

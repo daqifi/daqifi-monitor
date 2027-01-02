@@ -32,6 +32,8 @@ public sealed class LiveRecording
     private readonly uint _ticksPerSecond;
     private uint _lastStamp;
     private long _ticks;
+    private readonly Moment _started;
+    private TimeSpan _clockShift;
     private long _rows = 1;
     private volatile Moment _lastRow;
     private volatile LastSample _last;
@@ -42,6 +44,7 @@ public sealed class LiveRecording
         (_toDisk, _onSample, _ticksPerSecond, _lastStamp) = (toDisk, onSample, ticksPerSecond, first.MsgTimeStamp);
         _last = SampleOf(first);
         FirstRow = _last.At;
+        _started = _lastRow;
         _reading = Task.Run(ReadAsync);
     }
 
@@ -73,7 +76,7 @@ public sealed class LiveRecording
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
-    /// <param name="onSample">Gets each sample after the first one, with its time by the clock of the board.</param>
+    /// <param name="onSample">Gets each sample after the first one, with its time by the count of the board. That follows the clock of the computer when it is set.</param>
     public static async Task<LiveRecording> StartAsync(
         BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now,
         Func<string, FileStream> create, Action<FileStream> toDisk, Action<DateTimeOffset, IReadOnlyList<int>> onSample, CancellationToken ct)
@@ -269,7 +272,23 @@ public sealed class LiveRecording
     {
         _ticks += unchecked(sample.MsgTimeStamp - _lastStamp);
         _lastStamp = sample.MsgTimeStamp;
-        return _ticksPerSecond == 0 ? _lastRow.At : FirstRow + TimeSpan.FromSeconds((double)_ticks / _ticksPerSecond);
+        if (_ticksPerSecond == 0)
+        {
+            return _lastRow.At;
+        }
+
+        // The clock of the computer can be set during a long file, by days after a power cut. The time since the computer
+        // started does not jump, so the difference tells it, also when the samples come late.
+        if (_lastRow is { Run: { } run, At: var now } && _started.Run is { } first && run.Start == first.Start)
+        {
+            var shift = now - _started.At - (run.Passed - first.Passed);
+            if ((shift - _clockShift).Duration() > MonitorEngine.SmallCorrection)
+            {
+                _clockShift = shift;
+            }
+        }
+
+        return FirstRow + _clockShift + TimeSpan.FromSeconds((double)_ticks / _ticksPerSecond);
     }
 
     private LastSample SampleOf(DaqifiOutMessage message) => new(_lastRow.At, message.AnalogInData, message.DigitalData.Memory);

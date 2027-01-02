@@ -444,6 +444,9 @@ function renderAlarms(m) {
     }
     return item;
   });
+  const more = (m.unconfirmedAlarms ?? 0) - now.filter(a => !a.confirmedAt).length;
+  $('alarms-more').hidden = more <= 0;
+  $('alarms-more').textContent = `${more.toLocaleString()} older ${more === 1 ? 'alarm waits' : 'alarms wait'} for a confirmation too. ${more === 1 ? 'It comes' : 'They come'} here when you confirm these.`;
   $('alarms-old-section').hidden = !old.length;
   $('alarms-csv').hidden = !!state.web;
   $('alarms-csv').href = at('api/alarms.csv');
