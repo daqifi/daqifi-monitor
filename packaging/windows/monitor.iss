@@ -84,10 +84,15 @@ end;
 { The files of a running service can't be replaced. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := '';
   ExtractTemporaryFile('service.ps1');
-  if Service('stop', ExpandConstant('{tmp}\service.ps1')) <> 0 then
+  case Service('stop', ExpandConstant('{tmp}\service.ps1')) of
+    0: Result := '';
+    2: Result := 'The folder ' + ExpandConstant('{#Data}') + ' is there already, but it or something in it is not as an installation of DAQiFi Monitor leaves it.'
+      + ' Nothing was changed. Give the folder another name and keep it, because it can hold your recordings and settings. Then start this installer again.'
+      + ' The guide "Get started" says how to copy them back.';
+  else
     Result := 'The running DAQiFi Monitor could not be stopped. Restart the computer and try again.';
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

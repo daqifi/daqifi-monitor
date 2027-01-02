@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -29,6 +31,10 @@ public sealed record RecordingInfo
     /// <summary>The best that is known for the time of the first sample.</summary>
     [JsonIgnore]
     public DateTimeOffset? SamplesFrom => FirstSampleAt ?? StartedAt;
+
+    /// <summary>The month in which it began, by the clock where it was recorded: 2026-07.</summary>
+    [JsonIgnore]
+    public string Month => (StartedAt ?? DownloadedAt).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     /// <summary>The recording that this file is a part of, by the name of its first file. Null for a file that another program made.</summary>
     public string? Recording { get; init; }
@@ -187,7 +193,35 @@ public sealed partial class RecordingLibrary
     public string Folder { get; }
 
     /// <summary>How many bytes this program can still write here.</summary>
-    public long FreeSpace() => new DriveInfo(Folder).AvailableFreeSpace;
+    public long FreeSpace()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new DriveInfo(Folder).AvailableFreeSpace;
+        }
+
+        // DriveInfo takes only a drive letter there. The folder can be on another computer, or on a disk without a letter.
+        return GetDiskFreeSpaceEx(Path.TrimEndingDirectorySeparator(Folder) + Path.DirectorySeparatorChar, out var free, out _, out _)
+            ? (long)Math.Min(free, long.MaxValue)
+            : throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetDiskFreeSpaceEx(string folder, out ulong free, out ulong total, out ulong allFree);
+
+    /// <summary>The free space for the page. Null: the system does not tell it.</summary>
+    public long? KnownFreeSpace()
+    {
+        try
+        {
+            return FreeSpace();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     public IReadOnlyList<RecordingInfo> List() => Look().Recordings;
 
@@ -750,25 +784,93 @@ public sealed partial class RecordingLibrary
             new CsvExportOptions
             {
                 UseRelativeTime = info.SamplesFrom is null,
+
+                // The offset of the recording, and not that of this computer: a server is often in another zone.
+                TimeZone = info.SamplesFrom is { Offset: var offset } ? TimeZoneInfo.CreateCustomTimeZone("recording", offset, null, null) : null,
                 ColumnHeader = (channel, unit) => source.TitleOf(channel) is { } title ? title : unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
             },
             cancellationToken: ct);
     }
 
+    public IReadOnlyList<RecordingInfo> InMonth(string month) => List().Where(r => r.Month == month).Reverse().ToList();
+
+    /// <summary>
+    /// Writes the original files and their infos into one ZIP. It ends with the list of its files, and without that list no
+    /// program opens it. So the list comes only after every file went in whole.
+    /// </summary>
+    public async Task WriteZipAsync(IReadOnlyList<RecordingInfo> recordings, Stream target, CancellationToken ct)
+    {
+        var zip = await ZipArchive.CreateAsync(target, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, ct);
+        foreach (var info in recordings)
+        {
+            await using (var file = OpenFile(info))
+            {
+                await using var entry = await NewEntry(info.Name).OpenAsync(ct);
+
+                // Of the bytes that went in, because another program can change the file at any moment.
+                var crc = new Crc32();
+                long size = 0;
+                var buffer = new byte[1 << 16];
+                int count;
+                while ((count = await file.ReadAsync(buffer, ct)) > 0)
+                {
+                    size += count;
+                    crc.Append(buffer.AsSpan(0, count));
+                    await entry.WriteAsync(buffer.AsMemory(0, count), ct);
+                }
+
+                if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
+                {
+                    throw new InvalidDataException($"{info.Name} is not as it arrived.");
+                }
+            }
+
+            await using var about = await NewEntry(info.Name + InfoEnd).OpenAsync(ct);
+            await JsonSerializer.SerializeAsync(about, info, _json, ct);
+
+            ZipArchiveEntry NewEntry(string name)
+            {
+                var entry = zip.CreateEntry(name, CompressionLevel.Fastest);
+                var at = info.StartedAt ?? info.DownloadedAt;
+                if (at.Year is >= 1980 and < 2108)
+                {
+                    entry.LastWriteTime = at;
+                }
+
+                return entry;
+            }
+        }
+
+        await zip.DisposeAsync();
+    }
+
     public async Task<Preview> GetPreviewAsync(RecordingInfo info, CancellationToken ct)
     {
         var saved = PreviewPathOf(info);
-        if (File.Exists(saved))
+        try
         {
             await using var stream = File.OpenRead(saved);
-            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { } known)
+            if (await JsonSerializer.DeserializeAsync<Preview>(stream, _json, ct) is { Series: { } series } known
+                && series.All(s => s is { Name: not null, Low: not null, High: not null }))
             {
                 return known;
             }
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // None yet, or a broken one. It is made again from the recording.
+        }
 
         var preview = await ReadPreviewAsync(info, ct);
-        await File.WriteAllTextAsync(saved, JsonSerializer.Serialize(preview, _json), ct);
+        try
+        {
+            SafeFile.Replace(saved, stream => JsonSerializer.Serialize(stream, preview, _json));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The disk is full, or takes no files. The owner still sees the chart, and the next look makes it again.
+        }
+
         return preview;
     }
 

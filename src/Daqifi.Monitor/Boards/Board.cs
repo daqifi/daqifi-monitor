@@ -154,6 +154,7 @@ public sealed record NotedPart(string Path, long Size, uint Crc32, bool IsPartia
 /// </summary>
 public sealed class Board(BoardSession session)
 {
+    private const string Standby = "0";
     private const int UsbInterface = 0;
     private const int WifiInterface = 1;
     private const int SdInterface = 2;
@@ -182,6 +183,9 @@ public sealed class Board(BoardSession session)
 
     /// <summary>The card needs a moment after the WiFi module went off. Without it, 1 of 3 recordings did not start.</summary>
     public TimeSpan WifiOffDelay => 2 * BusyRetryDelay;
+
+    /// <summary>An input that was just switched on can hold an older value. The board measures all of them anew within 50 ms.</summary>
+    private static readonly TimeSpan _inputDelay = TimeSpan.FromMilliseconds(200);
 
     public static long NewMark() => MaxFileSize - Random.Shared.Next(1, Marks);
 
@@ -401,7 +405,6 @@ public sealed class Board(BoardSession session)
     /// </summary>
     public async Task SwitchOnAsync(CancellationToken ct)
     {
-        const string Standby = "0";
         if (await session.AskAsync("SYST:POW:STAT?", ct) != Standby)
         {
             return;
@@ -420,6 +423,112 @@ public sealed class Board(BoardSession session)
 
         await Task.Delay(5 * BusyRetryDelay, ct);
     }
+
+    /// <summary>
+    /// Reads the voltages of all inputs again and again. A board in standby measures none, and for an input that is off it
+    /// answers 0. So this switches both on, and afterwards puts them back.
+    /// </summary>
+    /// <param name="inputs">How many analog inputs the board has.</param>
+    /// <param name="most">After so many answers it ends by itself.</param>
+    /// <param name="show">Gets the volts of each input. Null: the board has no value for it.</param>
+    /// <param name="end">Ends it between two questions, so that no answer is left on the connection.</param>
+    public async Task WatchInputsAsync(
+        int inputs, TimeSpan every, int most, Func<IReadOnlyList<double?>, Task> show, CancellationToken end)
+    {
+        var wasInStandby = await session.AskAsync("SYST:POW:STAT?", CancellationToken.None) == Standby;
+        (uint Before, uint Now)? switched = null;
+        try
+        {
+            await SwitchOnAsync(CancellationToken.None);
+            var before = await GetInputsAsync();
+            var all = before | ((1u << inputs) - 1);
+            switched = (before, all);
+            if (all != before)
+            {
+                await SwitchInputsAsync(all, CancellationToken.None);
+                await Task.Delay(_inputDelay, CancellationToken.None);
+            }
+
+            for (var i = 0; i < most && !end.IsCancellationRequested; i++)
+            {
+                await show(await ReadVoltsAsync(inputs));
+                await Task.Delay(every, end).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+        catch (Exception e) when (e is BoardRefusedException or BoardUnreachableException)
+        {
+            try
+            {
+                await PutBackAsync(switched, wasInStandby);
+            }
+            catch (Exception again) when (again is BoardRefusedException or BoardUnreachableException)
+            {
+                // The first failure tells more.
+            }
+
+            throw;
+        }
+
+        await PutBackAsync(switched, wasInStandby);
+    }
+
+    private async Task PutBackAsync((uint Before, uint Now)? switched, bool wasInStandby)
+    {
+        // Another program can have come over the other connection, the cable or the network. It streams, or chooses its inputs first.
+        if (await session.AskAsync("SYST:StreamData?", CancellationToken.None) == "1")
+        {
+            return;
+        }
+
+        if (switched is { } inputs)
+        {
+            if (await GetInputsAsync() != inputs.Now)
+            {
+                return;
+            }
+
+            if (inputs.Before != inputs.Now)
+            {
+                await SwitchInputsAsync(inputs.Before, CancellationToken.None);
+            }
+        }
+
+        if (wasInStandby)
+        {
+            await WhenCardIsFreeAsync(() => session.DoAsync("SYST:POW:STAT 0", CancellationToken.None), CancellationToken.None);
+        }
+    }
+
+    private async Task<uint> GetInputsAsync()
+    {
+        const string Question = "ENA:VOLT:DC?";
+        var answer = await session.AskAsync(Question, CancellationToken.None);
+        return uint.TryParse(answer, NumberStyles.None, CultureInfo.InvariantCulture, out var mask) ? mask : throw new BoardRefusedException(Question, answer);
+    }
+
+    private Task SwitchInputsAsync(uint mask, CancellationToken ct) =>
+        session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"ENA:VOLT:DC {mask}"), ct);
+
+    private async Task<IReadOnlyList<double?>> ReadVoltsAsync(int inputs)
+    {
+        // The board's own voltages, for example of its battery, come after those of the inputs.
+        const string Question = "MEAS:VOLT:DC?";
+        var answer = await session.AskAsync(Question, CancellationToken.None);
+        var values = answer.Split(',', StringSplitOptions.TrimEntries);
+        if (values.Length < inputs)
+        {
+            throw new BoardRefusedException(Question, answer);
+        }
+
+        // Another program can have switched an input off, and the board then gives 0 for it.
+        var on = await GetInputsAsync();
+        return [.. values.Take(inputs).Select((value, input) => (on >> input & 1) == 0 ? null : ToVolts(value))];
+    }
+
+    /// <summary>Without decimals, the board gives whole millivolts. 9.91E+37 is its word for no value.</summary>
+    private static double? ToVolts(string text) =>
+        long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var millivolts) ? millivolts / 1000.0
+        : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var volts) && Math.Abs(volts) < 1e30 ? volts : null;
 
     /// <summary>
     /// Switches the WiFi module on or off. It shares a bus with the card, and on two boards the card had write errors
@@ -587,7 +696,7 @@ public sealed class Board(BoardSession session)
     {
         var mask = request.Channels.Aggregate(0u, (sum, channel) => sum | (1u << channel));
         await session.DoAsync("SYST:STR:FOR 0", ct);
-        await session.DoAsync(string.Create(CultureInfo.InvariantCulture, $"ENA:VOLT:DC {mask}"), ct);
+        await SwitchInputsAsync(mask, ct);
         await session.DoAsync($"DIO:PORT:ENA {(request.Digital ? 1 : 0)}", ct);
     }
 

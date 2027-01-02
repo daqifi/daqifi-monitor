@@ -46,6 +46,25 @@ storyline "Record and collect" {
     ui Monitor Page @Owner
   }
 
+  slice "Check Inputs" {
+    ui Monitor Page @Owner
+    command Check Inputs note "slices/check-inputs.md" {
+      "is closed"?
+    }
+    event Inputs Read @Board {
+      voltages assigned
+      time assigned
+    }
+  }
+
+  slice "Show Inputs" {
+    view Input Values from "Inputs Read" note "slices/check-inputs.md" {
+      voltages
+      time
+    }
+    ui Monitor Page @Owner
+  }
+
   slice "Start Recording" {
     ui Recording Form @Owner
     command Start Recording note "slices/start-recording.md" {
@@ -100,6 +119,16 @@ storyline "Record and collect" {
     view Recordings from "Files Collected" note "slices/show-recordings.md" {
       files
       volts derived
+    }
+    ui Recording List @Owner
+  }
+
+  slice "Find Recording" {
+    view Recordings By Month from "Files Collected" note "slices/find-recording.md" {
+      month derived
+      number derived
+      size derived
+      "free space" derived
     }
     ui Recording List @Owner
   }

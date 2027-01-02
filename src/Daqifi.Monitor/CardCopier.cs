@@ -215,6 +215,7 @@ internal sealed class CardCopier(ICopyHost host, RecordingLibrary library, TimeP
     internal bool IsDue(StartedFile file) => IsHere(file) &&
         (file.BrokenDownloads < MaxBrokenDownloads
         || file.LastTriedAt is not { } last
+        || last - time.GetUtcNow() > MonitorEngine.SmallCorrection // the clock went back
         || time.GetUtcNow() - last >= TimeSpan.FromHours(Math.Min(Math.Pow(2, file.BrokenDownloads - MaxBrokenDownloads), LongestWait.TotalHours)));
 
     /// <summary>Whether the board that is chosen now has this file on its card.</summary>

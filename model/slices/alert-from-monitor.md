@@ -20,6 +20,7 @@ The monitor can send its alerts itself, to a webhook. That needs no server.
 | --- | --- | --- |
 | The card failed | The look finds it | Send what happened and where the samples go. |
 | The card is still in trouble | The board goes out of reach for 15 minutes | Send that too. |
+| The clock of the computer goes back by days | The board is out of reach | Count the 15 minutes from the next look, by the new clock. |
 | The monitor starts again | The trouble is the same | Send nothing. |
 
 ## Limits

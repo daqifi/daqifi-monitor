@@ -9,6 +9,9 @@ public sealed record WebSettings(string PasswordSalt, string PasswordHash, strin
 {
     public const int MinPasswordLength = 12;
 
+    /// <summary>Each character can take 6 bytes on its way, and a request of the page is short.</summary>
+    public const int MaxPasswordLength = 1_000;
+
     private const int Rounds = 600_000;
 
     /// <summary>Makes a new key. It is only in the answer, and can't be read again later.</summary>
@@ -17,6 +20,11 @@ public sealed record WebSettings(string PasswordSalt, string PasswordHash, strin
         if (password.Length < MinPasswordLength)
         {
             throw new MonitorException($"Choose a password of at least {MinPasswordLength} characters.");
+        }
+
+        if (password.Length > MaxPasswordLength)
+        {
+            throw new MonitorException($"Choose a password of at most {MaxPasswordLength} characters.");
         }
 
         if (alertAddress is not null && !WebAddress.IsSafe(alertAddress))

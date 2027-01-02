@@ -16,6 +16,7 @@
     <span id="link" class="chip" role="status"></span>
   </header>
   <p id="lost" class="notice problem" hidden>This page can't reach the monitor. Is the computer on, and is this device online?</p>
+  <p id="updated" class="notice" role="status" hidden>The monitor was updated. This page is still the one from before. <button id="reload" type="button">Load the new page</button></p>
   <form id="login" class="card" hidden>
     <h2>Log in</h2>
     <label>Password
@@ -52,6 +53,14 @@
       </div>
       <p id="answer" class="notice problem" role="alert" hidden></p>
     </section>
+
+    <details id="check-section" class="card" hidden>
+      <summary>Check the inputs</summary>
+      <p class="quiet">See what each input measures before you record. For this, the monitor switches the board and its inputs on. When you close this, start a recording, or after 5 minutes, it puts them back as they were. Until then, other programs may not reach the board.</p>
+      <p id="check-state" class="quiet" role="status"></p>
+      <dl id="check-values"></dl>
+      <button id="check-again" type="button" hidden>Check again</button>
+    </details>
 
     <form id="start-form" class="card" hidden>
       <h2>New recording</h2>
@@ -132,11 +141,21 @@
       <p id="sensors-answer" class="notice problem" role="alert" hidden></p>
     </details>
 
-    <section class="card">
+    <section id="recordings-section" class="card">
       <h2>Recordings</h2>
       <p id="no-recordings" class="quiet">Nothing here yet. Files come from the board at each collection.</p>
-      <ul id="recordings"></ul>
-      <button id="more" type="button" hidden>Show all</button>
+      <ul id="recordings" class="recordings"></ul>
+      <div id="earlier" hidden>
+        <h3>All recordings</h3>
+        <p id="space" class="quiet"></p>
+        <label>Go to a day
+          <input type="date" id="day">
+        </label>
+        <p id="no-day" class="notice" role="status" hidden>No recording began on that day.</p>
+        <ul id="day-recordings" class="recordings"></ul>
+        <ul id="months"></ul>
+        <p class="quiet">A ZIP has the original files of a month. To see them here again later, put them back into the folder of the recordings.</p>
+      </div>
     </section>
 
     <section id="shares-section" class="card" hidden>
@@ -159,7 +178,7 @@
     </details>
 
     <details id="address-section" class="card">
-      <summary>Board address <span id="address-now" class="quiet"></span></summary>
+      <summary><span id="address-title">Board address</span> <span id="address-now" class="quiet"></span></summary>
       <form id="name-form" class="pair">
         <label>Name of this board
           <input id="name" maxlength="40" autocomplete="off">

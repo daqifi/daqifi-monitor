@@ -78,8 +78,11 @@ public static class WebApp
 
         var inside = app.MapGroup("").AddEndpointFilter(async (context, next) =>
             IsIn(context.HttpContext) ? await next(context) : Results.Unauthorized());
-        inside.MapGet("/api/fleet", (WebFleet fleet) => Results.Ok(fleet.Stations.Select(s =>
-            BoardLine.Of(s.Board.Id, s.Board.Name, null, s.Station.Desk.State.Monitor, s.Station.Desk.IsSilent))));
+        inside.MapGet("/api/fleet", (HttpContext context, WebFleet fleet) =>
+        {
+            context.Response.Headers[MonitorApp.VersionHeader] = MonitorOptions.Version;
+            return Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Board.Id, s.Board.Name, null, s.Station.Desk.State.Monitor, s.Station.Desk.IsSilent)));
+        });
         // The addresses without a board are those of a server for one board.
         foreach (var board in new[] { inside.MapGroup(""), inside.MapGroup("/at/{board}") })
         {
@@ -103,6 +106,7 @@ public static class WebApp
             {
                 station.Desk.State.Monitor,
                 Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
+                FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = MonitorApp.HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
                 Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),

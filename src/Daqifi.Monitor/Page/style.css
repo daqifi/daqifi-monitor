@@ -60,16 +60,27 @@ form p { margin: 0; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { border-top: 1px solid var(--line); padding: 12px 0; }
 li:first-child { border-top: 0; }
-#recordings li:last-child { padding-bottom: 0; }
+/* The browser lays out a row only when it comes into view. The list can have thousands. */
+.recordings li { content-visibility: auto; contain-intrinsic-size: auto 130px; }
+.recordings li:last-child { padding-bottom: 0; }
 li strong { overflow-wrap: anywhere; }
 li p { margin: 0 0 8px; }
-#recordings li:first-child { padding-top: 0; }
+.recordings li:first-child { padding-top: 0; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 summary { cursor: pointer; font-weight: 600; }
 details[open] summary { margin-bottom: 8px; }
 .is-problem { color: var(--problem); }
 #find { margin-bottom: 12px; }
-#more { margin-top: 12px; }
+#earlier { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+h3 { font-size: 1rem; margin: 0; }
+#space { margin: 4px 0 12px; }
+#day-recordings:not(:empty) { margin-top: 16px; }
+#months { margin-top: 12px; }
+.month { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.month .toggle { border: 0; padding: 8px 0; text-align: left; justify-content: flex-start; flex: 1; flex-wrap: wrap; gap: 0 10px; }
+.month .toggle::before { content: '▸'; color: var(--quiet); }
+.month .toggle[aria-expanded=true]::before { content: '▾'; }
+.month + ul:not(:empty) { margin: 8px 0 0 14px; }
 .picture:not(:empty) { margin-top: 12px; }
 .chart { margin-top: 16px; position: relative; }
 .chart h3 { font-size: .92rem; margin: 0; display: flex; justify-content: space-between; }
@@ -104,3 +115,7 @@ main.card { display: block; }
 #alerts-off, #values-off { margin-top: 12px; }
 #values-form { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
 #values-done p { margin: 0 0 4px; }
+#check-values { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); font-variant-numeric: tabular-nums; }
+#check-values dt { overflow-wrap: anywhere; }
+#check-values small { display: block; }
+#check-again { margin-top: 12px; }
