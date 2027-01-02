@@ -23,13 +23,19 @@ public sealed record ReportAlarms(IReadOnlyList<ValueAlarm> Alarms, int Unread, 
     }
 
     /// <summary>
-    /// An alarm has whole seconds, and another recording can begin or end in the same second. Then the name of the recording
-    /// tells. An alarm of an older version has no name, and is rather shown than left out.
+    /// An alarm of one recording is in no other one, also if both cover the same time because the clock went back. An alarm that
+    /// went on into another recording goes by the time. It has whole seconds, and another recording can begin or end in the same
+    /// second. Then the name of the recording tells. An alarm of an older version has no name, and is rather shown than left out.
     /// </summary>
     private static bool WasOpenIn(ValueAlarm alarm, SummaryFile file)
     {
         var second = TimeSpan.FromSeconds(1);
         if (file is not { From: { } from, To: { } to } || alarm.Began > to || alarm.Ended + second <= from)
+        {
+            return false;
+        }
+
+        if (alarm.BeganIn is { } only && alarm.SeenIn == only && only != file.Info.Recording)
         {
             return false;
         }

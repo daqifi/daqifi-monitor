@@ -83,6 +83,11 @@ public sealed record ValueAlarm
     public string? BeganIn { get; init; }
     public string? SeenIn { get; init; }
 
+    internal const string ClockWentBack = "the clock of the computer went back";
+
+    /// <summary>Its times are from before the clock of the computer went back. Later alarms can have the same times.</summary>
+    public bool IsByOldClock { get; init; }
+
     public DateTimeOffset? ConfirmedAt { get; init; }
 
     /// <summary>The name that this person wrote.</summary>
@@ -114,7 +119,9 @@ public sealed record ValueAlarm
     public string AgainText(TimeZoneInfo zone, DateTimeOffset now) =>
         $"{Name} is still {Outside}.{(Last is { } value && WireText == "" ? $" It was {Rounded(value)} {Unit} at {Clock(LastAt, zone, now)}." : "")} Nobody has confirmed this alarm yet.";
 
-    public string EndText(TimeZoneInfo zone, DateTimeOffset now) => $"{Name} is well again since {Clock(Ended ?? now, zone, now)}.{WorstText}";
+    public string EndText(TimeZoneInfo zone, DateTimeOffset now) => EndedBecause == ClockWentBack
+        ? $"The clock of the computer went back, so the alarm of {Name} ended in the list. If the value is still outside, a new alarm begins.{WorstText}"
+        : $"{Name} is well again since {Clock(Ended ?? now, zone, now)}.{WorstText}";
 
     /// <summary>A limit, as the owner wrote it.</summary>
     internal static string Exact(double value) => value.ToString(CultureInfo.InvariantCulture);
