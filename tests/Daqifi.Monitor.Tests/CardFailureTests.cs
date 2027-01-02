@@ -278,6 +278,25 @@ public sealed class CardFailureTests
         Assert.Equal(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
     }
 
+    [Fact(DisplayName = "INV-022: A file that the card refused comes also when the clock goes back")]
+    public async Task A_file_that_the_card_refused_comes_also_when_the_clock_goes_back()
+    {
+        await using var setup = await RecordingAsync();
+        await setup.PassMinutesAsync(10);
+        for (var i = 0; i < 3; i++)
+        {
+            setup.Board.FailedDownloads.Enqueue("read 16384");
+        }
+
+        await setup.StopAsync();
+        await setup.PassMinutesAsync(3);
+        Assert.Empty(setup.Library.List());
+
+        setup.Time.Off = TimeSpan.FromDays(-20);
+        await setup.PassMinutesAsync(1);
+        Assert.Single(setup.Library.List());
+    }
+
     [Theory(DisplayName = "INV-031, INV-090: Stop does not wait for the copy, which follows with the next look")]
     [InlineData(false)]
     [InlineData(true)]
@@ -347,6 +366,23 @@ public sealed class CardFailureTests
         Assert.Equal((60 * 600) + 1, (await setup.Library.GetPreviewAsync(live, default)).Rows);
         Assert.Equal(["AI0", "AI5"], (await setup.Library.GetPreviewAsync(live, default)).Series.Select(s => s.Name));
 
+        await setup.PassMinutesAsync(35);
+        Assert.Null(setup.Engine.View().CardTrouble);
+    }
+
+    [Fact(DisplayName = "INV-074: A card gets its next try also when the clock goes back")]
+    public async Task A_card_gets_its_next_try_also_when_the_clock_goes_back()
+    {
+        await using var setup = await RecordingAsync(isUsb: true, plan: TestSetup.Plan(collectEvery: null));
+        setup.Board.CardLastsFor = TimeSpan.FromSeconds(20);
+        await setup.PassMinutesAsync(3);
+        Assert.True(setup.Engine.View().Current!.IsLive);
+
+        setup.Board.CardLastsFor = null;
+        setup.Time.Off = TimeSpan.FromDays(-20);
+        await setup.PassMinutesAsync(1);
+        Assert.False(setup.Engine.View().Current!.IsLive);
+        Assert.Equal(2, setup.Board.Interface);
         await setup.PassMinutesAsync(35);
         Assert.Null(setup.Engine.View().CardTrouble);
     }

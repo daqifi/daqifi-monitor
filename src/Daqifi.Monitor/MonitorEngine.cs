@@ -96,6 +96,9 @@ public sealed class SensorChangedException(int input, Sensor? now)
 /// </summary>
 public sealed class MonitorEngine : ICopyHost, IDisposable
 {
+    /// <summary>A time server sets a clock back by less than this. The monitor ignores that.</summary>
+    internal static readonly TimeSpan SmallCorrection = TimeSpan.FromMinutes(1);
+
     private const int KeptEvents = 60;
     private const int FailuresBeforeSearch = 3;
     private const int FailuresBetweenSearches = 15;
@@ -1056,7 +1059,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             BadLooks = isBad ? watch.BadLooks + 1 : wrote ? 0 : watch.BadLooks,
             StreamedAtLastWrite = streamedAtLastWrite,
             HasLost = watch.HasLost || lost,
-            GoodSince = isBad ? at : watch.GoodSince,
+            GoodSince = isBad || at < watch.GoodSince ? at : watch.GoodSince,
         };
         if (_saved.CardTrouble is not null && !isBad && at - watch.GoodSince >= _proof)
         {
@@ -1114,7 +1117,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>Whether the recording that should run now does not use the card.</summary>
     private bool IsAroundCard =>
-        _saved.Plan is { WithoutCard: true } || _saved.CardTrouble?.DetourUntil > _time.GetUtcNow();
+        _saved.Plan is { WithoutCard: true }
+        || (_saved.CardTrouble?.DetourUntil - _time.GetUtcNow() is { } left
+            && left > TimeSpan.Zero && left <= CardCopier.LongestWait + SmallCorrection); // longer: the clock went back
 
     /// <summary>
     /// Whether a recording comes straight here, and goes on. One that has to end is over after this: it broke off, it
@@ -2004,8 +2009,20 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         return !_takesNoFile;
     }
 
-    private DateTimeOffset? NextCollectionAt() =>
-        _saved is { Plan.CollectEveryMinutes: { } minutes, Current: { } current } ? current.StartedAt.AddMinutes(minutes) : null;
+    /// <summary>
+    /// When the next file is due. A start that is still to come is from before the clock went back. Nobody knows how long ago that
+    /// was, so the file is due now, and the next one starts by the new clock.
+    /// </summary>
+    private DateTimeOffset? NextCollectionAt()
+    {
+        if (_saved is not { Plan.CollectEveryMinutes: { } minutes, Current: { } current })
+        {
+            return null;
+        }
+
+        var now = _time.GetUtcNow();
+        return current.StartedAt - now > SmallCorrection ? now : current.StartedAt.AddMinutes(minutes);
+    }
 
     /// <summary>
     /// Keeps what has happened, or what the owner wants now. It counts at once. A disk that takes no file must keep neither a
