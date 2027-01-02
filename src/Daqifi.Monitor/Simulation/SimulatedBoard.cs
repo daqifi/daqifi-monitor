@@ -32,6 +32,9 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     /// <summary>What a board has until a program sets it, and again after a loss of power.</summary>
     private const long NoLargestFile = 4_185_448_858;
 
+    /// <summary>For so long, an input that was just switched on gives the value of its last measurement. Here that is always -5 V.</summary>
+    private const int OldValueMs = 50;
+
     private static int _lastPort = Random.Shared.Next(20_000, 30_000);
 
     private readonly TimeProvider _time;
@@ -47,6 +50,8 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     private bool _sdEnabled;
     private bool _digital;
     private uint _mask;
+    private uint _justOn;
+    private long _switchedAt;
     private int _rate;
     private long _largestFile = NoLargestFile;
     private string _file = "default.bin";
@@ -126,6 +131,9 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
 
     /// <summary>Whether the next recording does not reach the card.</summary>
     public bool LosesNextFile { get; set; }
+
+    /// <summary>Whether the question for the voltages is refused.</summary>
+    public bool RefusesVoltages { get; set; }
 
     /// <summary>Whether starts are refused, as with a card that is not FAT32.</summary>
     public bool RefusesStart { get; set; }
@@ -658,9 +666,10 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             case "ENA:VOLT:DC?":
                 return string.Create(CultureInfo.InvariantCulture, $"{_mask}\r\n");
             case "MEAS:VOLT:DC?":
-                return Voltages();
+                return RefusesVoltages ? Refuse("-200,\"Execution error\"") : Voltages();
             case "ENA:VOLT:DC":
-                _mask = uint.Parse(arguments, CultureInfo.InvariantCulture);
+                var mask = uint.Parse(arguments, CultureInfo.InvariantCulture);
+                (_justOn, _switchedAt, _mask) = (mask & ~_mask, Environment.TickCount64, mask);
                 return "";
             case "DIO:PORT:ENA":
                 _digital = arguments == "1";
@@ -693,6 +702,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         var seconds = (_time.GetUtcNow() - _bootedAt).TotalSeconds;
         var inputs = Enumerable.Range(0, Model.Analog).Select(i => (_mask >> i & 1) == 0 ? "0.0000"
             : _isInStandby || i == InputWithoutValue ? "9.91E+37"
+            : (_justOn >> i & 1) != 0 && Environment.TickCount64 - _switchedAt < OldValueMs ? "-5.0000"
             : GivesMillivolts ? string.Create(CultureInfo.InvariantCulture, $"{(long)(Signal(i, seconds) * 1000.0 * Model.Range / Model.FullScale)}")
             : string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * (double)Model.Range / Model.FullScale:0.0000}"));
         return string.Join(',', inputs.Concat(Enumerable.Repeat("3.3000", 32))) + "\r\n";

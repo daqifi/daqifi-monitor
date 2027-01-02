@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Daqifi.Monitor.Recordings;
 
 namespace Daqifi.Monitor.Tests;
 
@@ -40,6 +41,9 @@ public sealed class CheckInputsTests
             return await NextAsync();
         }
 
+        /// <summary>How many readings came that nobody has taken.</summary>
+        public int Left => _readings.Reader.Count;
+
         public Task CloseAsync() => _page.CancelAsync();
 
         public async ValueTask DisposeAsync()
@@ -80,6 +84,37 @@ public sealed class CheckInputsTests
         Assert.Equal(files, setup.Board.Files.Count);
         Assert.False(setup.Board.IsInStandby);
         Assert.Null(setup.Engine.View().Problem);
+    }
+
+    [Fact(DisplayName = "INV-191: What the board measures of itself stays on during the check")]
+    public async Task What_the_board_measures_of_itself_stays_on()
+    {
+        const uint Battery = 1u << 20;
+        await using var setup = await ReadyAsync();
+        setup.Board.InputsOn = Battery;
+        await using var check = new OpenCheck(setup.Engine);
+
+        await check.NextAsync();
+        Assert.Equal(AllInputs | Battery, setup.Board.InputsOn);
+
+        await check.CloseAsync();
+        await check.Ended;
+        Assert.Equal(Battery, setup.Board.InputsOn);
+    }
+
+    [Fact(DisplayName = "INV-191, INV-192: A board that refuses the question ends the check, and is left as it was")]
+    public async Task A_board_that_refuses_the_question_is_left_as_it_was()
+    {
+        await using var setup = await ReadyAsync(isUsb: true);
+        setup.Board.LosePower();
+        await using var check = new OpenCheck(setup.Engine);
+        await check.NextAsync();
+
+        setup.Board.RefusesVoltages = true;
+
+        Assert.Contains("no more", await check.Ended);
+        Assert.Equal(0u, setup.Board.InputsOn);
+        Assert.True(setup.Board.IsInStandby);
     }
 
     [Fact(DisplayName = "INV-191: A board in standby is switched on for the check, and goes back into standby")]
@@ -203,6 +238,20 @@ public sealed class CheckInputsTests
         Assert.Equal(before, setup.Board.InputsOn);
     }
 
+    [Fact(DisplayName = "INV-192: A closed page ends the check at once, and not after many more questions")]
+    public async Task A_closed_page_ends_the_check_at_once()
+    {
+        await using var setup = await ReadyAsync(most: 300);
+        await using var check = new OpenCheck(setup.Engine);
+        await check.NextAsync();
+        await check.CloseAsync();
+
+        await check.Ended;
+
+        // The check can be in the middle of a reading when the page closes.
+        Assert.InRange(check.Left, 0, 20);
+    }
+
     [Fact(DisplayName = "INV-192: A connection that breaks ends the check, and the owner hears it")]
     public async Task A_connection_that_breaks_ends_the_check()
     {
@@ -232,6 +281,21 @@ public sealed class CheckInputsTests
         setup.Engine.SetSensor(SensorTests.Oven(top: 400));
         inputs = await check.NewAsync();
         Assert.Equal((inputs[5].Volts!.Value - 1) * 100, inputs[5].Value!.Value, 9);
+    }
+
+    [Fact(DisplayName = "INV-193: The value of a sensor allows for the load of the input")]
+    public async Task The_value_of_a_sensor_allows_for_the_load_of_the_input()
+    {
+        await using var setup = await ReadyAsync();
+        var level = new Sensor { Input = 5, Name = "Level", Unit = "bar", Kind = SensorKind.CurrentLoop, Resistor = 250, ValueAt4 = 0, ValueAt20 = 10 };
+        setup.Engine.SetSensor(level);
+        await using var check = new OpenCheck(setup.Engine);
+
+        var input = (await check.NextAsync())[5];
+
+        // 20 kΩ beside 250 Ω
+        Assert.Equal((level with { InputLoad = 20_000 }).ToValue(input.Volts!.Value), input.Value);
+        Assert.NotEqual(level.ToValue(input.Volts!.Value), input.Value);
     }
 
     [Fact(DisplayName = "INV-193: An input that the board has not measured has no value")]
