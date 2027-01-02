@@ -52,8 +52,21 @@ wait_for() {
 page_is_there() { [[ $(curl -s "$page/") == *'<title>DAQiFi Monitor</title>'* ]]; }
 page_is_gone() { ! curl -s -o /dev/null "$page/"; }
 version_of() { basename "$1" | sed -E 's/.*[-_]([0-9]+\.[0-9]+\.[0-9]+)[-_.].*/\1/'; }
+# One file of this recording, checked and without a gap.
+is_complete() { state $page | jq -e --arg label "$1" '[.recordings[] | select(.label == $label)] | length == 1 and .[0].health.state == "Complete"'; }
+metrics() { curl -sf -H "Authorization: Bearer $token" http://localhost:8789/metrics; }
+# What the owner had before the update is still there, byte for byte.
+check_all_is_kept() {
+  state $page | jq -e '.monitor.sensors | length == 1 and .[0].name == "Oven 2" and .[0].unit == "°C" and .[0].valueB == 200' >/dev/null || fail "the sensor is not as before"
+  curl -sf $page/api/fleet | jq -e 'length == 1 and .[0].name == "Greenhouse"' >/dev/null || fail "the board has lost its name"
+  is_complete "Before the update" >/dev/null || fail "the first recording is not as before"
+  curl -sf -o "$work/after.bin" "$page/api/recordings/$first"
+  cmp "$work/before.bin" "$work/after.bin" || fail "the first recording has changed"
+  curl -sf -o "$work/after.csv" "$page/api/recordings/$first/csv"
+  cmp "$work/before.csv" "$work/after.csv" || fail "the table of the first recording has changed"
+  wait_for "the token for other programs does not work any more" metrics
+}
 is_recording() { state $page | jq -e '.monitor.current != null'; }
-is_complete() { state $page | jq -e '[.recordings[] | select(.label == "Package test")] | length == 1 and .[0].health.state == "Complete"'; }
 
 say "Install $(version_of "$old")"
 install "$old"
@@ -68,6 +81,23 @@ demo=$!
 trap 'kill $demo 2>/dev/null || true' EXIT
 wait_for "the demo does not start" state http://localhost:8790
 do_it board "{\"host\":\"127.0.0.1\",\"port\":$(state http://localhost:8790 | jq .monitor.port)}"
+
+say "Set up what an owner has, with a first recording"
+do_it name '{"name":"Greenhouse"}'
+do_it sensors '{"sensor":{"input":1,"name":"Oven 2","unit":"°C","kind":"twoPoints","voltsA":0,"valueA":0,"voltsB":5,"valueB":200}}'
+do_it values '{"isOn":true,"port":8789,"forOthers":false}'
+token=$(jq -r .token "$work/answer" | tr -d '\r')
+wait_for "the values for other programs do not come" metrics
+do_it start '{"channels":[0,1],"rateHz":10,"label":"Before the update"}'
+sleep 5
+do_it stop '{}'
+wait_for "the first file is not complete" is_complete "Before the update"
+first=$(state $page | jq -r '.recordings[0].name' | tr -d '\r')
+curl -sf -o "$work/before.bin" "$page/api/recordings/$first"
+curl -sf -o "$work/before.csv" "$page/api/recordings/$first/csv"
+head -1 "$work/before.csv" | grep -q "Oven 2" || fail "the table has no column for the sensor"
+
+say "Record during the update"
 do_it start '{"channels":[0,1],"rateHz":10,"label":"Package test"}'
 is_recording >/dev/null || fail "nothing records"
 if [ "$system" = windows ]; then
@@ -79,6 +109,7 @@ install "$new"
 wait_for "the page does not come back" page_is_there
 [ "$("$program" --version | tr -d '\r')" = "$(version_of "$new")" ] || fail "the update did not install"
 is_recording >/dev/null || fail "the update has lost the recording"
+check_all_is_kept
 
 if [ "$system" = mac ]; then
   for fault in "exit 1" 'if [ "$1" != --help ]; then exit 1; fi'; do
@@ -132,7 +163,8 @@ fi
 say "Stop, and collect the file"
 # Also after a restart, the monitor has to know that this recording is its own.
 do_it stop '{}'
-wait_for "the file is not complete" is_complete
+wait_for "the file is not complete" is_complete "Package test"
+check_all_is_kept
 state $page | jq '.recordings'
 
 say "Remove"
@@ -150,7 +182,8 @@ if [ "$system" = windows ]; then
   say "Install it again, with the recordings from before"
   install "$new" || fail "it does not install again"
   wait_for "the page does not come" page_is_there
-  wait_for "the recording is not on the page" is_complete
+  wait_for "the recording is not on the page" is_complete "Package test"
+  check_all_is_kept
   powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-rights.ps1 || fail "the rights are wrong"
   remove
   wait_for "the page is still there" page_is_gone
