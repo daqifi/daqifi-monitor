@@ -43,7 +43,7 @@ public sealed class RecordingReport
     private XGraphics Page => _pages[^1];
 
     /// <param name="zone">That of the computer. Each time has its distance from UTC, so a reader elsewhere can't take it wrongly.</param>
-    /// <param name="alarms">Null: this computer does not have the list, for example a server with the web version.</param>
+    /// <param name="alarms">Null: this computer does not have the list, for example a server before the monitor has sent it.</param>
     public static byte[] Write(RecordingSummary recording, TimeZoneInfo zone, DateTimeOffset now, ReportAlarms? alarms)
     {
         var report = new RecordingReport(recording, zone, alarms);
@@ -226,12 +226,17 @@ public sealed class RecordingReport
         _y += 6;
         if (_alarms is null)
         {
-            Write("This computer does not have the list of alarms. A report made by the monitor that recorded has it.", _text, _ink);
+            Write("This server does not have the list of alarms yet. A report made by the monitor that recorded has it.", _text, _ink);
             return;
         }
 
         Write(_alarms.Alarms.Count > 0 ? "Each time at which a sensor was outside its limits. “Confirmed by” is the name that this person wrote."
             : "The list of the monitor has no alarm from this time. It has alarms only from times in which a limit was set.", _alarms.Alarms.Count > 0 ? _small : _text, _alarms.Alarms.Count > 0 ? _quiet : _ink);
+        if (_alarms.AsOf is { } asOf)
+        {
+            Write($"The list is a copy on this server. The last report of the monitor came at {At(asOf)}.", _small, _quiet);
+        }
+
         if (_alarms.Unread > 0)
         {
             Write(Text($"{_alarms.Unread:N0} {(_alarms.Unread == 1 ? "file was" : "files were")} not read for alarms yet, so some can be missing here."), _text, _alert);

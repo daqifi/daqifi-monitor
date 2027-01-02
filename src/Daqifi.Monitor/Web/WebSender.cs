@@ -35,6 +35,8 @@ public sealed class WebSender(
     /// <summary>The mark of the list of which the server has all.</summary>
     private string? _settled;
 
+    private readonly AlarmsToSend _alarms = new();
+
     private bool _wasRefused;
 
     /// <summary>
@@ -56,13 +58,16 @@ public sealed class WebSender(
             !hasList ? [] : list.Recordings.Where(r => r.Recording is null || r.Health is not null).Select(r => new OfferedRecording(r.Name, r.Size, r.Crc32, r.Health)).ToList(),
             fleet?.Invoke(),
             list.Mark,
-            hasList);
+            hasList,
+            // After the look at the recordings: the alarms of a file that the server gets must not be missing there.
+            _alarms.Next(engine.Alarms.All(), engine.Alarms.MissingUntil, engine.UnreadForAlarms(list.Recordings)));
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
         answer.EnsureSuccessStatusCode();
         var wishes = await answer.Content.ReadFromJsonAsync<WebWishes>(limit.Token);
         _settled = wishes?.Settled;
+        _alarms.Answered(wishes?.AlarmsMark);
 
         // The server started again, or lost a file. It gets the list at once.
         return !hasList && _settled is null ? await ReportAsync(ct) : wishes?.Missing ?? [];

@@ -128,6 +128,112 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.Single(await sender.ReportAsync(default));
     }
 
+    [Fact(DisplayName = "INV-201: The server gets the list of alarms once, and then only what changed")]
+    public async Task The_server_gets_the_list_of_alarms_once_and_then_what_changed()
+    {
+        var line = new Listener();
+        WebSender Sends() => new(
+            new WebLink(_app.Urls.First(), _key), _setup.Engine, _setup.Library, new HttpClient(line, disposeHandler: false), TimeSpan.FromHours(1), NullLogger<WebSender>.Instance);
+        var sender = Sends();
+        var book = _setup.Engine.Alarms;
+        var (first, second) = (book.Begin(Alarm(0)), book.Begin(Alarm(1)));
+
+        // The answer to the first report says that this server takes alarms.
+        await sender.ReportAsync(default);
+        Assert.Null(line.Alarms[^1]);
+        Assert.Null(Desk.ValueAlarms.Kept);
+        await sender.ReportAsync(default);
+        Assert.Equal(book.All(), Desk.ValueAlarms.Kept!.Alarms);
+
+        await sender.ReportAsync(default);
+        Assert.Null(line.Alarms[^1]);
+        book.Confirm(first, "Ana Ruiz");
+        await sender.ReportAsync(default);
+        Assert.Equal(first, Assert.Single(line.Alarms[^1]!.Changed).Id);
+        Assert.Equal(book.All(), Desk.ValueAlarms.Kept!.Alarms);
+
+        // The server starts again and has its list still. The monitor starts again and sends all once.
+        await StopAsync();
+        await StartAsync();
+        Assert.Equal(book.All(), Desk.ValueAlarms.Kept!.Alarms);
+        sender = Sends();
+        await sender.ReportAsync(default);
+        await sender.ReportAsync(default);
+        Assert.Equal(2, line.Alarms[^1]!.Changed.Count);
+
+        // The server loses its list, and gets it again.
+        await StopAsync();
+        foreach (var file in Directory.GetFiles(_folder, "web-alarms.json", SearchOption.AllDirectories))
+        {
+            File.Delete(file);
+        }
+
+        await StartAsync();
+        sender = Sends();
+        await sender.ReportAsync(default);
+        await sender.ReportAsync(default);
+        book.End(second, _setup.Time.GetUtcNow());
+        await sender.ReportAsync(default);
+        Assert.Equal(book.All(), Desk.ValueAlarms.Kept!.Alarms);
+    }
+
+    [Fact(DisplayName = "INV-201: Changes of a list that the server does not have change nothing there, and all of it follows")]
+    public void Changes_of_another_list_change_nothing()
+    {
+        var path = Path.Combine(_folder, "alarms-alone.json");
+        var (sends, server) = (new AlarmsToSend(), new WebAlarms(path));
+        List<ValueAlarm> list = [Alarm(0) with { Id = 1 }, Alarm(1) with { Id = 2 }];
+        SentAlarms? Next() => sends.Next(list, null, []);
+
+        // An older server does not answer with a mark, and it gets no list each minute.
+        sends.Answered(null);
+        Assert.Null(Next());
+
+        sends.Answered(server.Take(Next()));
+        sends.Answered(server.Take(Next()));
+        Assert.Equal(list, server.Kept!.Alarms);
+
+        // One goes and one comes, and the answer to that is lost.
+        list = [list[1], Alarm(2) with { Id = 3 }];
+        var sent = Next()!;
+        Assert.Equal(([1L], [3L]), (sent.Gone, sent.Changed.Select(a => a.Id).ToList()), (a, b) => a.Item1.SequenceEqual(b.Item1) && a.Item2.SequenceEqual(b.Item2));
+        server.Take(sent);
+        Assert.Equal(list, server.Kept!.Alarms);
+        list = [list[1]];
+        sends.Answered(server.Take(Next()));
+        Assert.Equal(2, server.Kept!.Alarms.Count);
+        sends.Answered(server.Take(Next()));
+        Assert.Equal(list, server.Kept!.Alarms);
+    }
+
+    [Fact(DisplayName = "INV-201, INV-054: The report and the table of the web version have the alarms, and say from when the list is")]
+    public async Task The_report_of_the_web_version_has_the_alarms()
+    {
+        await RecordAsync();
+        var file = Assert.Single(_setup.Library.List());
+        var id = _setup.Engine.Alarms.Begin(Alarm(0) with { Began = file.SamplesFrom!.Value.AddSeconds(1), Ended = file.SamplesFrom.Value.AddSeconds(2) });
+        _setup.Engine.Alarms.Confirm(id, "Ana Ruiz");
+        var sender = Sender();
+        await sender.SendAsync(Assert.Single(await sender.ReportAsync(default)), default);
+        await sender.ReportAsync(default);
+        var summary = await RecordingSummary.ReadAsync(Library, new ReportScope(null), default);
+
+        var alarms = Desk.ValueAlarms.Of(summary, Desk.State.ReportedAt)!;
+        Assert.Equal("Ana Ruiz", Assert.Single(alarms.Alarms).ConfirmedBy);
+        Assert.Equal((0, false, Desk.State.ReportedAt), (alarms.Unread, alarms.IsCut, alarms.AsOf));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.GetAsync("/api/alarms.csv")).StatusCode);
+        _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        await LogInAsync(Password);
+        Assert.Contains("Ana Ruiz", await _http.GetStringAsync("/api/alarms.csv"));
+        Assert.Equal("application/pdf", (await _http.GetAsync("/api/report")).Content.Headers.ContentType!.MediaType);
+    }
+
+    private ValueAlarm Alarm(int minute) => new()
+    {
+        Id = 0, Input = 5, Name = "Печь 2", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = _setup.Time.GetUtcNow().AddMinutes(minute),
+    };
+
     [Fact(DisplayName = "INV-153: A file that goes away while the server compares the lists is asked for again")]
     public async Task A_file_that_goes_away_while_the_server_compares_the_lists_is_asked_for_again()
     {
@@ -425,6 +531,7 @@ public sealed class WebAppTests : IAsyncLifetime
     [InlineData("stop")]
     [InlineData("collect")]
     [InlineData("board")]
+    [InlineData("confirm-alarm")]
     public async Task The_web_version_refuses_to_control_the_board(string action)
     {
         _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
@@ -621,11 +728,16 @@ public sealed class WebAppTests : IAsyncLifetime
 
         public List<bool> HadList { get; } = [];
 
+        /// <summary>The alarms of each report. Null: none was in it.</summary>
+        public List<SentAlarms?> Alarms { get; } = [];
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == HttpMethod.Post)
             {
-                HadList.Add((await request.Content!.ReadAsStringAsync(cancellationToken)).Contains("crc32", StringComparison.Ordinal));
+                var report = await request.Content!.ReadAsStringAsync(cancellationToken);
+                HadList.Add(report.Contains("crc32", StringComparison.Ordinal));
+                Alarms.Add(JsonSerializer.Deserialize<WebReport>(report, JsonSerializerOptions.Web)!.Alarms);
             }
 
             return await base.SendAsync(request, cancellationToken);

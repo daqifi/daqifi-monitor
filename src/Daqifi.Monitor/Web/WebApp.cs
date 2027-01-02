@@ -1,5 +1,7 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Recordings;
 using Microsoft.AspNetCore.Http.Features;
 
@@ -88,7 +90,7 @@ public static class WebApp
         {
             board.AddEndpointFilter(async (context, next) =>
                 Station(context.HttpContext) is not null ? await next(context) : Results.NotFound(new { Message = "This board is not here any more." }));
-            MonitorApp.MapRecordings(board, c => Station(c)?.Library);
+            MonitorApp.MapRecordings(board, c => Station(c)?.Library, (c, recording) => Station(c)?.Desk is { } desk ? desk.ValueAlarms.Of(recording, desk.State.ReportedAt) : null);
             MapBoard(board);
         }
 
@@ -105,13 +107,15 @@ public static class WebApp
             ? Results.Ok(new
             {
                 station.Desk.State.Monitor,
-                Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
+                Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent, HasAlarms = station.Desk.ValueAlarms.Kept is not null },
                 FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = MonitorApp.HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
                 Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),
             })
             : Results.NotFound());
+        app.MapGet("/api/alarms.csv", (HttpContext context) => Station(context) is { Desk.ValueAlarms.Kept: { } kept } station
+            ? Results.File(Encoding.UTF8.GetBytes(AlarmBook.ToCsv(kept.Alarms)), "text/csv; charset=utf-8", $"alarms-board-{station.Id}.csv") : Results.NotFound());
         app.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, HttpContext context) =>
             Station(context) is not { } station || station.Library.Find(name) is not { } info ? Results.NotFound()
             : form.Days is < 1 or > ShareDesk.MaxDays ? Results.BadRequest()

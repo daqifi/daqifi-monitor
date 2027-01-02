@@ -36,7 +36,7 @@ The same checksum means the same file. The monitor also compares each file with 
 
 - It does not say that a process, a sensor or the computer meets a standard or a regulation. It shows what the files contain.
 - It does not say that all values were good. The monitor has alarms only from times in which you had set a limit. The name beside a confirmation is what somebody wrote on the page.
-- A report from the web version has no alarms, because the server does not have the list.
+- A report from the web version has the alarms as the monitor sent them last, and it says when that was. You confirm an alarm on the page of the monitor, not on the web version.
 - The PDF itself has no digital signature. Somebody with the right program can change it. The checksums are about the original files.
 - Digital inputs are recorded and not in the report. The CSV table has them.
 - Names in Latin, Greek and Cyrillic letters are shown. Other letters, such as Chinese, appear as boxes.

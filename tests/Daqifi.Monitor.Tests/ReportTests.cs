@@ -158,7 +158,7 @@ public sealed class ReportTests
             };
             PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, -60, 0, "a.bin"), Alarm(2, 0, 60, "b.bin"), Alarm(3, 1, 60, null), Alarm(4, -60, -1, null)] });
             var book = new AlarmBook(path, setup.Time);
-            async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book, _ => false).Alarms.Select(a => a.Id).Order()];
+            async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book.All(), book.MissingUntil, _ => false).Alarms.Select(a => a.Id).Order()];
 
             var (ofA, ofB) = (await In("a.bin"), await In("b.bin"));
             Assert.Equal([1, 4], ofA);
@@ -179,7 +179,7 @@ public sealed class ReportTests
         // The oldest one stays, because nobody has confirmed it. So its time says nothing about what is missing.
         PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, -60, false), Alarm(2, 5, true), .. Enumerable.Range(3, AlarmBook.Kept - 3).Select(i => Alarm(i, 60, false))] });
         var book = new AlarmBook(path, setup.Time);
-        ReportAlarms Of(AlarmBook list) => ReportAlarms.Of(summary, list, _ => false);
+        ReportAlarms Of(AlarmBook list) => ReportAlarms.Of(summary, list.All(), list.MissingUntil, _ => false);
         Assert.Equal((1, false), (Of(book).Alarms.Count, Of(book).IsCut));
 
         book.Begin(Alarm(0, 70, false));

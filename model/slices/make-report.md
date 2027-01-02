@@ -38,7 +38,7 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 | Another recording began in the second in which this one ended, and it has an alarm in that second | The owner makes the report | The alarm is only in the report of the other recording. |
 | The list was full, and an old alarm that nobody has confirmed stayed while a newer one was removed | The owner makes a report about the time of the removed one | It says that alarms can be missing. |
 | No limit was set | The owner makes the report | It says that the list has no alarm, and not that the values were good. |
-| The owner uses the web version | The owner makes the report | It says that the server does not have the list of alarms. |
+| The owner uses the web version | The owner makes the report | The alarms are in it, as the monitor sent them last. The report says when that was. If the server has no list yet, it says that. |
 | A recording from before this version | The owner makes the report | The board is not known. Everything else is there. |
 
 ## Decisions
@@ -56,5 +56,4 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 
 ## Open questions
 
-- Should the web version get the list of alarms?
 - Would a customer need a report by itself, at the end of each batch?

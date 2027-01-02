@@ -445,7 +445,7 @@ function renderAlarms(m) {
     return item;
   });
   $('alarms-old-section').hidden = !old.length;
-  $('alarms-csv').hidden = !!state.web;
+  $('alarms-csv').hidden = !!state.web && !state.web.hasAlarms;
   $('alarms-csv').href = at('api/alarms.csv');
   list('alarms-old', old, a => [a, day(a.began)], a => {
     const item = make('li');

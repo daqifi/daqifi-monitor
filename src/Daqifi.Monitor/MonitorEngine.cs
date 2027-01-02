@@ -670,7 +670,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>The alarms of these recordings, for their report.</summary>
-    public ReportAlarms AlarmsOf(RecordingSummary recording) => ReportAlarms.Of(recording, Alarms, file => IsToRead(file, _saved.Limits));
+    public ReportAlarms AlarmsOf(RecordingSummary recording) => ReportAlarms.Of(recording, Alarms.All(), Alarms.MissingUntil, file => IsToRead(file, _saved.Limits));
+
+    /// <summary>The names of files that are not read for alarms yet.</summary>
+    internal IReadOnlyList<string> UnreadForAlarms(IEnumerable<RecordingInfo> files)
+    {
+        var limits = _saved.Limits;
+        return [.. files.Where(f => IsToRead(f, limits)).Select(f => f.Name)];
+    }
 
     private bool IsToRead(RecordingInfo file, IReadOnlyList<ValueLimit> limits) => limits.Count > 0 && file is { Recording: not null, IsLive: false, SamplesFrom: not null }
         && file.DownloadedAt >= limits.Min(l => l.Since) && Alarms.IsNew(file);
