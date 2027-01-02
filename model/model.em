@@ -492,6 +492,18 @@ storyline "Share a recording" after "See it on the web" {
   }
 }
 
+storyline "Report a recording" after "Go on when the card fails" {
+  slice "Show Recording Report" {
+    view Recording Report from "Files Collected", "Recording Checked" note "slices/make-report.md" {
+      files
+      volts derived
+      "missing samples" derived
+      checksums derived
+    }
+    ui Report Form @Owner
+  }
+}
+
 storyline "Give the inputs names and units" after "Record and collect" {
   slice "Set Up Sensor" {
     ui Sensor Form @Owner

@@ -59,9 +59,15 @@ public sealed record RecordingInfo
     /// <summary>The sensors on its inputs, as they were at the start of the file.</summary>
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 
+    /// <summary>The board that made it. Null: another program started the file, or an older version brought it.</summary>
+    public RecordedBy? Board { get; init; }
+
     /// <summary>A name can come again with another recording. The bytes tell.</summary>
     public bool IsSameFileAs(RecordingInfo other) => (Name, Size, Crc32) == (other.Name, other.Size, other.Crc32);
 }
+
+/// <summary>The board that made a recording. It is for the owner only, so no shared page has it.</summary>
+public sealed record RecordedBy(string Model, string Serial, string Firmware);
 
 [JsonConverter(typeof(JsonStringEnumConverter<HealthState>))]
 public enum HealthState
@@ -79,6 +85,7 @@ public sealed record RecordingOrigin(string Recording, int RateHz, string? Label
 {
     public DateTimeOffset? FirstSampleAt { get; init; }
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+    public RecordedBy? Board { get; init; }
 }
 
 /// <summary>The part of the board state that turns the raw numbers of a file into volts.</summary>
@@ -360,6 +367,7 @@ public sealed partial class RecordingLibrary
                 Faults = origin?.Faults ?? [],
                 Scaling = BoardScaling.From(configuration),
                 Sensors = origin?.Sensors ?? [],
+                Board = origin?.Board,
             };
             Put(part, info);
             return info;
@@ -433,7 +441,7 @@ public sealed partial class RecordingLibrary
 
     /// <summary>Opens the file of exactly this recording. If another one takes its name later, the open file stays what it was.</summary>
     /// <exception cref="FileNotFoundException">The recording is gone, or another one has its name now.</exception>
-    private FileStream OpenFile(RecordingInfo info)
+    internal FileStream OpenFile(RecordingInfo info)
     {
         lock (_pairs)
         {
@@ -468,6 +476,7 @@ public sealed partial class RecordingLibrary
             IsLive = true,
             Scaling = BoardScaling.From(configuration),
             Sensors = origin.Sensors,
+            Board = origin.Board,
         };
         lock (_pairs)
         {
@@ -638,7 +647,7 @@ public sealed partial class RecordingLibrary
     }
 
     /// <summary>How many samples are missing between two that are this far apart.</summary>
-    private static long MissingIn(TimeSpan distance, TimeSpan step) => distance / step is > 1.5 and var steps ? (long)Math.Round(steps) - 1 : 0;
+    internal static long MissingIn(TimeSpan distance, TimeSpan step) => distance / step is > 1.5 and var steps ? (long)Math.Round(steps) - 1 : 0;
 
     private static TimeSpan PauseBetween(uint end, uint next, uint ticksPerSecond) =>
         TimeSpan.FromSeconds(unchecked(next - end) / (double)ticksPerSecond);
