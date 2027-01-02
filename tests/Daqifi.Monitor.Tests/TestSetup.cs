@@ -123,6 +123,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>What the monitor writes into its log.</summary>
     public ListLog Log { get; } = new();
 
+    /// <summary>After so many readings a check of the inputs ends. Counts from the next start of the monitor.</summary>
+    public int CheckMost { get; set; } = 300;
+
     /// <summary>Runs before each new connection.</summary>
     public Action Opening { get; set; } = () => { };
 
@@ -275,6 +278,8 @@ internal sealed class TestSetup : IAsyncDisposable
             },
             PortIsThere = port => port == UsbPort,
             LastWait = TimeSpan.FromMilliseconds(100),
+            CheckEvery = TimeSpan.FromMilliseconds(20),
+            CheckMost = CheckMost,
         });
     }
 }

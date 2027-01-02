@@ -140,6 +140,8 @@ function render() {
   renderFleet();
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
+  $('check-section').hidden = $('start-form').hidden;
+  if ($('check-section').hidden) $('check-section').open = false;
   if (m.board?.analogChannels) renderInputs(m.board.analogChannels, m.sensors ?? []);
   renderSensors(m);
   renderEstimate();
@@ -216,7 +218,7 @@ function renderWeb() {
     say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${then}`);
   }
   $('collect').hidden = $('stop').hidden = $('stop-anyway').hidden = true;
-  $('start-form').hidden = $('card-section').hidden = $('address-section').hidden = true;
+  $('start-form').hidden = $('check-section').hidden = $('card-section').hidden = $('address-section').hidden = true;
   $('web-end').hidden = false;
   $('reported').textContent = reportedAt ? `Last report ${when(reportedAt)}` : '';
   renderRecordings();
@@ -358,6 +360,66 @@ function renderSensors(m) {
     return item;
   });
 }
+
+let check = null; // Ends the check of the inputs that runs.
+
+function showReadings(inputs) {
+  // The same cells stay, so that a screen reader and a selection keep their place.
+  const box = $('check-values');
+  if (box.childElementCount !== inputs.length) box.replaceChildren(...inputs.map(() => {
+    const pair = make('div');
+    pair.append(make('dt'), make('dd'));
+    return pair;
+  }));
+  inputs.forEach(({ input, volts, name, unit, value }, i) => {
+    const [label, text] = box.children[i].children;
+    label.textContent = name ? `AI${input} · ${name}` : `AI${input}`;
+    text.replaceChildren(make('span', volts == null ? 'no value' : `${volts.toFixed(3)} V`));
+    // A sensor that is only a name gives the volts again.
+    if (name && volts != null && !(unit === 'V' && value === volts)) text.append(make('small', value == null ? `no value in ${unit}` : `${number(value)} ${unit}`));
+  });
+}
+
+// Runs until the page ends it, or the monitor does and says why.
+async function startCheck() {
+  endCheck();
+  const mine = check = new AbortController();
+  $('check-again').hidden = true;
+  $('check-state').textContent = 'Asking the board. If it is in standby, this takes some seconds.';
+  let end = null;
+  try {
+    const answer = await fetch(at('api/inputs'), { method: 'POST', headers: { 'X-DAQiFi-Monitor': '1' }, signal: mine.signal });
+    if (!answer.ok) throw new Error();
+    const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = ''; ;) {
+      const { value, done } = await reader.read();
+      if (done || check !== mine) break;
+      const lines = (rest + value).split('\n');
+      rest = lines.pop();
+      for (const line of lines.map(JSON.parse)) {
+        if (line.inputs) {
+          showReadings(line.inputs);
+          $('check-state').textContent = 'Live, once a second.';
+        } else end = line.message;
+      }
+    }
+  } catch {
+    // The page ended it, or the monitor is gone.
+  }
+  if (check !== mine) return;
+  // Old values must not look like those of now.
+  endCheck();
+  $('check-state').textContent = end ?? 'No connection to the monitor.';
+  $('check-again').hidden = false;
+}
+
+function endCheck() {
+  check?.abort();
+  check = null;
+  $('check-values').replaceChildren();
+}
+$('check-section').addEventListener('toggle', () => $('check-section').open ? startCheck() : endCheck());
+$('check-again').addEventListener('click', startCheck);
 
 let changing = null; // The sensor that the owner has in the form, to change it.
 
@@ -827,7 +889,7 @@ function clearPage() {
   document.querySelector('main').hidden = true;
   $('start-form').reset();
   $('found').replaceChildren();
-  $('card-section').open = $('sensors-section').open = false;
+  $('card-section').open = $('sensors-section').open = $('check-section').open = false;
   fillSensor({ kind: 'twoPoints', input: 0 });
   changing = null;
   for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'address-answer']) say(id, null);
@@ -852,5 +914,12 @@ async function keepFresh() {
   if (!document.hidden) await refresh();
   setTimeout(keepFresh, state?.monitor?.activity || busy ? 1000 : 5000);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => {
+  // Nobody looks at a hidden page, and a phone can keep it for days.
+  if (document.hidden) endCheck();
+  else {
+    refresh();
+    if ($('check-section').open && !check) startCheck();
+  }
+});
 keepFresh();

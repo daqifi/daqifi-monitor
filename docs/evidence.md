@@ -290,6 +290,19 @@ Corrected after it, in the source and not in 0.6.0:
 - A second monitor on a used port ended with an error over many lines (INV-189). After the correction, a restart right after 20 closed connections still got its port.
 - The guide asked for the .NET SDK to try the program without a board. The installed program has the demo, now on a port of its own.
 
+## The inputs before a recording
+
+On 2027-01-02, "Check the inputs" ran on a real Nyquist 1 with firmware 3.10.0, over USB and WiFi (INV-190 to INV-193).
+
+- The first values came after 0.24 s over USB and 0.39 s over WiFi, and then once a second. From standby over USB they took 6 to 7 s and were right at once. A board in standby can't be reached over WiFi.
+- An input that was wired to an output followed it with the next reading.
+- Afterwards the power, the inputs and the remembered sampling rate were as before. The rate was not lowered in this test.
+- A recording to the card, a closed page, a stream of another program and the end after 5 minutes each ended the check as described.
+- In standby the board gave 9.91E+37 for inputs that are on, and 0 for the others.
+- Fault: after another program had switched inputs off during the check, the page showed 0 V for them. Now it shows "no value". That was tested with the simulated board only.
+
+Not tried: the start of a recording over WiFi during a check, and a stream of another program over USB while the monitor uses WiFi.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

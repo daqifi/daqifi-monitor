@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
@@ -383,6 +384,7 @@ public static class MonitorApp
         app.MapPost("/api/stop", (Station station) => DoAsync(() => station.Engine.StopAsync(running)));
         app.MapPost("/api/stop-anyway", (Station station) => DoAsync(() => station.Engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
+        app.MapPost("/api/inputs", (HttpContext context, Station station) => SendInputsAsync(context, station, running));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
         app.MapPost("/api/sensors", async (SensorSetup setup, Station station) =>
@@ -409,6 +411,37 @@ public static class MonitorApp
             var answer = await DoAsync(() => fleet.RemoveAsync(station, running));
             return fleet.Stations.Contains(station) ? answer : Results.Ok(new { station.Library.Folder });
         });
+    }
+
+    /// <summary>One line of JSON for each reading, for as long as the page listens, and at last one with the reason for the end.</summary>
+    private static async Task SendInputsAsync(HttpContext context, Station station, CancellationToken running)
+    {
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, running);
+        context.Response.ContentType = "application/x-ndjson";
+        string reason;
+        try
+        {
+            reason = await station.Engine.CheckInputsAsync(inputs => SendAsync(new { Inputs = inputs }), end.Token);
+        }
+        catch (MonitorException e)
+        {
+            reason = e.Message;
+        }
+
+        await SendAsync(new { Message = reason });
+
+        async Task SendAsync(object line)
+        {
+            try
+            {
+                await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", end.Token);
+                await context.Response.Body.FlushAsync(end.Token);
+            }
+            catch (Exception e) when (e is OperationCanceledException or IOException)
+            {
+                // The page is closed. The board still has to be put back as it was.
+            }
+        }
     }
 
     private static string Checked(string? host, int? port) =>

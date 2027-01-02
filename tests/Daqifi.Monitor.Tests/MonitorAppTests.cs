@@ -53,6 +53,27 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.DoesNotContain("\n", error.Message);
     }
 
+    [Fact(DisplayName = "INV-190, INV-192: The page gets a line for each reading, and the board is free again after the page is closed")]
+    public async Task The_page_gets_a_line_for_each_reading()
+    {
+        Assert.False((await _client.PostAsync("/api/inputs", null)).IsSuccessStatusCode);
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        using (var answer = await _client.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/api/inputs"), HttpCompletionOption.ResponseHeadersRead))
+        {
+            using var lines = new StreamReader(await answer.Content.ReadAsStreamAsync());
+            for (var i = 0; i < 2; i++)
+            {
+                var line = JsonSerializer.Deserialize<JsonElement>((await lines.ReadLineAsync())!);
+                Assert.Equal(16, line.GetProperty("inputs").GetArrayLength());
+                Assert.True(line.GetProperty("inputs")[3].GetProperty("volts").GetDouble() >= 0);
+            }
+        }
+
+        (await _client.PostAsJsonAsync("/api/start", TestSetup.Plan())).EnsureSuccessStatusCode();
+        var refused = await (await _client.PostAsync("/api/inputs", null)).Content.ReadAsStringAsync();
+        Assert.Contains("does not record", JsonSerializer.Deserialize<JsonElement>(refused).GetProperty("message").GetString());
+    }
+
     [Fact(DisplayName = "INV-031: From the page, a recording starts, stops and is downloaded")]
     public async Task From_the_page_a_recording_starts_stops_and_is_downloaded()
     {

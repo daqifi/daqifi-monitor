@@ -109,6 +109,59 @@ test('INV-188: an open page says that the monitor was updated, and loads the new
   assert.ok(await notice.isHidden());
 });
 
+test('INV-190, INV-192, INV-193: the inputs are shown while the check is open, and a recording ends it', async () => {
+  await page.goto(address);
+  await page.getByText('Ready').waitFor();
+  const section = page.locator('#check-section');
+  await section.getByText('Check the inputs').click();
+  await section.getByText('Live, once a second').waitFor();
+  const cells = section.locator('dd');
+  assert.equal(await cells.count(), 16);
+  assert.match(await cells.first().textContent(), /^\d\.\d{3} V/);
+
+  await section.getByText('Check the inputs').click();
+  await cells.first().waitFor({ state: 'detached' });
+  await section.getByText('Check the inputs').click();
+  await cells.first().waitFor();
+
+  // Also when the recording was started on another device.
+  await change(m => { m.plan = { channels: [0], rateHz: 10, label: 'Tomatoes' }; });
+  await section.waitFor({ state: 'hidden' });
+  assert.equal(await cells.count(), 0);
+  await page.unroute('**/api/state');
+  await section.waitFor();
+  assert.ok(!await section.evaluate(s => s.open));
+});
+
+test('INV-192, INV-193: a check that ended shows the reason and no old values', async () => {
+  const line = data => JSON.stringify(data) + '\n';
+  let body = line({ inputs: [
+    { input: 0, volts: null, name: null, unit: null, value: null },
+    { input: 1, volts: 2.5, name: 'Oven 2', unit: '°C', value: 75 },
+    { input: 2, volts: 0, name: 'Water', unit: '°C', value: null },
+  ] });
+  // Without an end of the answer, the values stay.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!String(url).endsWith('api/inputs')) return original(url, options);
+      return new Response(new ReadableStream({ start(c) { window.send = text => c.enqueue(new TextEncoder().encode(text)); window.finish = () => c.close(); } }));
+    };
+  });
+  await page.goto(address);
+  await page.getByText('Check the inputs').click();
+  await page.waitForFunction(() => window.send);
+  // A line can come in two parts.
+  await page.evaluate(text => { send(text.slice(0, 30)); send(text.slice(30)); }, body);
+  const cells = page.locator('#check-values dd');
+  await cells.first().waitFor();
+  assert.deepEqual(await cells.allTextContents(), ['no value', '2.500 V75.0 °C', '0.000 Vno value in °C']);
+  await page.evaluate(text => { send(text); finish(); }, line({ message: 'The check ended by itself after 5 minutes.' }));
+  await page.getByText('The check ended by itself').waitFor();
+  assert.equal(await cells.count(), 0);
+  assert.ok(await page.getByRole('button', { name: 'Check again' }).isVisible());
+});
+
 test('INV-008: a page without its monitor says so', async () => {
   await page.goto(address);
   await page.getByText('Board online').waitFor();
