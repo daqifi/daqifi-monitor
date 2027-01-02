@@ -45,6 +45,18 @@ A Raspberry Pi without a screen has the page too. Open it on another computer wi
 ssh -L 8787:localhost:8787 pi@raspberrypi.local
 ```
 
+### Try it without a board
+
+The installed program has a simulated board. In a terminal, on Windows in a Command Prompt:
+
+| Computer | Command |
+| --- | --- |
+| Windows | `"C:\Program Files\DAQiFi Monitor\daqifi-monitor" --demo` |
+| Mac | `"$HOME/Library/Application Support/DAQiFi Monitor/app/Daqifi.Monitor" --demo` |
+| Raspberry Pi and Linux | `daqifi-monitor --demo` |
+
+Open <http://localhost:8790>. The demo has its own folder and runs beside the real monitor, until you press Ctrl+C. With version 0.6.0 or older, add `--port 8790` to the command.
+
 ## 2. Connect the board
 
 1. Connect the board to the computer with a USB cable. [WiFi works too](../README.md#use-a-usb-cable-if-you-can), but the cable is safer.
@@ -58,7 +70,7 @@ ssh -L 8787:localhost:8787 pi@raspberrypi.local
 2. Choose "Start recording".
 3. Choose "Collect now" after a minute. The recording appears in the list, with its charts.
 
-If it says "Complete", no sample is missing, except at most the last second. You can leave.
+For some seconds it says "Being checked for gaps". If it then says "Complete", no sample is missing, except at most the last second. You can leave.
 
 To see °C or bar in place of volts, open "Sensors" and [give the input a name and a unit](sensors.md).
 
@@ -120,7 +132,7 @@ If you use the web version, take a recording away on this computer first and the
 
 ## Update or remove it
 
-To update, install the newer file in the same way. A recording to the SD card goes on during the update.
+To update, install the newer file in the same way. A recording to the SD card goes on during the update. Then load an open page again in the browser.
 
 To remove it, use "Installed apps" on Windows, `uninstall.command` on a Mac, and `sudo apt remove daqifi-monitor` on Linux. The recordings stay on the computer.
 

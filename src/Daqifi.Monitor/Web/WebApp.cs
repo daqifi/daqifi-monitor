@@ -78,8 +78,11 @@ public static class WebApp
 
         var inside = app.MapGroup("").AddEndpointFilter(async (context, next) =>
             IsIn(context.HttpContext) ? await next(context) : Results.Unauthorized());
-        inside.MapGet("/api/fleet", (WebFleet fleet) => Results.Ok(fleet.Stations.Select(s =>
-            BoardLine.Of(s.Board.Id, s.Board.Name, null, s.Station.Desk.State.Monitor, s.Station.Desk.IsSilent))));
+        inside.MapGet("/api/fleet", (HttpContext context, WebFleet fleet) =>
+        {
+            context.Response.Headers[MonitorApp.VersionHeader] = MonitorOptions.Version;
+            return Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Board.Id, s.Board.Name, null, s.Station.Desk.State.Monitor, s.Station.Desk.IsSilent)));
+        });
         // The addresses without a board are those of a server for one board.
         foreach (var board in new[] { inside.MapGroup(""), inside.MapGroup("/at/{board}") })
         {

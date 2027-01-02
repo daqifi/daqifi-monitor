@@ -12,6 +12,7 @@ let alerts = null; // The server that gets the messages, and whether this device
 let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
 let shown = null; // The number of the board on the page.
+let version = null; // The version of the monitor that this page came from.
 let visit = 0; // Goes up when the page goes to another board.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -70,6 +71,9 @@ async function refresh() {
     const address = chosenBoard();
     let answer = await fetch('api/fleet');
     const boards = answer.ok ? await answer.json() : [];
+    const running = answer.headers.get('X-DAQiFi-Version');
+    version ??= running;
+    $('updated').hidden = !running || running === version;
     const board = Number(address ?? shown ?? boards[0]?.id);
     const before = shown === board ? state : null;
     if (answer.ok) answer = await fetch(`at/${board}/api/state`, { headers: before?.recordingsMark ? { 'X-DAQiFi-Recordings': before.recordingsMark } : {} });
@@ -126,7 +130,13 @@ function render() {
   link.className = 'chip' + (lost || m.problem ? ' problem' : m.online ? ' good' : '');
 
   $('board-section').hidden = !m.host;
+  // Without a board there is one thing to do, and nothing empty stands before it.
   if (!m.host) $('address-section').open = true;
+  $('address-title').textContent = m.host ? 'Board address' : 'Connect your board';
+  $('name-form').hidden = !m.host;
+  $('find').classList.toggle('primary', !m.host);
+  $('recordings-section').hidden = !m.host && !state.recordings.length;
+  $('events-section').hidden = !m.host && !m.events.length;
   renderFleet();
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
@@ -657,6 +667,7 @@ $('name-form').addEventListener('submit', e => {
   e.preventDefault();
   act('address-answer', () => ask(at('api/name'), { name: $('name').value }));
 });
+$('reload').addEventListener('click', () => location.reload());
 $('remove').addEventListener('click', () => {
   if (window.confirm('Remove this board from the monitor? Its recordings stay on this computer and on its card.')) {
     act('address-answer', async () => {

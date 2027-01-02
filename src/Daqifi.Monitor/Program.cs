@@ -16,7 +16,7 @@ if (options.ShowHelp)
 
 if (options.ShowVersion)
 {
-    Console.WriteLine(typeof(MonitorOptions).Assembly.GetName().Version!.ToString(3));
+    Console.WriteLine(MonitorOptions.Version);
     return 0;
 }
 
