@@ -119,6 +119,33 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(tailscale)).StatusCode);
     }
 
+    [Theory(DisplayName = "INV-010: A request of another site is refused, and one of the page or of a program is not")]
+    [InlineData("/api/state", "cross-site", HttpStatusCode.Forbidden)]
+    [InlineData("/api/state", "same-site", HttpStatusCode.Forbidden)]
+    [InlineData("/at/1/api/state", "cross-site", HttpStatusCode.Forbidden)]
+    [InlineData("/API/boards", "cross-site", HttpStatusCode.Forbidden)]
+    [InlineData("/api/state", "same-origin", HttpStatusCode.OK)]
+    [InlineData("/api/state", "none", HttpStatusCode.OK)]
+    [InlineData("/api/state", null, HttpStatusCode.OK)]
+    [InlineData("/", "cross-site", HttpStatusCode.OK)]
+    public async Task A_request_of_another_site_is_refused(string address, string? site, HttpStatusCode expected)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        if (site is not null)
+        {
+            request.Headers.Add("Sec-Fetch-Site", site);
+        }
+
+        Assert.Equal(expected, (await _client.SendAsync(request)).StatusCode);
+    }
+
+    [Fact(DisplayName = "INV-010: A key of a server changes nothing here")]
+    public async Task A_key_of_a_server_changes_nothing_here()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/stop") { Headers = { { "Authorization", "Bearer 1" } } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(request)).StatusCode);
+    }
+
     [Fact]
     public async Task A_request_that_can_not_be_done_says_why()
     {

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 
 namespace Daqifi.Monitor.Tests;
@@ -48,7 +49,10 @@ internal sealed class FakeInflux : IAsyncDisposable
 
     public static async Task<FakeInflux> StartAsync()
     {
-        var app = MonitorApp.CreateBuilder(IPAddress.Loopback, 0).Build();
+        var builder = MonitorApp.CreateBuilder(IPAddress.Loopback, 0);
+        // A database takes more than the monitor does.
+        builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = null);
+        var app = builder.Build();
         var influx = new FakeInflux(app);
         app.MapPost("/api/v2/write", (Delegate)influx.WriteAsync);
         await app.StartAsync();
