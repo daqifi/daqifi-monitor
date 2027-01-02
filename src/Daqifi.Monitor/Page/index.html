@@ -54,6 +54,14 @@
       <p id="answer" class="notice problem" role="alert" hidden></p>
     </section>
 
+    <details id="check-section" class="card" hidden>
+      <summary>Check the inputs</summary>
+      <p class="quiet">See what each input measures before you record. For this, the monitor switches the board and its inputs on. When you close this, start a recording, or after 5 minutes, it puts them back as they were. Until then, other programs may not reach the board.</p>
+      <p id="check-state" class="quiet" role="status"></p>
+      <dl id="check-values"></dl>
+      <button id="check-again" type="button" hidden>Check again</button>
+    </details>
+
     <form id="start-form" class="card" hidden>
       <h2>New recording</h2>
       <fieldset>

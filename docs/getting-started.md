@@ -66,6 +66,8 @@ Open <http://localhost:8790>. The demo has its own folder and runs beside the re
 
 ## 3. Record
 
+Is the wiring right? Open "Check the inputs" to see what each input measures now.
+
 1. Choose the inputs, the samples per second and how often to collect the files.
 2. Choose "Start recording".
 3. Choose "Collect now" after a minute. The recording appears in the list, with its charts.

@@ -290,6 +290,10 @@ Corrected after it, in the source and not in 0.6.0:
 - A second monitor on a used port ended with an error over many lines (INV-189). After the correction, a restart right after 20 closed connections still got its port.
 - The guide asked for the .NET SDK to try the program without a board. The installed program has the demo, now on a port of its own.
 
+## The inputs before a recording
+
+On 2027-01-02, "Check the inputs" was tested with the simulated board only (INV-190 to INV-193). How a real board answers is taken from the source of firmware 3.10.0. No check has run on a real board yet.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

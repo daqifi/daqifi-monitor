@@ -174,6 +174,15 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether it waits to be switched on, as after a loss of power.</summary>
     public bool IsInStandby => _isInStandby;
 
+    /// <summary>Which analog inputs are on, one bit for each.</summary>
+    public uint InputsOn => _mask;
+
+    /// <summary>The board has not measured this input since its start.</summary>
+    public int? InputWithoutValue { get; set; }
+
+    /// <summary>A program has set the board to no decimals. It then answers in whole millivolts.</summary>
+    public bool GivesMillivolts { get; set; }
+
     /// <summary>How often the card was read while the WiFi module had power. On a real board that fails at times.</summary>
     public int CardReadsWithWifi { get; private set; }
 
@@ -596,6 +605,12 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         switch (command)
         {
             case "SYST:POW:STAT":
+                if (arguments == "0")
+                {
+                    _isInStandby = true;
+                    return "";
+                }
+
                 // It takes a while after the answer.
                 _looksUntilOn = _isInStandby ? 3 : 0;
                 return "";
@@ -620,6 +635,10 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
                 return "";
             case "SYST:STR:FOR":
                 return arguments == "0" ? "" : Refuse("-224,\"Illegal parameter value\"");
+            case "ENA:VOLT:DC?":
+                return string.Create(CultureInfo.InvariantCulture, $"{_mask}\r\n");
+            case "MEAS:VOLT:DC?":
+                return Voltages();
             case "ENA:VOLT:DC":
                 _mask = uint.Parse(arguments, CultureInfo.InvariantCulture);
                 return "";
@@ -643,6 +662,20 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             default:
                 return Refuse("-113,\"Undefined header\"");
         }
+    }
+
+    /// <summary>
+    /// The 16 inputs, and then 8 voltages of the board itself. An input that is off gives 0. In standby the board measures none,
+    /// and gives the SCPI number for that.
+    /// </summary>
+    private string Voltages()
+    {
+        var seconds = (_time.GetUtcNow() - _bootedAt).TotalSeconds;
+        var inputs = Enumerable.Range(0, 16).Select(i => (_mask >> i & 1) == 0 ? "0.0000"
+            : _isInStandby || i == InputWithoutValue ? "9.91E+37"
+            : GivesMillivolts ? string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5000L / 4096}")
+            : string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5 / 4096.0:0.0000}"));
+        return string.Join(',', inputs.Concat(Enumerable.Repeat("3.3000", 8))) + "\r\n";
     }
 
     private bool IsBusy() => BusyAnswers > 0 && BusyAnswers-- > 0;

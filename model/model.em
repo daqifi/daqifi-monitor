@@ -46,6 +46,25 @@ storyline "Record and collect" {
     ui Monitor Page @Owner
   }
 
+  slice "Check Inputs" {
+    ui Monitor Page @Owner
+    command Check Inputs note "slices/check-inputs.md" {
+      "is closed"?
+    }
+    event Inputs Read @Board {
+      voltages assigned
+      time assigned
+    }
+  }
+
+  slice "Show Inputs" {
+    view Input Values from "Inputs Read" note "slices/check-inputs.md" {
+      voltages
+      time
+    }
+    ui Monitor Page @Owner
+  }
+
   slice "Start Recording" {
     ui Recording Form @Owner
     command Start Recording note "slices/start-recording.md" {
