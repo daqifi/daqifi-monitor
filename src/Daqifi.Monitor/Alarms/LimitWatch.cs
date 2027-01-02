@@ -30,8 +30,9 @@ internal sealed class LimitWatch(AlarmBook book)
         }
 
         var second = at.ToUnixTimeSeconds();
-        if (!ReferenceEquals(input.Limit, limit) || input.Sensor != sensor)
+        if (!ReferenceEquals(input.Limit, limit) || input.Sensor != sensor || input.Second - second > MonitorEngine.SmallCorrection.TotalSeconds)
         {
+            // After the clock went back, the second that had begun is over too: the book has closed what belongs to it.
             _inputs[sensor.Input] = input = new Input { Limit = limit, Sensor = sensor };
         }
         else if (input.Count > 0 && input.Second != second)

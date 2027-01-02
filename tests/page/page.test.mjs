@@ -460,7 +460,8 @@ test('INV-165: an alarm is confirmed with a name, and the page keeps the name fo
   const open = { id: 3, input: 2, name: 'Boiler', unit: '°C', side: 'high', limit: 80, began: at, last: 91.26, lastAt: at, worst: 1250.4 };
   const alarms = [open, { ...open, id: 2, side: 'noValue', limit: null, last: null, worst: null, ended: at },
     { ...open, id: 1, side: 'low', ended: at, confirmedAt: at, confirmedBy: 'Kim <b>', endedBecause: 'the limits changed' }];
-  await change(m => { m.valueAlarms = alarms; });
+  let older = 1970;
+  await change(m => { Object.assign(m, { valueAlarms: alarms, unconfirmedAlarms: older + alarms.filter(a => !a.confirmedAt).length }); });
   const asked = [];
   await page.route('**/api/confirm-alarm', async route => {
     const body = route.request().postDataJSON();
@@ -477,6 +478,8 @@ test('INV-165: an alarm is confirmed with a name, and the page keeps the name fo
   await section.getByRole('heading', { name: '1 alarm now' }).waitFor();
   await section.getByText('Boiler: 91.3 °C').waitFor();
   await section.getByText(/^Above the limit of 80 °C since .* · highest value 1250 °C$/).waitFor();
+  await section.getByText('1,970 older alarms wait for a confirmation too.').waitFor();
+  older = 0;
   const confirm = section.getByRole('button', { name: 'Confirm the alarm of Boiler' });
   await confirm.first().click();
   await section.getByText('Write your name.').waitFor();
@@ -485,6 +488,7 @@ test('INV-165: an alarm is confirmed with a name, and the page keeps the name fo
   await section.getByText(/confirmed by Dana/).waitFor();
   assert.deepEqual(asked.at(-1), { id: 3, name: 'Dana' });
   assert.equal(await confirm.count(), 1);
+  assert.ok(await section.locator('#alarms-more').isHidden());
 
   await page.reload();
   assert.equal(await section.getByLabel('Your name').inputValue(), 'Dana');

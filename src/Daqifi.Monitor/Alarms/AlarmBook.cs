@@ -57,12 +57,29 @@ public sealed class AlarmBook
     /// <summary>For the list of events. It is never called with the lock held, because the engine has one of its own.</summary>
     internal Action<string, bool> Note { get; set; } = (_, _) => { };
 
-    /// <summary>For the page: all that need somebody, and the newest of the others. The newest one is the first.</summary>
+    /// <summary>
+    /// For the page: all open ones, the newest that nobody has confirmed, and the newest of all. The newest one is the first.
+    /// The page gets them every few seconds, so a sensor that nobody looks after must not make them many.
+    /// </summary>
     public IReadOnlyList<ValueAlarm> ToShow()
     {
         lock (_lock)
         {
-            return _alarms.Where((a, i) => a.NeedsSomebody || i >= _alarms.Count - Shown).Reverse().ToList();
+            var unconfirmed = 0;
+            return _alarms.AsEnumerable().Reverse()
+                .Where((a, i) => (a.ConfirmedAt is null && ++unconfirmed <= Shown) || a.Ended is null || i < Shown).ToList();
+        }
+    }
+
+    /// <summary>How many alarms wait for somebody, also those that the page does not get.</summary>
+    public int Unconfirmed
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _alarms.Count(a => a.ConfirmedAt is null);
+            }
         }
     }
 
@@ -88,7 +105,7 @@ public sealed class AlarmBook
     {
         lock (_lock)
         {
-            return _alarms.Exists(a => a.Input == input && a.Side == side && a.Began <= at && at <= (a.Ended ?? a.LastAt));
+            return _alarms.Exists(a => !a.IsByOldClock && a.Input == input && a.Side == side && a.Began <= at && at <= (a.Ended ?? a.LastAt));
         }
     }
 
@@ -151,7 +168,7 @@ public sealed class AlarmBook
     /// The recording was stopped. The monitor can see that a minute later, or an hour for a file of the card, so the alarms
     /// end with the last second that it looked at, and not now.
     /// </summary>
-    internal void CloseAtStop() => Close(_ => true, a => a.WatchedAt > a.LastAt ? a.WatchedAt : a.LastAt, "the recording was stopped");
+    internal void CloseAtStop() => Close(_ => true, LastSecondOf, "the recording was stopped");
 
     private void Close(Func<ValueAlarm, bool> isMeant, Func<ValueAlarm, DateTimeOffset> endOf, string because)
     {
@@ -236,17 +253,81 @@ public sealed class AlarmBook
     }
 
     /// <summary>The names of the files are needed only until all files before them were read.</summary>
-    internal void HasReadAll(IReadOnlyList<RecordingInfo> files)
+    /// <param name="all">After the clock went back, some of them came "later" than the files that came now.</param>
+    internal void HasReadAll(IReadOnlyList<RecordingInfo> files, IReadOnlyList<RecordingInfo> all)
     {
         lock (_lock)
         {
             if (_saved.ReadFiles.Count > KeptFiles)
             {
-                _saved = _saved with { ReadFiles = [], ReadUntil = files.Max(f => f.DownloadedAt) };
+                var until = files.Max(f => f.DownloadedAt);
+                var later = all.Where(f => f.DownloadedAt > until).Select(f => f.Name).ToHashSet();
+                _saved = _saved with { ReadFiles = [.. _saved.ReadFiles.Where(later.Contains)], ReadUntil = until };
                 TrySave();
             }
         }
     }
+
+    /// <summary>The clock went back, perhaps by days. A file that comes now is new, although one that was read came "later".</summary>
+    /// <param name="over">The names of the files that came after this time by the old clock, and that nobody has to read.</param>
+    internal void ReadFrom(DateTimeOffset now, IReadOnlyList<string> over)
+    {
+        lock (_lock)
+        {
+            _saved = _saved with
+            {
+                ReadFiles = [.. _saved.ReadFiles.Union(over)],
+                ReadUntil = _saved.ReadUntil > now ? now : _saved.ReadUntil,
+            };
+            TrySave();
+        }
+    }
+
+    /// <summary>Whether the last file that was read came after this time.</summary>
+    internal bool HasReadAfter(DateTimeOffset time)
+    {
+        lock (_lock)
+        {
+            return _saved.ReadUntil > time;
+        }
+    }
+
+    /// <summary>
+    /// What is still to come was written by a clock that then went back. Nobody knows how long ago that was. So an open alarm
+    /// ends with its last second, and a value that is still outside begins another one. The same times come again, and they
+    /// are not the samples that the list has already.
+    /// </summary>
+    internal void CloseWhatIsAhead(DateTimeOffset now)
+    {
+        var limit = now + MonitorEngine.SmallCorrection;
+        var hasClosed = false;
+        lock (_lock)
+        {
+            for (var i = 0; i < _alarms.Count; i++)
+            {
+                if (_alarms[i] is { IsByOldClock: false } alarm && (alarm.Ended ?? LastSecondOf(alarm)) > limit)
+                {
+                    hasClosed |= alarm.Ended is null;
+                    _alarms[i] = alarm.Ended is null
+                        ? alarm with { IsByOldClock = true, Ended = LastSecondOf(alarm), EndedBecause = ValueAlarm.ClockWentBack }
+                        : alarm with { IsByOldClock = true };
+                    _isUnsaved = true;
+                }
+            }
+
+            if (_isUnsaved)
+            {
+                TrySave();
+            }
+        }
+
+        if (hasClosed)
+        {
+            Wake();
+        }
+    }
+
+    private static DateTimeOffset LastSecondOf(ValueAlarm alarm) => alarm.WatchedAt > alarm.LastAt ? alarm.WatchedAt : alarm.LastAt;
 
     internal void TrySaveAgain()
     {
