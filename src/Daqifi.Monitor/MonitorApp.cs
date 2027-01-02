@@ -146,7 +146,8 @@ public static class MonitorApp
         {
             board.WithMetadata(NeedsBoard);
             MapApi(board, app.Lifetime.ApplicationStopping);
-            MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)?.Library);
+            MapRecordings(board, c => c.RequestServices.GetRequiredService<Fleet>().Of(c)?.Library,
+                (c, recording) => c.RequestServices.GetRequiredService<Fleet>().Of(c)?.Engine.AlarmsOf(recording));
         }
 
 
@@ -461,7 +462,9 @@ public static class MonitorApp
             ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
             : host!;
 
-    internal static void MapRecordings(IEndpointRouteBuilder app, Func<HttpContext, RecordingLibrary?> libraryOf)
+    /// <param name="alarmsOf">Null: this computer does not have the list of alarms.</param>
+    internal static void MapRecordings(
+        IEndpointRouteBuilder app, Func<HttpContext, RecordingLibrary?> libraryOf, Func<HttpContext, RecordingSummary, ReportAlarms?>? alarmsOf = null)
     {
         app.MapGet("/api/recordings/{name}", (string name, HttpContext context) =>
             libraryOf(context) is { } library && library.Find(name) is { } info
@@ -485,7 +488,7 @@ public static class MonitorApp
 
             try
             {
-                return Results.File(await ReportAsync(library, new ReportScope(name, from, to, label), time, ct), "application/pdf", "report.pdf");
+                return Results.File(await ReportAsync(library, new ReportScope(name, from, to, label), time, r => alarmsOf?.Invoke(context, r), ct), "application/pdf", "report.pdf");
             }
             catch (MonitorException e)
             {
@@ -526,12 +529,14 @@ public static class MonitorApp
     }
 
     /// <summary>One at a time: it reads every sample, and a small computer also has to record.</summary>
-    private static async Task<byte[]> ReportAsync(RecordingLibrary library, ReportScope scope, TimeProvider time, CancellationToken ct)
+    private static async Task<byte[]> ReportAsync(
+        RecordingLibrary library, ReportScope scope, TimeProvider time, Func<RecordingSummary, ReportAlarms?> alarmsOf, CancellationToken ct)
     {
         await _report.WaitAsync(ct);
         try
         {
-            return RecordingReport.Write(await RecordingSummary.ReadAsync(library, scope, ct), time.LocalTimeZone, time.GetUtcNow());
+            var summary = await RecordingSummary.ReadAsync(library, scope, ct);
+            return RecordingReport.Write(summary, time.LocalTimeZone, time.GetUtcNow(), alarmsOf(summary));
         }
         finally
         {

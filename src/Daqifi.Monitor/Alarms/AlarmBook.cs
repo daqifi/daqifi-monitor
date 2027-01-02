@@ -54,6 +54,9 @@ public sealed class AlarmBook
     /// <summary>The list was there and could not be read. It is kept beside the new one.</summary>
     public bool WasUnreadable { get; }
 
+    /// <summary>Alarms until then can be in an older list that could not be read. Null: there is none.</summary>
+    public DateTimeOffset? LostUntil => File.Exists(_path + ".unreadable") ? File.GetLastWriteTimeUtc(_path + ".unreadable") : null;
+
     /// <summary>For the list of events. It is never called with the lock held, because the engine has one of its own.</summary>
     internal Action<string, bool> Note { get; set; } = (_, _) => { };
 

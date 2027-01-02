@@ -657,6 +657,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
     }
 
+    /// <summary>The alarms of these recordings, for their report.</summary>
+    public ReportAlarms AlarmsOf(RecordingSummary recording) => ReportAlarms.Of(recording, Alarms, file => IsToRead(file, _saved.Limits));
+
+    private bool IsToRead(RecordingInfo file, IReadOnlyList<ValueLimit> limits) => limits.Count > 0 && file is { Recording: not null, IsLive: false, SamplesFrom: not null }
+        && file.DownloadedAt >= limits.Min(l => l.Since) && Alarms.IsNew(file);
+
     /// <summary>
     /// The board gives no voltage while it records to its card. So the monitor looks for alarms in each file that comes, in
     /// the order of their times. It reads each file once. One that the disk does not give now, perhaps because another program
@@ -668,9 +674,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var saved = _saved;
         if (saved.Limits.Count > 0)
         {
-            var since = saved.Limits.Min(l => l.Since);
             var files = _library.List()
-                .Where(r => r is { Recording: not null, IsLive: false, SamplesFrom: not null } && r.DownloadedAt >= since && Alarms.IsNew(r))
+                .Where(r => IsToRead(r, saved.Limits))
                 .OrderBy(r => r.SamplesFrom).ToList();
             var hasAll = files.Count > 0;
             foreach (var file in files)

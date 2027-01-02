@@ -15,6 +15,7 @@ The web version has the button too.
 | At the top | The time, the rate, the number of samples, the board with its serial number and firmware, and if anything is missing |
 | Inputs | The lowest, highest and mean value of each input, with the [setup of its sensor](sensors.md) and the day of its calibration |
 | Values over time | A chart of each input. It keeps the lowest and highest value of each moment, so a short peak stays visible. |
+| Alarms | Each time at which a sensor was outside its [limits](sensors.md#alarms), with the farthest value, and who confirmed it |
 | Time without samples | When samples are missing, and if the board lost them or the time lies between two files. The 20 longest are listed. |
 | Files | The SHA-256 checksum of each original file |
 | Review | Lines for a name, a signature and a date |
@@ -34,6 +35,8 @@ The same checksum means the same file. The monitor also compares each file with 
 ## What it does not do
 
 - It does not say that a process, a sensor or the computer meets a standard or a regulation. It shows what the files contain.
+- It does not say that all values were good. The monitor has alarms only from times in which you had set a limit. The name beside a confirmation is what somebody wrote on the page.
+- A report from the web version has no alarms, because the server does not have the list.
 - The PDF itself has no digital signature. Somebody with the right program can change it. The checksums are about the original files.
 - Digital inputs are recorded and not in the report. The CSV table has them.
 - Names in Latin, Greek and Cyrillic letters are shown. Other letters, such as Chinese, appear as boxes.

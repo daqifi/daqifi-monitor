@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Recordings;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Advanced;
@@ -39,7 +40,7 @@ public sealed class ReportTests
         RecordingSummary.ReadAsync(setup.Library, scope ?? new ReportScope(null), default);
 
     private static string TextOf(TestSetup setup, RecordingSummary summary) =>
-        TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow()));
+        TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow(), setup.Engine.AlarmsOf(summary)));
 
     [Fact(DisplayName = "INV-171: A report has the values of all its files, with their times, and no peak is lost")]
     public async Task A_report_has_the_values_of_all_files()
@@ -67,6 +68,103 @@ public sealed class ReportTests
         Assert.Contains("calibrated on 2026-11-03", text.Replace('\n', ' '));
         Assert.Contains("at 2026-12-31 05:30:00 -07:00", text);
         Assert.Contains("No sample of a recording is missing.", text);
+    }
+
+    /// <summary>An hour at 10 samples a second. AI5 is at 300 °C from minute 10 to 20, and the limit is 200 °C.</summary>
+    private static async Task<TestSetup> RecordHotAsync(bool withoutCard = false)
+    {
+        var setup = new TestSetup();
+        setup.Board.Volts = (input, at) => input == 5 && at >= _start.AddMinutes(10) && at < _start.AddMinutes(20) ? 3 : 1;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(_oven);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, High = 200 });
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(60);
+        await setup.Engine.StopAsync(default);
+        await setup.PassMinutesAsync(3);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count == 1);
+        return setup;
+    }
+
+    [Theory(DisplayName = "INV-198: A report has the alarms of its recordings, with the limit, the farthest value, and who confirmed them")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_report_has_the_alarms(bool withoutCard)
+    {
+        await using var setup = await RecordHotAsync(withoutCard);
+        Assert.Contains("Nobody", TextOf(setup, await SummaryAsync(setup)));
+        setup.Engine.Alarms.Confirm(setup.Engine.View().ValueAlarms[0].Id, "Ana Ruiz");
+
+        var text = TextOf(setup, await SummaryAsync(setup)).Replace('\n', ' ');
+
+        Assert.Contains("Печь 2 (AI5)", text);
+        Assert.Contains("Above 200 °C, highest 299.9", text);
+        Assert.Contains("2026-12-31 05:10:0", text);
+        Assert.Contains("2026-12-31 05:20:0", text);
+        Assert.Contains("Ana Ruiz, 2026-12-31 06:0", text);
+
+        // AI0 stays the same, and its scale still has two numbers.
+        Assert.DoesNotContain("E-", text);
+    }
+
+    [Fact(DisplayName = "INV-198: An alarm of another time, another input or another recording is not in the report")]
+    public async Task An_alarm_of_another_recording_is_not_in_the_report()
+    {
+        await using var setup = await RecordHotAsync();
+        var whole = await SummaryAsync(setup);
+        Assert.Single(setup.Engine.AlarmsOf(whole).Alarms);
+
+        Assert.Empty(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(30)))).Alarms);
+        Assert.Single(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(15), _start.AddMinutes(16)))).Alarms);
+
+        // Two files of one name, and the alarm came between them, in a recording with another name.
+        var file = whole.Files[0].Info;
+        var bytes = await File.ReadAllBytesAsync(setup.Library.PathOf(file.Name));
+        File.Delete(setup.Library.PathOf(file.Name));
+        foreach (var (name, label, from) in new[] { ("a.bin", "A", -120), ("b.bin", "B", 0), ("c.bin", "A", 120) })
+        {
+            var at = _start.AddMinutes(from);
+            await setup.Library.ReceiveAsync(file with { Name = name, CardPath = name, Recording = name, Label = label, StartedAt = at, FirstSampleAt = at }, new MemoryStream(bytes), default);
+        }
+
+        Assert.Empty(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, Label: "A"))).Alarms);
+        Assert.Single(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, Label: "B"))).Alarms);
+    }
+
+    [Fact(DisplayName = "INV-199: Without an alarm in the list, a report does not say that the values were good, and says if alarms can be missing")]
+    public async Task A_report_says_if_alarms_can_be_missing()
+    {
+        await using var setup = await RecordAsync();
+        var summary = await SummaryAsync(setup);
+        string Text(ReportAlarms? alarms) => TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow(), alarms)).Replace('\n', ' ');
+
+        Assert.Contains("only from times in which a limit was set", TextOf(setup, summary).Replace('\n', ' '));
+        Assert.Contains("does not have the list of alarms", Text(null));
+        Assert.Contains("2 files were not read for alarms yet", Text(new ReportAlarms([], 2, false)));
+        Assert.DoesNotContain("does not reach back", TextOf(setup, summary));
+
+        var old = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json.unreadable");
+        await File.WriteAllTextAsync(old, "{");
+        File.SetLastWriteTimeUtc(old, _start.AddMinutes(5).UtcDateTime);
+        Assert.Contains("does not reach back", TextOf(setup, summary).Replace('\n', ' '));
+        File.SetLastWriteTimeUtc(old, _start.AddMinutes(-5).UtcDateTime);
+        Assert.DoesNotContain("does not reach back", TextOf(setup, summary).Replace('\n', ' '));
+    }
+
+    [Fact(DisplayName = "INV-198, INV-199: A long list of alarms ends with the number of those that are left out")]
+    public async Task A_long_list_of_alarms_says_what_is_left_out()
+    {
+        await using var setup = await RecordAsync();
+        var summary = await SummaryAsync(setup);
+        var many = Enumerable.Range(0, 130).Select(i => new ValueAlarm
+        {
+            Id = i, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.NoValue, Began = _start.AddMinutes(i), Ended = _start.AddMinutes(i).AddSeconds(30), EndedBecause = "the recording was stopped",
+        }).ToList();
+
+        var text = TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow(), new ReportAlarms(many, 0, false))).Replace('\n', ' ');
+
+        Assert.Equal(100, Regex.Count(text, "No value"));
+        Assert.Contains("the first 100. 30 later ones", text);
     }
 
     [Fact(DisplayName = "INV-172: A report is about the time that the owner chose, to the sample, or about one file")]
