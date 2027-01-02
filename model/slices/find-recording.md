@@ -32,8 +32,4 @@ Answer two questions after months of use: where is the recording of that day, an
 
 The ZIP has the serial number of the board, as the original files have it. So a shared link does not offer it.
 
-A ZIP is no permission to delete: a file can come from the card after it was made. So the guide tells the owner to move files, and not to delete them.
-
-## Open question
-
-Deleting a month on the page is not here. It would take measurements away for good, so the maintainer decides about it first.
+A ZIP is no permission to delete: a file can come from the card after it was made. So the guide warns about it. [Deleting a month](delete-month.md) has rules of its own.

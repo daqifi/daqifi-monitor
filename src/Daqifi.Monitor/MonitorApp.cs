@@ -26,6 +26,9 @@ public sealed record Confirmation(long Id, string? Name);
 
 public sealed record InputNumber(int Input);
 
+/// <param name="Mark">Of the recordings that the question named.</param>
+public sealed record Answer(string? Mark);
+
 /// <summary>A sensor to save, and the one that the page knows on this input, or null.</summary>
 public sealed record SensorSetup(Sensor? Sensor, Sensor? Before);
 
@@ -381,6 +384,7 @@ public static class MonitorApp
             {
                 Monitor = station.Engine.View(),
                 FreeSpace = station.Library.KnownFreeSpace(),
+                CanDelete = IsFromHere(context),
                 RecordingsMark = list.Mark,
                 Recordings = HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
             });
@@ -391,6 +395,24 @@ public static class MonitorApp
         app.MapPost("/api/stop", (Station station) => DoAsync(() => station.Engine.StopAsync(running)));
         app.MapPost("/api/stop-anyway", (Station station) => DoAsync(() => station.Engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
+        app.MapGet("/api/months/{month}/to-delete", async (string month, Station station) =>
+        {
+            MonthToDelete? found = null;
+            return await Do(() => found = station.Engine.GetMonthToDelete(month)) is var answer && found is null ? answer : Results.Ok(found);
+        });
+        app.MapPost("/api/months/{month}/check", (string month, Answer answer, HttpContext context, Station station) =>
+            CheckMonthAsync(month, answer.Mark, context, station, running));
+        app.MapPost("/api/months/{month}/delete", async (string month, Answer answer, HttpContext context, Station station) =>
+        {
+            if (!IsFromHere(context))
+            {
+                return Results.Json(
+                    new { Message = "Recordings can be deleted only on the computer of the monitor." }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            string? message = null;
+            return await Do(() => message = station.Engine.DeleteMonth(month, answer.Mark)) is var result && message is null ? result : Results.Ok(new { Message = message });
+        });
         app.MapPost("/api/inputs", (HttpContext context, Station station) => SendInputsAsync(context, station, running));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
@@ -446,14 +468,48 @@ public static class MonitorApp
         {
             try
             {
-                await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", end.Token);
-                await context.Response.Body.FlushAsync(end.Token);
+                await SendLineAsync(context, line, end.Token);
             }
             catch (Exception e) when (e is OperationCanceledException or IOException)
             {
                 // The page is closed. The board still has to be put back as it was.
             }
         }
+    }
+
+    /// <summary>One line of JSON for each percent, and at last one that says whether the month can go. When the page stops listening, it ends.</summary>
+    private static async Task CheckMonthAsync(string month, string? mark, HttpContext context, Station station, CancellationToken running)
+    {
+        if (!IsFromHere(context))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, running);
+        context.Response.ContentType = "application/x-ndjson";
+        try
+        {
+            try
+            {
+                await station.Engine.CheckMonthAsync(month, mark, percent => SendLineAsync(context, new { Percent = percent }, end.Token), end.Token);
+                await SendLineAsync(context, new { IsChecked = true }, end.Token);
+            }
+            catch (MonitorException e)
+            {
+                await SendLineAsync(context, new { e.Message }, end.Token);
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or IOException)
+        {
+            // The owner has ended it. Nothing is deleted.
+        }
+    }
+
+    private static async Task SendLineAsync(HttpContext context, object line, CancellationToken ct)
+    {
+        await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", ct);
+        await context.Response.Body.FlushAsync(ct);
     }
 
     private static string Checked(string? host, int? port) =>

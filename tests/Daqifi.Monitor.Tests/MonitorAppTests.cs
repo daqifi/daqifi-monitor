@@ -131,6 +131,37 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.Equal(MonitorOptions.Version, Assert.Single(answer.Headers.GetValues(MonitorApp.VersionHeader)));
     }
 
+    [Fact(DisplayName = "INV-194, INV-197: A month is deleted from the page of the computer, and from no other device")]
+    public async Task A_month_is_deleted_from_the_page_of_the_computer_only()
+    {
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        (await _client.PostAsJsonAsync("/api/start", TestSetup.Plan() with { RateHz = 100 })).EnsureSuccessStatusCode();
+        await Task.Delay(300);
+        (await _client.PostAsync("/api/stop", null)).EnsureSuccessStatusCode();
+        JsonElement State() => _client.GetFromJsonAsync<JsonElement>("/api/state").Result;
+        await WaitUntilAsync(() => State().GetProperty("recordings") is var all && all.GetArrayLength() > 0 && !all[0].GetProperty("toCheck").GetBoolean());
+        Assert.True(State().GetProperty("canDelete").GetBoolean());
+        var month = $"/api/months/{State().GetProperty("recordings")[0].GetProperty("startedAt").GetString()![..7]}";
+        var question = await _client.GetFromJsonAsync<JsonElement>($"{month}/to-delete");
+        var answer = new { Mark = question.GetProperty("mark").GetString() };
+
+        _client.DefaultRequestHeaders.Add("X-Forwarded-For", "100.64.0.2");
+        Assert.False(State().GetProperty("canDelete").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync($"{month}/delete", answer)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync($"{month}/check", answer)).StatusCode);
+        Assert.Equal(1, State().GetProperty("recordings").GetArrayLength());
+
+        _client.DefaultRequestHeaders.Remove("X-Forwarded-For");
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"{month}/delete", answer)).StatusCode);
+        Assert.Contains("have changed", await (await _client.PostAsJsonAsync($"{month}/check", new { Mark = "other" })).Content.ReadAsStringAsync());
+        var check = (await (await _client.PostAsJsonAsync($"{month}/check", answer)).Content.ReadAsStringAsync()).TrimEnd().Split('\n');
+        Assert.Equal(["{\"percent\":0}", "{\"percent\":100}", "{\"isChecked\":true}"], [check[0], check[^2], check[^1]]);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"{month}/delete", new { Mark = "other" })).StatusCode);
+        var done = await _client.PostAsJsonAsync($"{month}/delete", answer);
+        Assert.Contains("1 file of", (await done.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+        Assert.Equal(0, State().GetProperty("recordings").GetArrayLength());
+    }
+
     [Fact(DisplayName = "INV-104: The computer stays awake until the last file is here")]
     public async Task The_computer_stays_awake_until_the_last_file_is_here()
     {

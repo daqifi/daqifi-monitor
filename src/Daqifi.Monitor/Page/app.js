@@ -159,6 +159,7 @@ function render() {
   renderMqtt();
   // A long file of one board is no reason to wait with another one.
   for (const button of document.querySelectorAll('#add-section button, #alerts-section button, #values-section button, #opcua-section button')) button.disabled = busy > 0 || lost;
+  for (const button of document.querySelectorAll('#months .delete')) button.disabled = isDeleting || lost;
 }
 
 const needsHelp = b => !!(b.isSilent && b.plan || b.problem || b.isInDoubt || b.hasAlarm || (b.plan && (b.cardTrouble || b.roomTrouble)));
@@ -487,6 +488,18 @@ function showReadings(inputs) {
   });
 }
 
+// The lines of JSON that the monitor sends one after another.
+async function* linesOf(answer) {
+  const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = ''; ;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    const lines = (rest + value).split('\n');
+    rest = lines.pop();
+    yield* lines.map(JSON.parse);
+  }
+}
+
 // Runs until the page ends it, or the monitor does and says why.
 async function startCheck() {
   endCheck();
@@ -497,18 +510,12 @@ async function startCheck() {
   try {
     const answer = await fetch(at('api/inputs'), { method: 'POST', headers: { 'X-DAQiFi-Monitor': '1' }, signal: mine.signal });
     if (!answer.ok) throw new Error();
-    const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
-    for (let rest = ''; ;) {
-      const { value, done } = await reader.read();
-      if (done || check !== mine) break;
-      const lines = (rest + value).split('\n');
-      rest = lines.pop();
-      for (const line of lines.map(JSON.parse)) {
-        if (line.inputs) {
-          showReadings(line.inputs);
-          $('check-state').textContent = 'Live, once a second.';
-        } else end = line.message;
-      }
+    for await (const line of linesOf(answer)) {
+      if (check !== mine) break;
+      if (line.inputs) {
+        showReadings(line.inputs);
+        $('check-state').textContent = 'Live, once a second.';
+      } else end = line.message;
     }
   } catch {
     // The page ended it, or the monitor is gone.
@@ -581,6 +588,7 @@ function list(id, items, key, build) {
 // By the clock where it was recorded, which is in the text of the time. The browser can be in another zone.
 const beganAt = r => r.startedAt ?? r.downloadedAt;
 const monthName = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const calendarDay = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 const wallClock = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 // The time on that clock, if the one of the browser shows another.
 const timeThere = at => {
@@ -613,7 +621,7 @@ function renderRecordings() {
     }
     months = { of: all, all: [...byMonth].sort(([a], [b]) => a < b ? 1 : -1) };
   }
-  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings)], ([month, recordings]) => {
+  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings), state.canDelete], ([month, recordings]) => {
     const item = make('li');
     const row = make('div', null, { class: 'month' });
     const name = monthName.format(new Date(`${month}-01T00:00:00Z`));
@@ -625,10 +633,84 @@ function renderRecordings() {
       renderRecordings();
     });
     row.append(toggle, make('a', 'Save as ZIP', { class: 'button', href: at(`api/months/${month}/zip`), download: '', 'aria-label': `Save ${name} as a ZIP` }));
+    if (state.canDelete) {
+      const remove = make('button', 'Delete', { type: 'button', class: 'delete', 'aria-label': `Delete ${name}` });
+      remove.addEventListener('click', () => deleteMonth(month, name));
+      row.append(remove);
+    }
     item.append(row, make('ul', null, { id: `month-${month}`, class: 'recordings' }));
     return item;
   });
   for (const [month, recordings] of months.all) listRecordings(`month-${month}`, openMonths.has(month) ? recordings : []);
+}
+
+// The question names what the monitor would delete, and the answer goes back with the mark of exactly that.
+let isDeleting = false;
+async function deleteMonth(month, name) {
+  isDeleting = true;
+  say('months-answer', null);
+  say('months-done', null);
+  render();
+  try {
+    await askAndDelete(month, name);
+  } catch (e) {
+    say('months-answer', e instanceof TypeError ? 'No connection to the monitor.' : e.message);
+  } finally {
+    isDeleting = false;
+    await refresh();
+  }
+}
+
+// Not one request of act(), because the other buttons must not wait for a check of some minutes.
+async function askAndDelete(month, name) {
+  const path = at(`api/months/${month}`);
+  const answer = await fetch(`${path}/to-delete`);
+  const found = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(found.message ?? 'The monitor could not do that.');
+  const files = n => `${n.toLocaleString()} ${n === 1 ? 'file' : 'files'}`;
+  const day = text => calendarDay.format(new Date(`${text}T00:00:00Z`));
+  const days = found.from === found.to ? `on ${day(found.from)}` : `from ${day(found.from)} to ${day(found.to)}`;
+  const question = [
+    `Delete ${files(found.files)} of ${name} from this computer?`,
+    `They were recorded ${days} and take ${bytes(found.size)}.`,
+    found.kept ? `${files(found.kept)} of this month will stay, because the monitor still needs ${found.kept === 1 ? 'it' : 'them'}.` : '',
+    'You can\'t undo this. Nothing is deleted from the SD card.',
+  ].filter(Boolean).join('\n\n');
+  if (!window.confirm(question)) return;
+  const isChecked = await checkMonth(path, found.mark);
+  say('months-done', isChecked ? (await ask(`${path}/delete`, { mark: found.mark })).message : 'Cancelled. Nothing was deleted.');
+}
+
+// The monitor reads all files before it deletes one. That can take minutes, and nothing is deleted until it is done. False: the owner cancelled it.
+async function checkMonth(path, mark) {
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  $('months-cancel').addEventListener('click', cancel);
+  $('months-state').textContent = 'Checking the files.';
+  $('months-check').hidden = false;
+  try {
+    const answer = await fetch(`${path}/check`, {
+      method: 'POST',
+      headers: { 'X-DAQiFi-Monitor': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mark }),
+      signal: stop.signal,
+    });
+    let last = {};
+    if (answer.ok) {
+      for await (last of linesOf(answer)) {
+        if (last.percent != null) $('months-state').textContent = `Checking the files: ${last.percent}%. Nothing is deleted yet.`;
+      }
+    }
+    if (stop.signal.aborted) return false;
+    if (!last.isChecked) throw new Error(last.message ?? 'The monitor could not check the files, so nothing was deleted.');
+    return true;
+  } catch (e) {
+    if (stop.signal.aborted) return false;
+    throw e;
+  } finally {
+    $('months-cancel').removeEventListener('click', cancel);
+    $('months-check').hidden = true;
+  }
 }
 
 // The same recording can be in several lists. Each one has a picture of its own.

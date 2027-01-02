@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO.Ports;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
@@ -198,6 +200,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>Whether the owner has heard that the last stop did not reach the board, and not yet that it stopped.</summary>
     private bool _owesStop;
+
+    /// <summary>The newest check of a month. <see cref="DeleteMonth"/> needs it, once.</summary>
+    private MonthCheck? _monthCheck;
     private volatile bool _isRetired;
 
     /// <summary>Ends the check of the inputs that runs or waits. Under the lock.</summary>
@@ -235,6 +240,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>The time between two readings while the owner checks the inputs.</summary>
+    private static readonly TimeSpan CheckedMonthCounts = TimeSpan.FromMinutes(1);
+
     internal TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>After so many readings the check ends. A forgotten page must not keep the board from other programs.</summary>
@@ -988,6 +995,184 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
         },
         ct);
+
+    /// <summary>What a question to the owner has to name before <see cref="DeleteMonth"/>.</summary>
+    public MonthToDelete GetMonthToDelete(string month) => FindMonth(month) is var found && found.Files.Count > 0
+        ? found.Month
+        : throw new MonitorException(found.Month.Kept == 0 ? "No recording of this month is here."
+            : "The monitor still needs all files of this month. Try it again when they are copied and checked for gaps.");
+
+    /// <summary>
+    /// Reads every file that <see cref="DeleteMonth"/> would delete, because another program can replace one and put its old
+    /// times back. For many gigabytes this takes minutes. It changes nothing, so the owner can end it.
+    /// </summary>
+    /// <param name="mark">Of the question that the owner has answered.</param>
+    /// <param name="show">Gets how much is read, in percent.</param>
+    /// <exception cref="MonitorException">A file is not what came, or can't be read.</exception>
+    public async Task CheckMonthAsync(string month, string? mark, Func<int, Task> show, CancellationToken ct)
+    {
+        // From now on, no earlier check counts. This one can find a file that has changed since then.
+        var check = new MonthCheck(mark);
+        lock (_lock)
+        {
+            _monthCheck = check;
+        }
+
+        var (found, files) = FindMonth(month);
+        ThrowIfChanged(found, files.Count, mark);
+        var (done, shown) = (0L, 0);
+        await show(0);
+        foreach (var (file, _) in files)
+        {
+            bool isIntact;
+            try
+            {
+                isIntact = await _library.IsIntactAsync(file, ShowMoreAsync, ct);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _log.LogWarning("{File} can't be read: {Message}", file.Name, OneLine(e.Message));
+                throw new MonitorException($"{file.Name} can't be read now, so nothing was deleted. Perhaps another program uses or changes it.");
+            }
+
+            if (!isIntact)
+            {
+                throw new MonitorException(
+                    $"{file.Name} has changed since it came, so nothing was deleted. Look at the file in the folder of the recordings.");
+            }
+        }
+
+        lock (_lock)
+        {
+            if (_monthCheck != check)
+            {
+                throw new MonitorException("Another page has checked or deleted a month since then, so this page deleted nothing. Choose \"Delete\" again.");
+            }
+
+            check.DoneAt = Now();
+        }
+
+        async Task ShowMoreAsync(int count)
+        {
+            done += count;
+            if ((int)(100 * done / Math.Max(1, found.Size)) is var percent && percent != shown)
+            {
+                shown = percent;
+                await show(percent);
+            }
+        }
+    }
+
+    private sealed class MonthCheck(string? mark)
+    {
+        public string? Mark => mark;
+
+        /// <summary>Null: it still runs, or it found a fault.</summary>
+        public Moment? DoneAt { get; set; }
+    }
+
+    private static void ThrowIfChanged(MonthToDelete found, int count, string? mark)
+    {
+        if (count == 0 || found.Mark != mark)
+        {
+            throw new MonitorException("The recordings of this month have changed since the question, so nothing was deleted. Look at them again.");
+        }
+    }
+
+    /// <summary>Deletes the recordings of a month on this computer. What is on the card stays there.</summary>
+    /// <param name="mark">Of the question that the owner has answered, after <see cref="CheckMonthAsync"/>.</param>
+    /// <returns>What happened, for the owner.</returns>
+    public string DeleteMonth(string month, string? mark)
+    {
+        var (found, files) = FindMonth(month);
+        ThrowIfChanged(found, files.Count, mark);
+        lock (_lock)
+        {
+            // By the time since the computer started: somebody can set its clock back.
+            var isChecked = _monthCheck is { DoneAt: { } at } check && check.Mark == mark && Now().Since(at)?.Most < CheckedMonthCounts;
+            _monthCheck = null;
+            if (!isChecked)
+            {
+                throw new MonitorException("The files were not checked just now, so nothing was deleted. Choose \"Delete\" again.");
+            }
+        }
+
+        var (deleted, size, failed) = (0, 0L, 0);
+        foreach (var (file, stamp) in files)
+        {
+            try
+            {
+                if (_library.Delete(file, stamp))
+                {
+                    deleted++;
+                    size += file.Size;
+                }
+                else
+                {
+                    failed++;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+                _log.LogWarning("{File} can't be deleted: {Message}", file.Name, OneLine(e.Message));
+            }
+        }
+
+        var name = DateOnly.ParseExact(found.Month, "yyyy-MM", CultureInfo.InvariantCulture).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        var text = $"{Files(deleted)} of {name} deleted on this computer ({Bytes(size)}).";
+        if (failed > 0)
+        {
+            text += $" {Files(failed)} could not be deleted. Perhaps another program uses or changes them.";
+        }
+
+        Note(text, isProblem: failed > 0);
+        return text;
+
+        static string Files(int count) => string.Create(CultureInfo.InvariantCulture, $"{count:N0} {(count == 1 ? "file" : "files")}");
+    }
+
+    private (MonthToDelete Month, IReadOnlyList<(RecordingInfo File, string Stamp)> Files) FindMonth(string month)
+    {
+        SavedState saved;
+        bool isRunning;
+        lock (_lock)
+        {
+            // A stop that did not reach the board leaves no plan, and the board goes on.
+            saved = _saved;
+            isRunning = saved.Plan is not null || saved.Current is not null || _live is not null || _owesStop;
+        }
+
+        // A recording can go on for a year. What it wrote in the months before can go, the month in which it is now can't.
+        if (isRunning && (month == MonthOf(_time.GetLocalNow()) || (saved.Current is { } current && month == MonthOf(current.StartedAt))))
+        {
+            throw new MonitorException("A recording is running in this month, so the month can't be deleted now.");
+        }
+
+        // The monitor looks for the files of these to know what it has to copy. Without them, it would copy them again.
+        var pending = saved.ToCollect.Append(saved.Current).OfType<StartedFile>().Select(f => f.Name).ToList();
+        var files = new List<(RecordingInfo File, string Stamp)>();
+        var all = _library.InMonth(month);
+        var seen = new StringBuilder();
+        foreach (var file in all)
+        {
+            var canGo = (file.Recording is null || file.Health is not null) && !pending.Exists(p => RecordingLibrary.IsFileOf(file, p));
+            var stamp = _library.StampOf(file);
+            if (canGo)
+            {
+                files.Add((file, stamp ?? throw new MonitorException(
+                    $"{file.Name} has changed since it came, so this month can't be deleted here. Look at the file in the folder of the recordings.")));
+            }
+
+            seen.Append(CultureInfo.InvariantCulture, $"{file.Name}|{file.Size}|{file.Crc32}|{file.StartedAt ?? file.DownloadedAt:O}|{stamp}|{canGo}\n");
+        }
+
+        var days = files.Select(f => DateOnly.FromDateTime((f.File.StartedAt ?? f.File.DownloadedAt).DateTime)).Order().ToList();
+        return (new MonthToDelete(month, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seen.ToString()))), files.Count, files.Sum(f => f.File.Size),
+            days.Count > 0 ? days[0] : null, days.Count > 0 ? days[^1] : null, all.Count - files.Count), files);
+
+        static string MonthOf(DateTimeOffset at) => at.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
     /// Shows what the inputs of an idle board measure, until something else needs the board. It keeps the connection all the

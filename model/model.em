@@ -133,6 +133,24 @@ storyline "Record and collect" {
     ui Recording List @Owner
   }
 
+  slice "Delete Month" {
+    ui Month List @Owner
+    command Delete Month note "slices/delete-month.md" {
+      month
+      mark
+    }
+    event Month Deleted @Library {
+      month
+      number assigned
+      size assigned
+    }
+  }
+
+  slice "Recordings By Month after a deletion" {
+    view Recordings By Month again from "Month Deleted"
+    ui Recording List @Owner
+  }
+
   slice "Stop Recording" {
     ui Stop Button @Owner
     command Stop Recording note "slices/stop-recording.md"
