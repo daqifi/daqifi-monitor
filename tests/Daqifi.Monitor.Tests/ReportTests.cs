@@ -19,14 +19,14 @@ public sealed class ReportTests
     };
 
     /// <summary>Two files of an hour, and one of ten minutes. AI5 is at 1 V, but at 3 V for one sample after half an hour.</summary>
-    private static async Task<TestSetup> RecordAsync(bool isStopped = true)
+    private static async Task<TestSetup> RecordAsync(bool isStopped = true, int minutes = 130)
     {
         var setup = new TestSetup();
         setup.Board.Volts = (input, at) => input != 5 ? 2 : (at - _start.AddMinutes(30)).Duration() < TimeSpan.FromSeconds(0.04) ? 3 : 1;
         await setup.ConnectAsync();
         setup.Engine.SetSensor(_oven);
         await setup.Engine.StartAsync(TestSetup.Plan(), default);
-        await setup.PassMinutesAsync(130);
+        await setup.PassMinutesAsync(minutes);
         if (isStopped)
         {
             await setup.Engine.StopAsync(default);
@@ -134,7 +134,7 @@ public sealed class ReportTests
     [Fact(DisplayName = "INV-199: Without an alarm in the list, a report does not say that the values were good, and says if alarms can be missing")]
     public async Task A_report_says_if_alarms_can_be_missing()
     {
-        await using var setup = await RecordAsync();
+        await using var setup = await RecordAsync(minutes: 10);
         var summary = await SummaryAsync(setup);
         string Text(ReportAlarms? alarms) => TextOf(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow(), alarms)).Replace('\n', ' ');
 
@@ -154,7 +154,7 @@ public sealed class ReportTests
     [Fact(DisplayName = "INV-198, INV-199: A long list of alarms ends with the number of those that are left out")]
     public async Task A_long_list_of_alarms_says_what_is_left_out()
     {
-        await using var setup = await RecordAsync();
+        await using var setup = await RecordAsync(minutes: 10);
         var summary = await SummaryAsync(setup);
         var many = Enumerable.Range(0, 130).Select(i => new ValueAlarm
         {
