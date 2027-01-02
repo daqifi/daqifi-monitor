@@ -117,6 +117,18 @@ public sealed class MonitorAppTests : IAsyncLifetime
         using var zip = new ZipArchive(await answer.Content.ReadAsStreamAsync(), ZipArchiveMode.Read);
         Assert.Equal([name, name + ".info.json"], zip.Entries.Select(e => e.FullName));
         Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("/api/months/2001-01/zip")).StatusCode);
+
+        // A file that is not as it arrived breaks the download off. Without that, the browser would call half a ZIP a good one.
+        await File.AppendAllTextAsync(Directory.EnumerateFiles(_folder, name, SearchOption.AllDirectories).Single(), "x");
+        await Assert.ThrowsAsync<HttpRequestException>(() => _client.GetAsync($"/api/months/{month}/zip"));
+    }
+
+    [Fact(DisplayName = "INV-188: An open page sees from each look which version runs")]
+    public async Task An_open_page_sees_which_version_runs()
+    {
+        var answer = await _client.GetAsync("/api/fleet");
+
+        Assert.Equal(MonitorOptions.Version, Assert.Single(answer.Headers.GetValues(MonitorApp.VersionHeader)));
     }
 
     [Fact(DisplayName = "INV-104: The computer stays awake until the last file is here")]
