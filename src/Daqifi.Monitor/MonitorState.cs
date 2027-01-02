@@ -91,6 +91,11 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 }
 
+/// <summary>What an input measures now, before a recording.</summary>
+/// <param name="Volts">Null: the board has no value for it.</param>
+/// <param name="Value">What its sensor makes of the volts. Null without a sensor, and for a voltage that the sensor can't give.</param>
+public sealed record InputReading(int Input, double? Volts, string? Name, string? Unit, double? Value);
+
 /// <summary>A card that does not take the recording. It ends when the card took all data for a while.</summary>
 public sealed record CardTrouble(DateTimeOffset Since, string Text)
 {

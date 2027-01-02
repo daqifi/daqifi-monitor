@@ -1,12 +1,15 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Daqifi.Monitor.Alarms;
+using System.Text.Json;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Hosting.WindowsServices;
 
 namespace Daqifi.Monitor;
 
@@ -59,6 +62,12 @@ public static class MonitorApp
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
+    /// <summary>An open page sees from it that the monitor was updated.</summary>
+    internal const string VersionHeader = "X-DAQiFi-Version";
+
+    /// <summary>More than the longest request of the page. Each one that takes more says so, as the files for a server do.</summary>
+    private const long MaxRequest = 64 << 10;
+
     public static async Task<WebApplication> CreateAsync(
         MonitorOptions options,
         IBoardFinder? finder = null,
@@ -71,7 +80,7 @@ public static class MonitorApp
         TimeSpan? valuesEvery = null)
     {
         var data = options.Folder;
-        var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
+        var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? (options.Demo ? MonitorOptions.DemoPort : MonitorOptions.MonitorPort));
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(services => options.NoSearch
             ? new NoFinder()
@@ -165,6 +174,8 @@ public static class MonitorApp
 
     internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
     {
+        RefuseUsedPort(address, port);
+
         // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
         // .NET watches the whole content folder. Without a choice that is the folder of the start, and "/" for a service.
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
@@ -177,8 +188,34 @@ public static class MonitorApp
         });
         // Does nothing unless Windows started this program as a service. The log is then in the Event Viewer.
         builder.Services.AddWindowsService(o => o.ServiceName = "DAQiFi Monitor");
-        builder.WebHost.ConfigureKestrel(k => k.Listen(address, port));
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.Limits.MaxRequestBodySize = MaxRequest;
+            k.Listen(address, port);
+        });
         return builder;
+    }
+
+    /// <summary>Says in one sentence that the port is taken. The web server would show its own error, over many lines.</summary>
+    private static void RefuseUsedPort(IPAddress address, int port)
+    {
+        // A service of Windows has no terminal. The error of the web server goes to the Event Viewer there.
+        if (port == 0 || WindowsServiceHelpers.IsWindowsService())
+        {
+            return;
+        }
+
+        using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            socket.Bind(new IPEndPoint(address, port));
+            socket.Listen();
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.AddressAlreadyInUse)
+        {
+            throw new MonitorException(
+                $"Another program uses port {port}. It can be a DAQiFi Monitor that runs already: open http://localhost:{port} to see. To use another port, add --port and its number.");
+        }
     }
 
     /// <summary>The simulated board of the last demo is gone, and its recording with it.</summary>
@@ -202,7 +239,8 @@ public static class MonitorApp
         var known = host is "localhost" or "127.0.0.1" or "[::1]" || host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(host, publicName, StringComparison.OrdinalIgnoreCase);
         var changes = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
-        if (!known || (changes && !context.Request.Headers.ContainsKey(RequestHeader) && !context.Request.Headers.ContainsKey("Authorization")))
+        var hasKey = context.Request.Path.StartsWithSegments("/link") && context.Request.Headers.ContainsKey("Authorization");
+        if (!known || (changes && !hasKey && !context.Request.Headers.ContainsKey(RequestHeader)) || IsOfAnotherSite(context.Request))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -216,6 +254,14 @@ public static class MonitorApp
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
         await next(context);
     }
+
+    /// <summary>
+    /// Whether the browser says that a page of another site asks for more than the page itself. A program says nothing of
+    /// a site, and a typed address is of none.
+    /// </summary>
+    private static bool IsOfAnotherSite(HttpRequest request) =>
+        (request.Path.StartsWithSegments("/api") || request.Path.StartsWithSegments("/at"))
+        && request.Headers["Sec-Fetch-Site"].ToString() is not ("" or "same-origin" or "none");
 
     /// <summary>
     /// Whether the page is open on this computer. The monitor listens nowhere else, so a request from another device comes
@@ -256,7 +302,11 @@ public static class MonitorApp
     private static void MapFleet(WebApplication app)
     {
         var running = app.Lifetime.ApplicationStopping;
-        app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View()))));
+        app.MapGet("/api/fleet", (HttpContext context, Fleet fleet) =>
+        {
+            context.Response.Headers[VersionHeader] = MonitorOptions.Version;
+            return Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View())));
+        });
         app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
             (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
         app.MapGet("/api/alerts", (HttpContext context, AlertDesk alerts) => Results.Ok(new { alerts.Host, CanChange = IsFromHere(context) }));
@@ -328,6 +378,7 @@ public static class MonitorApp
             return Results.Ok(new
             {
                 Monitor = station.Engine.View(),
+                FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
             });
@@ -338,6 +389,7 @@ public static class MonitorApp
         app.MapPost("/api/stop", (Station station) => DoAsync(() => station.Engine.StopAsync(running)));
         app.MapPost("/api/stop-anyway", (Station station) => DoAsync(() => station.Engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
+        app.MapPost("/api/inputs", (HttpContext context, Station station) => SendInputsAsync(context, station, running));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));
         app.MapPost("/api/sensors", async (SensorSetup setup, Station station) =>
@@ -371,6 +423,37 @@ public static class MonitorApp
         });
     }
 
+    /// <summary>One line of JSON for each reading, for as long as the page listens, and at last one with the reason for the end.</summary>
+    private static async Task SendInputsAsync(HttpContext context, Station station, CancellationToken running)
+    {
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, running);
+        context.Response.ContentType = "application/x-ndjson";
+        string reason;
+        try
+        {
+            reason = await station.Engine.CheckInputsAsync(inputs => SendAsync(new { Inputs = inputs }), end.Token);
+        }
+        catch (MonitorException e)
+        {
+            reason = e.Message;
+        }
+
+        await SendAsync(new { Message = reason });
+
+        async Task SendAsync(object line)
+        {
+            try
+            {
+                await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", end.Token);
+                await context.Response.Body.FlushAsync(end.Token);
+            }
+            catch (Exception e) when (e is OperationCanceledException or IOException)
+            {
+                // The page is closed. The board still has to be put back as it was.
+            }
+        }
+    }
+
     private static string Checked(string? host, int? port) =>
         !BoardSession.IsUsb(host ?? "") && (Uri.CheckHostName(host ?? "") is UriHostNameType.Unknown || port is < 1 or > 65535)
             ? throw new MonitorException("Give the address of the board, for example 192.168.1.40.")
@@ -393,6 +476,35 @@ public static class MonitorApp
                 : Results.NotFound());
         app.MapGet("/api/recordings/{name}/csv", (string name, HttpContext context) =>
             libraryOf(context) is { } library ? SendCsvAsync(library.Find(name), library, context) : Task.CompletedTask);
+        app.MapGet("/api/months/{month}/zip", (string month, HttpContext context) => SendZipAsync(month, libraryOf(context), context));
+    }
+
+    /// <summary>A failure after the first bytes breaks the connection off, so that the browser says that the download failed.</summary>
+    private static async Task SendZipAsync(string month, RecordingLibrary? library, HttpContext context)
+    {
+        if (library?.InMonth(month) is not { Count: > 0 } recordings)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.ContentType = "application/zip";
+        context.Response.Headers.ContentDisposition = $"attachment; filename=\"recordings-{recordings[0].Month}.zip\"";
+        LetWriteWithoutWaiting(context);
+        try
+        {
+            await library.WriteZipAsync(recordings, context.Response.Body, context.RequestAborted);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            if (!context.RequestAborted.IsCancellationRequested)
+            {
+                // The browser says only that the download failed.
+                context.RequestServices.GetRequiredService<ILogger<RecordingLibrary>>().LogWarning("The ZIP of {Month} broke off. {Reason}", recordings[0].Month, e.Message);
+            }
+
+            context.Abort();
+        }
     }
 
     internal static async Task SendCsvAsync(RecordingInfo? info, RecordingLibrary library, HttpContext context)
@@ -407,11 +519,7 @@ public static class MonitorApp
         context.Response.Headers.ContentDisposition = string.Create(
             CultureInfo.InvariantCulture, $"attachment; filename=\"{Path.GetFileNameWithoutExtension(info.Name)}.csv\"");
 
-        // The exporter writes some of its lines without waiting, and a long recording does not fit in memory.
-        if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
-        {
-            body.AllowSynchronousIO = true;
-        }
+        LetWriteWithoutWaiting(context);
 
         try
         {
@@ -423,6 +531,15 @@ public static class MonitorApp
             // Another recording took the name at this moment.
             context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+        }
+    }
+
+    /// <summary>The exporter and the ZIP write some of their bytes without waiting, and neither fits in memory.</summary>
+    private static void LetWriteWithoutWaiting(HttpContext context)
+    {
+        if (context.Features.Get<IHttpBodyControlFeature>() is { } body)
+        {
+            body.AllowSynchronousIO = true;
         }
     }
 

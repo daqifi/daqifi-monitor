@@ -33,6 +33,41 @@ public sealed class MonitorEngineTests
         Assert.Equal(new DateTimeOffset(2026, 12, 31, 15, 0, 0, TimeSpan.Zero), setup.Engine.View().NextCollectionAt);
     }
 
+    /// <summary>As on a Raspberry Pi without internet: after a power cut its clock can go on weeks in the past.</summary>
+    [Theory(DisplayName = "INV-019: A clock that goes back does not stop the hourly copies")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_clock_that_goes_back_does_not_stop_the_hourly_copies(bool withoutCard)
+    {
+        await using var setup = new TestSetup(isUsb: withoutCard);
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(30);
+
+        setup.Time.Off = TimeSpan.FromDays(-20);
+        await setup.PassMinutesAsync(1);
+        Assert.Single(setup.Library.List());
+        var next = Assert.NotNull(setup.Engine.View().NextCollectionAt);
+        Assert.InRange(next - setup.Time.GetUtcNow(), TimeSpan.FromMinutes(55), _hour);
+
+        await setup.PassMinutesAsync(125);
+        Assert.Equal(3, setup.Library.List().Count);
+        Assert.True(setup.Board.Streaming);
+    }
+
+    /// <summary>A time server moves the clock by a moment each day.</summary>
+    [Fact(DisplayName = "INV-019: A clock that is set back by seconds right after a start begins no new file")]
+    public async Task A_clock_that_is_set_back_by_seconds_begins_no_new_file()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+
+        setup.Time.Off = TimeSpan.FromSeconds(-40);
+        await setup.PassAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(setup.Library.List());
+    }
+
     [Fact(DisplayName = "INV-017, INV-031: Stop brings the last file here")]
     public async Task Stop_brings_the_last_file_here()
     {

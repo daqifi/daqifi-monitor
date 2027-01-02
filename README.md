@@ -32,13 +32,7 @@ a computer collects the files over USB or the network, and you open its page on 
 
 **[Get started](docs/getting-started.md)** has the steps for Windows, Mac, Linux and Raspberry Pi, from the download to the page on your phone. You need firmware 3.10.0 or newer and an SD card (FAT32) in the board.
 
-To try it without a board, run it from this repository. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
-
-```sh
-dotnet run --project src/Daqifi.Monitor -- --demo
-```
-
-Open <http://localhost:8787>. Without `--demo`, it looks after your own board, for as long as the terminal is open.
+No board yet? [Try it with a simulated one](docs/getting-started.md#try-it-without-a-board).
 
 ## Use a USB cable if you can
 
@@ -56,6 +50,8 @@ tailscale serve --bg 8787
 
 It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. Do not use `tailscale funnel`, which makes the page public.
 
+Your network administrator wants to know more? [All ports, and who can reach what](docs/network.md).
+
 ## Use it without Tailscale
 
 The web version is the same program on a server. The monitor sends its state and its recordings there, and you open the page with a password. It shows, but does not control the board. It sends an alert when a recording should run and something is wrong for 15 minutes, also when the computer beside the board has no power.
@@ -69,6 +65,14 @@ daqifi-monitor --web --name monitor.example.com
 ```
 
 With `--name`, it listens on port 8788 for other computers. Put a proxy with HTTPS in front of it, and let only that proxy reach the port. Without `--name`, only the server itself can open the page.
+
+A password can have 1,000 characters at most. To change it:
+
+1. Stop the web version on the server.
+2. Run `daqifi-monitor --web-setup` again, as the same user and with the same `--data` if you use it. Enter the address for alerts again too. The key changes with the password.
+3. Start the web version again, and log in with the new password.
+4. On the computer beside the board, run the command with `--link` again, as below, and give it the new key. The monitor has to start again to use it. Wait for the end of a recording that goes straight to the computer. One on the SD card goes on.
+5. Look at the page on the server: the state of the board has to be new.
 
 On the computer beside the board, run the command for alerts from [Get started](docs/getting-started.md#5-get-a-message-when-something-is-wrong) once, but with `--link https://monitor.example.com` in place of `--alerts`. It asks for the key.
 
@@ -104,7 +108,10 @@ Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules o
 
 ```sh
 dotnet test
+dotnet run --project src/Daqifi.Monitor -- --demo
 ```
+
+The second command starts it with a simulated board, at <http://localhost:8790>. Without `--demo`, it looks after your own board at <http://localhost:8787>, for as long as the terminal is open. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 No test needs a board. `src/Daqifi.Monitor/Simulation/SimulatedBoard.cs` follows the rules of firmware 3.10.0. `MonitorEngine` decides what happens and when, `Boards/Board.cs` has the commands of the board, and `Recordings/RecordingLibrary.cs` keeps the files. Files are read and exported with [Daqifi.Core](https://github.com/daqifi/daqifi-core).
 

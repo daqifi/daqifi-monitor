@@ -27,6 +27,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | Given | When | Then |
 | --- | --- | --- |
 | An hour is over | The clock is due | Copy the file. Start the next one with the same settings. |
+| The clock of the computer goes back by days, as after a power cut on a Raspberry Pi without internet | The next look comes | Copy the file and start the next one, whose hour counts by the new clock. Ignore a correction of up to a minute. |
 | The connection ends in the middle of the file | The next look comes | Copy the file again from its start. Then start the next file. |
 | Three downloads broke off | The next look comes | Start the next file. Try the old one again at a later collection. |
 | One file ends the connection each time, and the files of the next hours come | A day passes | Lose a look of recording at each try of this file, and try it less and less often. |
@@ -38,6 +39,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | One of three files ends the connection each time | The next look comes | Copy the other two first. After three tries over WiFi, say that a USB cable can help. |
 | The disk of the computer is full | An hour is over | Let the board record on, and say so once. Copy the file when there is room. |
 | The disk of the computer became read-only | An hour is over | Let the board record on, and say so once. Copy the file when the disk takes it. |
+| The recordings are in a folder on another computer | An hour is over | Copy the file there. Know the free space of that folder, as on a disk of this computer. |
 | The recording is not on the card | The collection looks for it | Report that once and record on. |
 
 ## Why the monitor does not ask for the list

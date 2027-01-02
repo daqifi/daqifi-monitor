@@ -1,3 +1,4 @@
+using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Web;
 
 namespace Daqifi.Monitor.Tests;
@@ -55,6 +56,38 @@ public sealed class MonitorAlertsTests
         Assert.Null(setup.Engine.View().Problem);
         Assert.Contains("all is well", messages.Sent[1]);
         Assert.Single(setup.Library.List());
+        folder.Delete(recursive: true);
+    }
+
+    [Theory(DisplayName = "INV-079: A clock that goes back, before the trouble or during it, does not hold back an alert")]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task A_clock_that_goes_back_does_not_hold_back_an_alert(int minutesOfTrouble)
+    {
+        await using var setup = new TestSetup();
+        var folder = Directory.CreateTempSubdirectory("monitor-alerts-");
+        var messages = new Messages();
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.PassMinutesAsync(1);
+        var alerts = new MonitorAlerts(Path.Combine(folder.FullName, "alarms.json"), setup.Engine, messages, setup.Time);
+        async Task PassAsync(int minutes)
+        {
+            for (var i = 0; i < minutes; i++)
+            {
+                await setup.PassAsync(TimeSpan.FromMinutes(1));
+                await alerts.WatchAsync(default);
+            }
+        }
+
+        setup.Opening = () => throw new BoardUnreachableException("No answer.");
+        setup.Board.CutConnection();
+        await PassAsync(minutesOfTrouble);
+        setup.Time.Off = TimeSpan.FromDays(-20);
+        await PassAsync(14);
+        Assert.Empty(messages.Sent);
+        await PassAsync(3);
+        Assert.Contains("no contact with the board", Assert.Single(messages.Sent));
         folder.Delete(recursive: true);
     }
 

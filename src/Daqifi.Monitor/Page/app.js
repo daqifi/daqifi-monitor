@@ -1,9 +1,10 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const opened = new Map(); // The recordings with an open picture, by name.
+const opened = new Map(); // The recordings with an open picture, by their list and name.
 let state = null;
-let showAll = false;
+const openMonths = new Set();
+let months = { of: null, all: [] }; // The recordings of each month, made again only for another list.
 let busy = 0;
 let fleet = [];
 
@@ -11,6 +12,7 @@ let alerts = null; // The server that gets the messages, and whether this device
 let mqtt = null; // How the connection to the MQTT broker is.
 let influx = null; // How the sending to InfluxDB goes.
 let shown = null; // The number of the board on the page.
+let version = null; // The version of the monitor that this page came from.
 let visit = 0; // Goes up when the page goes to another board.
 
 // The number of the board in the address of the page. Null: the first one at the time when the page opened.
@@ -19,14 +21,18 @@ const chosenBoard = () => location.hash.match(/^#board=(\d+)$/)?.[1] ?? null;
 const at = path => `at/${shown}/${path}`;
 
 const bytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(0)} KB` : `${n} bytes`;
-const time = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// Made once: with a year of recordings, a new one for each date takes seconds.
+const clock = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const thisYear = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+const anyYear = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric' });
+const time = at => clock.format(new Date(at));
 const day = at => {
   const date = new Date(at);
   const today = new Date();
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   return date.toDateString() === today.toDateString() ? 'Today'
     : date.toDateString() === yesterday.toDateString() ? 'Yesterday'
-      : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      : (date.getFullYear() === today.getFullYear() ? thisYear : anyYear).format(date);
 };
 const when = at => `${day(at)}, ${time(at)}`;
 function say(id, text) {
@@ -65,6 +71,9 @@ async function refresh() {
     const address = chosenBoard();
     let answer = await fetch('api/fleet');
     const boards = answer.ok ? await answer.json() : [];
+    const running = answer.headers.get('X-DAQiFi-Version');
+    version ??= running;
+    $('updated').hidden = !running || running === version;
     const board = Number(address ?? shown ?? boards[0]?.id);
     const before = shown === board ? state : null;
     if (answer.ok) answer = await fetch(`at/${board}/api/state`, { headers: before?.recordingsMark ? { 'X-DAQiFi-Recordings': before.recordingsMark } : {} });
@@ -121,10 +130,18 @@ function render() {
   link.className = 'chip' + (lost || m.problem ? ' problem' : m.online ? ' good' : '');
 
   $('board-section').hidden = !m.host;
+  // Without a board there is one thing to do, and nothing empty stands before it.
   if (!m.host) $('address-section').open = true;
+  $('address-title').textContent = m.host ? 'Board address' : 'Connect your board';
+  $('name-form').hidden = !m.host;
+  $('find').classList.toggle('primary', !m.host);
+  $('recordings-section').hidden = !m.host && !state.recordings.length;
+  $('events-section').hidden = !m.host && !m.events.length;
   renderFleet();
   renderBoard(m);
   $('start-form').hidden = !m.host || !m.board || !!m.plan || m.board.recording || m.board.streamsElsewhere;
+  $('check-section').hidden = $('start-form').hidden;
+  if ($('check-section').hidden) $('check-section').open = false;
   if (m.board?.analogChannels) renderInputs(m.board.analogChannels, m.sensors ?? []);
   renderAlarms(m);
   renderSensors(m);
@@ -204,7 +221,7 @@ function renderWeb() {
     say('problem', `Its last report came ${when(reportedAt)}. Has its computer power and internet?${then}`);
   }
   $('collect').hidden = $('stop').hidden = $('stop-anyway').hidden = true;
-  $('start-form').hidden = $('card-section').hidden = $('address-section').hidden = true;
+  $('start-form').hidden = $('check-section').hidden = $('card-section').hidden = $('address-section').hidden = true;
   $('web-end').hidden = false;
   $('reported').textContent = reportedAt ? `Last report ${when(reportedAt)}` : '';
   renderRecordings();
@@ -451,6 +468,66 @@ function remembered(key) {
   }
 }
 
+let check = null; // Ends the check of the inputs that runs.
+
+function showReadings(inputs) {
+  // The same cells stay, so that a screen reader and a selection keep their place.
+  const box = $('check-values');
+  if (box.childElementCount !== inputs.length) box.replaceChildren(...inputs.map(() => {
+    const pair = make('div');
+    pair.append(make('dt'), make('dd'));
+    return pair;
+  }));
+  inputs.forEach(({ input, volts, name, unit, value }, i) => {
+    const [label, text] = box.children[i].children;
+    label.textContent = name ? `AI${input} · ${name}` : `AI${input}`;
+    text.replaceChildren(make('span', volts == null ? 'no value' : `${volts.toFixed(3)} V`));
+    // A sensor that is only a name gives the volts again.
+    if (name && volts != null && !(unit === 'V' && value === volts)) text.append(make('small', value == null ? `no value in ${unit}` : `${number(value)} ${unit}`));
+  });
+}
+
+// Runs until the page ends it, or the monitor does and says why.
+async function startCheck() {
+  endCheck();
+  const mine = check = new AbortController();
+  $('check-again').hidden = true;
+  $('check-state').textContent = 'Asking the board. If it is in standby, this takes some seconds.';
+  let end = null;
+  try {
+    const answer = await fetch(at('api/inputs'), { method: 'POST', headers: { 'X-DAQiFi-Monitor': '1' }, signal: mine.signal });
+    if (!answer.ok) throw new Error();
+    const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = ''; ;) {
+      const { value, done } = await reader.read();
+      if (done || check !== mine) break;
+      const lines = (rest + value).split('\n');
+      rest = lines.pop();
+      for (const line of lines.map(JSON.parse)) {
+        if (line.inputs) {
+          showReadings(line.inputs);
+          $('check-state').textContent = 'Live, once a second.';
+        } else end = line.message;
+      }
+    }
+  } catch {
+    // The page ended it, or the monitor is gone.
+  }
+  if (check !== mine) return;
+  // Old values must not look like those of now.
+  endCheck();
+  $('check-state').textContent = end ?? 'No connection to the monitor.';
+  $('check-again').hidden = false;
+}
+
+function endCheck() {
+  check?.abort();
+  check = null;
+  $('check-values').replaceChildren();
+}
+$('check-section').addEventListener('toggle', () => $('check-section').open ? startCheck() : endCheck());
+$('check-again').addEventListener('click', startCheck);
+
 let changing = null; // The sensor that the owner has in the form, to change it.
 
 // Writes a sensor into the form, or an empty one of its kind.
@@ -501,29 +578,81 @@ function list(id, items, key, build) {
   parent.replaceChildren(...items.map(build));
 }
 
+// By the clock where it was recorded, which is in the text of the time. The browser can be in another zone.
+const beganAt = r => r.startedAt ?? r.downloadedAt;
+const monthName = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const wallClock = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+// The time on that clock, if the one of the browser shows another.
+const timeThere = at => {
+  const there = new Date(`${at.slice(0, 19)}Z`);
+  const here = new Date(at);
+  return there.getTime() - Math.floor(here / 1000) * 1000 === -here.getTimezoneOffset() * 60000 ? null : `${wallClock.format(there)} where it was recorded`;
+};
+const sizeOf = recordings => recordings.reduce((sum, r) => sum + r.size, 0);
+const count = recordings => `${recordings.length.toLocaleString()} ${recordings.length === 1 ? 'recording' : 'recordings'}`;
+
 function renderRecordings() {
   const all = state.recordings;
   $('no-recordings').hidden = all.length > 0;
-  $('more').hidden = showAll || all.length <= 8;
-  list('recordings', showAll ? all : all.slice(0, 8), r => [at(r.name), r.size, day(r.startedAt ?? r.downloadedAt), r.toCheck, r.health], r => {
+  listRecordings('recordings', all.slice(0, 8));
+  $('earlier').hidden = all.length === 0;
+  if (all.length === 0) return;
+
+  $('space').textContent = `${count(all)}, ${bytes(sizeOf(all))}.${state.freeSpace == null ? '' : ` ${bytes(state.freeSpace)} free on ${state.web ? 'the server' : 'this computer'}.`}`;
+  const chosen = $('day').value;
+  const ofDay = chosen ? all.filter(r => beganAt(r).startsWith(chosen)) : [];
+  $('no-day').hidden = !chosen || ofDay.length > 0;
+  listRecordings('day-recordings', ofDay);
+
+  if (months.of !== all) {
+    const byMonth = new Map();
+    for (const r of all) {
+      const month = beganAt(r).slice(0, 7);
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month).push(r);
+    }
+    months = { of: all, all: [...byMonth].sort(([a], [b]) => a < b ? 1 : -1) };
+  }
+  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings)], ([month, recordings]) => {
+    const item = make('li');
+    const row = make('div', null, { class: 'month' });
+    const name = monthName.format(new Date(`${month}-01T00:00:00Z`));
+    const toggle = make('button', null, { type: 'button', class: 'toggle', 'aria-expanded': openMonths.has(month) });
+    toggle.append(name, make('span', `${count(recordings)}, ${bytes(sizeOf(recordings))}`, { class: 'quiet' }));
+    toggle.addEventListener('click', () => {
+      if (!openMonths.delete(month)) openMonths.add(month);
+      toggle.setAttribute('aria-expanded', openMonths.has(month));
+      renderRecordings();
+    });
+    row.append(toggle, make('a', 'Save as ZIP', { class: 'button', href: at(`api/months/${month}/zip`), download: '', 'aria-label': `Save ${name} as a ZIP` }));
+    item.append(row, make('ul', null, { id: `month-${month}`, class: 'recordings' }));
+    return item;
+  });
+  for (const [month, recordings] of months.all) listRecordings(`month-${month}`, openMonths.has(month) ? recordings : []);
+}
+
+// The same recording can be in several lists. Each one has a picture of its own.
+function listRecordings(id, recordings) {
+  list(id, recordings, r => [at(r.name), r.size, day(beganAt(r)), r.toCheck, r.health], r => {
+    const place = `${id}/${r.name}`;
     const item = make('li');
     const text = make('p');
-    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
+    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.startedAt && timeThere(r.startedAt), r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
     const [mark, words] = health(r);
     const checked = make('span', mark, { class: `health ${r.health?.state.toLowerCase() ?? ''}` });
     text.append(make('br'), checked, words ? ` ${words}` : '');
     const path = at(`api/recordings/${encodeURIComponent(r.name)}`);
-    const view = make('button', opened.has(r.name) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(r.name) });
-    const picture = opened.get(r.name) ?? make('div', null, { class: 'picture' });
+    const view = make('button', opened.has(place) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(place) });
+    const picture = opened.get(place) ?? make('div', null, { class: 'picture' });
     view.addEventListener('click', async () => {
-      if (opened.delete(r.name)) {
+      if (opened.delete(place)) {
         picture.replaceChildren();
       } else {
-        opened.set(r.name, picture);
+        opened.set(place, picture);
         await showPicture(picture, path);
       }
-      view.textContent = opened.has(r.name) ? 'Hide' : 'View';
-      view.setAttribute('aria-expanded', opened.has(r.name));
+      view.textContent = opened.has(place) ? 'Hide' : 'View';
+      view.setAttribute('aria-expanded', opened.has(place));
     });
     const actions = make('div', null, { class: 'actions' });
     actions.append(view, make('a', 'CSV', { class: 'button', href: `${path}/csv`, download: '' }), make('a', 'Original', { class: 'button', href: path, download: '' }));
@@ -714,10 +843,7 @@ $('sensor-form').addEventListener('submit', e => {
     changing = null;
   });
 });
-$('more').addEventListener('click', () => {
-  showAll = true;
-  renderRecordings();
-});
+$('day').addEventListener('change', renderRecordings);
 $('address-form').addEventListener('submit', e => {
   e.preventDefault();
   act('address-answer', () => ask(at('api/board'), { host: $('host').value.trim() }));
@@ -726,6 +852,7 @@ $('name-form').addEventListener('submit', e => {
   e.preventDefault();
   act('address-answer', () => ask(at('api/name'), { name: $('name').value }));
 });
+$('reload').addEventListener('click', () => location.reload());
 $('remove').addEventListener('click', () => {
   if (window.confirm('Remove this board from the monitor? Its recordings stay on this computer and on its card.')) {
     act('address-answer', async () => {
@@ -879,18 +1006,17 @@ function renderInflux() {
 function clearPage() {
   visit++;
   state = shown = null;
-  showAll = false;
   opened.clear();
+  openMonths.clear();
+  $('day').value = '';
   document.querySelector('main').hidden = true;
   $('start-form').reset();
   $('found').replaceChildren();
-  $('card-section').open = $('sensors-section').open = $('alarms-old-section').open = false;
+  $('card-section').open = $('sensors-section').open = $('alarms-old-section').open = $('check-section').open = false;
   $('limit-form').hidden = true;
   fillSensor({ kind: 'twoPoints', input: 0 });
   for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'alarms-answer', 'address-answer']) say(id, null);
-
   changing = null;
-  for (const id of ['answer', 'start-answer', 'card-answer', 'sensors-answer', 'address-answer']) say(id, null);
 }
 window.addEventListener('hashchange', () => {
   clearPage();
@@ -912,5 +1038,12 @@ async function keepFresh() {
   if (!document.hidden) await refresh();
   setTimeout(keepFresh, state?.monitor?.activity || busy ? 1000 : 5000);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => {
+  // Nobody looks at a hidden page, and a phone can keep it for days.
+  if (document.hidden) endCheck();
+  else {
+    refresh();
+    if ($('check-section').open && !check) startCheck();
+  }
+});
 keepFresh();

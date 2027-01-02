@@ -103,6 +103,9 @@ public sealed class SensorChangedException(int input, Sensor? now)
 /// </summary>
 public sealed class MonitorEngine : ICopyHost, IDisposable
 {
+    /// <summary>A time server sets a clock back by less than this. The monitor ignores that.</summary>
+    internal static readonly TimeSpan SmallCorrection = TimeSpan.FromMinutes(1);
+
     private const int KeptEvents = 60;
     private const int FailuresBeforeSearch = 3;
     private const int FailuresBetweenSearches = 15;
@@ -119,6 +122,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>A recording that broke off sooner can break off each time, so its next file waits for the usual look.</summary>
     private static readonly TimeSpan _ranWell = TimeSpan.FromMinutes(1);
 
+    private const string NotWhileRecording = "The inputs can be checked only while the board does not record.";
     private const string Stopped = "Recording stopped.";
     private const string StopNotReached = "The stop did not reach the board, so it can still record. The monitor tries again at each look.";
     private const string NoRoom = "The disk of the computer is full. A recording on the SD card goes on there, and its files come when there is room.";
@@ -196,6 +200,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private bool _owesStop;
     private volatile bool _isRetired;
 
+    /// <summary>Ends the check of the inputs that runs or waits. Under the lock.</summary>
+    private CancellationTokenSource? _check;
+
     public MonitorEngine(StateStore store, RecordingLibrary library, IBoardFinder finder, TimeProvider time, ILogger<MonitorEngine> log)
     {
         (_store, _library, _finder, _time, _log) = (store, library, finder, time, log);
@@ -226,6 +233,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>The wait between two tries to connect, and between two tries of a card command.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The time between two readings while the owner checks the inputs.</summary>
+    internal TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>After so many readings the check ends. A forgotten page must not keep the board from other programs.</summary>
+    internal int CheckMost { get; init; } = 300;
 
     /// <summary>How long the last samples of a stream may take to arrive after its stop.</summary>
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
@@ -390,7 +403,15 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>Keeps the monitor from this board until the hold is given back. Null: the monitor was busy with it all this time.</summary>
-    internal async Task<IDisposable?> TryHoldAsync(TimeSpan patience, CancellationToken ct) => await _board.WaitAsync(patience, ct) ? new Hold(_board) : null;
+    internal async Task<IDisposable?> TryHoldAsync(TimeSpan patience, CancellationToken ct)
+    {
+        if (patience > TimeSpan.Zero)
+        {
+            EndCheck();
+        }
+
+        return await _board.WaitAsync(patience, ct) ? new Hold(_board) : null;
+    }
 
     /// <summary>The owner has removed the board. A request that came before can't start a recording any more.</summary>
     internal void Retire() => _isRetired = true;
@@ -968,9 +989,89 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         },
         ct);
 
+    /// <summary>
+    /// Shows what the inputs of an idle board measure, until something else needs the board. It keeps the connection all the
+    /// time, so that the board can be put back as it was.
+    /// </summary>
+    /// <param name="ct">The owner has closed the page.</param>
+    /// <returns>Why it ended, for the owner.</returns>
+    public async Task<string> CheckInputsAsync(Func<IReadOnlyList<InputReading>, Task> show, CancellationToken ct)
+    {
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        EndCheck(next: end);
+        var reason = $"The check ended by itself after {(CheckEvery * CheckMost).TotalMinutes:0} minutes.";
+        try
+        {
+            await HoldBoardAsync(async () =>
+            {
+                if (_saved.Plan is not null || _saved.Current is not null || _live is not null)
+                {
+                    throw new MonitorException(NotWhileRecording);
+                }
+
+                await UseBoardAsync(async board =>
+                {
+                    var status = Seen(await board.GetStatusAsync(end.Token));
+                    ThrowIfInUse(status);
+                    if (status.Recording)
+                    {
+                        throw new MonitorException(NotWhileRecording);
+                    }
+
+                    try
+                    {
+                        await board.WatchInputsAsync(status.AnalogChannels, CheckEvery, CheckMost, volts => show(Readings(volts, status)), end.Token);
+                    }
+                    catch (BoardRefusedException e)
+                    {
+                        // The board is there. Most likely another program has started a stream over its other connection.
+                        _log.LogWarning("The check of the inputs ended: {Message}", OneLine(e.Message));
+                        reason = "The board gives its inputs no more. Perhaps another program uses it now.";
+                    }
+                }, end.Token);
+            }, end.Token);
+        }
+        catch (OperationCanceledException) when (end.IsCancellationRequested)
+        {
+            // Before the first answer.
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _check = _check == end ? null : _check;
+            }
+        }
+
+        return end.IsCancellationRequested ? "The check ended, because the board was needed for something else." : reason;
+    }
+
+    private List<InputReading> Readings(IReadOnlyList<double?> volts, BoardStatus status)
+    {
+        // Asked each time, so that the owner sees what a change of a sensor does.
+        var sensors = View().Sensors;
+        return volts.Select((v, input) =>
+        {
+            var sensor = sensors.FirstOrDefault(s => s.Input == input);
+            return new InputReading(input, v, sensor?.Name, sensor?.Unit, v is { } value ? (sensor is null ? null : sensor with { InputLoad = status.InputLoad })?.ToValue(value) : null);
+        }).ToList();
+    }
+
+    /// <summary>A check of the inputs gives way to everything else that the owner wants from the board.</summary>
+    private void EndCheck(CancellationTokenSource? next = null)
+    {
+        lock (_lock)
+        {
+            // Not Cancel(): that would go on with the check here, under the lock.
+            _ = _check?.CancelAsync();
+            _check = next;
+        }
+    }
+
     /// <summary>Also ends a recording that comes straight here, so that the board does not go on sending to nobody.</summary>
     public void Dispose()
     {
+        EndCheck();
         Task.Run(EndAsync).Wait(TimeSpan.FromSeconds(10));
         _board.Dispose();
 
@@ -1274,7 +1375,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             BadLooks = isBad ? watch.BadLooks + 1 : wrote ? 0 : watch.BadLooks,
             StreamedAtLastWrite = streamedAtLastWrite,
             HasLost = watch.HasLost || lost,
-            GoodSince = isBad ? at : watch.GoodSince,
+            GoodSince = isBad || at < watch.GoodSince ? at : watch.GoodSince,
         };
         if (_saved.CardTrouble is not null && !isBad && at - watch.GoodSince >= _proof)
         {
@@ -1332,7 +1433,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>Whether the recording that should run now does not use the card.</summary>
     private bool IsAroundCard =>
-        _saved.Plan is { WithoutCard: true } || _saved.CardTrouble?.DetourUntil > _time.GetUtcNow();
+        _saved.Plan is { WithoutCard: true }
+        || (_saved.CardTrouble?.DetourUntil - _time.GetUtcNow() is { } left
+            && left > TimeSpan.Zero && left <= CardCopier.LongestWait + SmallCorrection); // longer: the clock went back
 
     /// <summary>
     /// Whether a recording comes straight here, and goes on. One that has to end is over after this: it broke off, it
@@ -1823,7 +1926,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
             Sensors = SensorsOf(_saved, plan, _status!),
         };
-        SaveFirst(s => s with { Current = file });
+        SaveFirst(s => s with
+        {
+            Current = file,
+            // The way around the card ends here. Its old time must not come back with the clock of the computer.
+            CardTrouble = s.CardTrouble is { } trouble ? trouble with { DetourUntil = null } : null,
+        });
         try
         {
             // The module disturbs the card, and nobody needs it with a cable. If it stays on, the card gets no recording.
@@ -1930,7 +2038,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
     }
 
-    private async Task WithBoardAsync(Func<Task> action, CancellationToken ct)
+    private Task WithBoardAsync(Func<Task> action, CancellationToken ct)
+    {
+        EndCheck();
+        return HoldBoardAsync(action, ct);
+    }
+
+    private async Task HoldBoardAsync(Func<Task> action, CancellationToken ct)
     {
         await _board.WaitAsync(ct);
         try
@@ -2222,8 +2336,20 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         return !_takesNoFile;
     }
 
-    private DateTimeOffset? NextCollectionAt() =>
-        _saved is { Plan.CollectEveryMinutes: { } minutes, Current: { } current } ? current.StartedAt.AddMinutes(minutes) : null;
+    /// <summary>
+    /// When the next file is due. A start that is still to come is from before the clock went back. Nobody knows how long ago that
+    /// was, so the file is due now, and the next one starts by the new clock.
+    /// </summary>
+    private DateTimeOffset? NextCollectionAt()
+    {
+        if (_saved is not { Plan.CollectEveryMinutes: { } minutes, Current: { } current })
+        {
+            return null;
+        }
+
+        var now = _time.GetUtcNow();
+        return current.StartedAt - now > SmallCorrection ? now : current.StartedAt.AddMinutes(minutes);
+    }
 
     /// <summary>
     /// Keeps what has happened, or what the owner wants now. It counts at once. A disk that takes no file must keep neither a

@@ -73,6 +73,95 @@ test('INV-008: a board that is out of reach is shown with the time of the last c
   assert.match(await page.locator('#problem').textContent(), /^No board answers .* Last contact Yesterday, /);
 });
 
+test('INV-187: without a board, the page begins with the way to connect one', async () => {
+  await change(m => {
+    m.host = m.board = m.plan = m.current = null;
+    m.online = false;
+    m.events = [];
+  }, state => { state.recordings = []; });
+  await page.goto(address);
+  const first = page.locator('main > :visible').first();
+  assert.match(await first.textContent(), /Connect your board/);
+  assert.match(await first.getByRole('button', { name: 'Find boards' }).getAttribute('class'), /primary/);
+  assert.ok(await page.locator('#host').isVisible());
+  assert.ok(await page.locator('#name').isHidden());
+  assert.ok(await page.getByText('Nothing here yet').isHidden());
+  assert.ok(await page.getByText('What happened').isHidden());
+
+  await page.unroute('**/api/state');
+  await page.getByText('Board address').waitFor();
+  await page.getByRole('heading', { name: 'Recordings', exact: true }).waitFor();
+  assert.ok(await page.locator('#name').isVisible());
+});
+
+test('INV-188: an open page says that the monitor was updated, and loads the new page when asked', async () => {
+  await page.goto(address);
+  await page.getByText('Ready').waitFor();
+  const notice = page.getByText('The monitor was updated');
+  assert.ok(await notice.isHidden());
+  await page.route('**/api/fleet', async route => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, headers: { ...answer.headers(), 'x-daqifi-version': '99.0.0' } });
+  });
+  await notice.waitFor();
+  await page.getByRole('button', { name: 'Load the new page' }).click();
+  await page.getByText('Ready').waitFor();
+  assert.ok(await notice.isHidden());
+});
+
+test('INV-190, INV-192, INV-193: the inputs are shown while the check is open, and a recording ends it', async () => {
+  await page.goto(address);
+  await page.getByText('Ready').waitFor();
+  const section = page.locator('#check-section');
+  await section.getByText('Check the inputs').click();
+  await section.getByText('Live, once a second').waitFor();
+  const cells = section.locator('dd');
+  assert.equal(await cells.count(), 16);
+  assert.match(await cells.first().textContent(), /^\d\.\d{3} V/);
+
+  await section.getByText('Check the inputs').click();
+  await cells.first().waitFor({ state: 'detached' });
+  await section.getByText('Check the inputs').click();
+  await cells.first().waitFor();
+
+  // Also when the recording was started on another device.
+  await change(m => { m.plan = { channels: [0], rateHz: 10, label: 'Tomatoes' }; });
+  await section.waitFor({ state: 'hidden' });
+  assert.equal(await cells.count(), 0);
+  await page.unroute('**/api/state');
+  await section.waitFor();
+  assert.ok(!await section.evaluate(s => s.open));
+});
+
+test('INV-192, INV-193: a check that ended shows the reason and no old values', async () => {
+  const line = data => JSON.stringify(data) + '\n';
+  let body = line({ inputs: [
+    { input: 0, volts: null, name: null, unit: null, value: null },
+    { input: 1, volts: 2.5, name: 'Oven 2', unit: '°C', value: 75 },
+    { input: 2, volts: 0, name: 'Water', unit: '°C', value: null },
+  ] });
+  // Without an end of the answer, the values stay.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!String(url).endsWith('api/inputs')) return original(url, options);
+      return new Response(new ReadableStream({ start(c) { window.send = text => c.enqueue(new TextEncoder().encode(text)); window.finish = () => c.close(); } }));
+    };
+  });
+  await page.goto(address);
+  await page.getByText('Check the inputs').click();
+  await page.waitForFunction(() => window.send);
+  // A line can come in two parts.
+  await page.evaluate(text => { send(text.slice(0, 30)); send(text.slice(30)); }, body);
+  const cells = page.locator('#check-values dd');
+  await cells.first().waitFor();
+  assert.deepEqual(await cells.allTextContents(), ['no value', '2.500 V75.0 °C', '0.000 Vno value in °C']);
+  await page.evaluate(text => { send(text); finish(); }, line({ message: 'The check ended by itself after 5 minutes.' }));
+  await page.getByText('The check ended by itself').waitFor();
+  assert.equal(await cells.count(), 0);
+  assert.ok(await page.getByRole('button', { name: 'Check again' }).isVisible());
+});
+
 test('INV-008: a page without its monitor says so', async () => {
   await page.goto(address);
   await page.getByText('Board online').waitFor();
@@ -171,6 +260,57 @@ test('INV-080: only a recording that was checked is called complete', async () =
   assert.equal(await page.getByText('Complete', { exact: true }).count(), 1);
   assert.equal(await page.getByText('Has gaps: 80 of 36000 samples are missing.').count(), 1);
   assert.equal(await page.getByText('Not checked for gaps').count(), 1);
+});
+
+test('INV-181, INV-186, INV-183: earlier recordings are found by their month and their day', async () => {
+  // In Berlin it is August already when the last recording begins in Denver.
+  await page.close();
+  page = await browser.newPage({ viewport: { width: 390, height: 800 }, timezoneId: 'Europe/Berlin' });
+  await change(() => {}, state => {
+    // 800 days back from noon of July 31, 2026, in Denver, and the last one half an hour before August there.
+    const first = Date.UTC(2026, 6, 31, 12);
+    state.recordings = Array.from({ length: 800 }, (_, i) => {
+      const at = `${new Date(first - i * 86400e3).toISOString().slice(0, 10)}T${i ? '12:00' : '23:30'}:00-06:00`;
+      return { name: `${i}.bin`, size: 1e6, startedAt: at, downloadedAt: at, cardPath: `${i}.bin` };
+    });
+    state.freeSpace = 12.3e9;
+  });
+  await page.goto(address);
+  const months = page.locator('#months > li');
+  await months.first().waitFor();
+  assert.equal(await page.locator('#recordings li').count(), 8);
+  assert.equal(await page.locator('#space').textContent(), '800 recordings, 800.0 MB. 12.3 GB free on this computer.');
+
+  assert.match(await months.first().textContent(), /^July 202631 recordings, 31\.0 MB/);
+  assert.match(await months.nth(1).locator('a').getAttribute('href'), /\/api\/months\/2026-06\/zip$/);
+  await months.nth(12).getByRole('button', { name: /July 2025/ }).click();
+  const rows = months.nth(12).locator('li strong');
+  assert.equal(await rows.count(), 31);
+  assert.match(await rows.first().textContent(), /2025/);
+
+  await page.locator('#day').fill('2025-07-04');
+  const ofDay = page.locator('#day-recordings li');
+  assert.equal(await ofDay.count(), 1);
+  assert.match(await ofDay.textContent(), /2025/);
+  // The last one of July is of August in Berlin. Its row says both.
+  await page.locator('#day').fill('2026-07-31');
+  await page.getByText('Jul 31, 2026, 11:30 PM where it was recorded').last().waitFor();
+  assert.equal(await ofDay.count(), 1);
+  assert.match(await ofDay.locator('strong').textContent(), /Aug 1/);
+  await page.locator('#day').fill('2020-01-01');
+  await page.getByText('No recording began on that day.').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test('INV-183, INV-184: one recording has its month, its ZIP and the free space too', async () => {
+  await change(() => {}, state => {
+    const at = new Date(new Date() - 3600e3).toISOString().replace('Z', '+00:00');
+    state.recordings = [{ name: 'a.bin', size: 1e6, startedAt: at, downloadedAt: at, cardPath: 'a.bin' }];
+    state.freeSpace = 12.3e9;
+  });
+  await page.goto(address);
+  await page.getByRole('link', { name: /^Save .* as a ZIP$/ }).waitFor();
+  assert.equal(await page.locator('#space').textContent(), '1 recording, 1.0 MB. 12.3 GB free on this computer.');
 });
 
 test('INV-040, INV-041: the list of the card comes after a warning, without the files that are here', async () => {

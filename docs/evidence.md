@@ -253,6 +253,67 @@ On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and builds of vers
 - With a disk that was read-only for 12 minutes, a recording of 8 inputs at 1,000 Hz went on on the card. Its file came 67 seconds after the disk took files again, with all 727,964 rows.
 - The last sample in the file was 1 to 5 seconds older than the moment when the disk was full. Probably the later ones were still in memory.
 
+## A year of use
+
+On 2027-01-01, on Linux, with the simulated board and made-up files: 8,760 recordings of an hour each, with 3 inputs at 10 Hz. That is 4.7 GB for a year of one board. The small computer is a container with 15 % of one processor and 350 MB of memory. No real Raspberry Pi was tried.
+
+| | This computer, 4 processors | The small computer |
+| --- | --- | --- |
+| Start of the program | 0.8 s | 9 s |
+| First list after a start | 1.4 s | 23 s, or 32 s with four such boards |
+| Later questions of the page, every 5 seconds | 0.06 s | 0.3 to 0.5 s |
+| Chart of an hour | 0.3 s | 0.2 to 2.7 s |
+| Table of an hour | 0.4 s | 2 to 3 s |
+| Memory | 250 MB | 190 MB, or 300 MB with four such boards |
+
+An hour of 8 inputs at 1,000 Hz took 40 s for its chart and 66 s for its table of 529 MB on the small computer, with 138 MB of memory.
+
+Corrected after this measurement:
+
+- "Show all" held the page for 4.3 seconds, and on a browser slowed down six times for more than 30. Now it is 1.2 and 9 seconds.
+- The dates had no year, so a recording of last January looked like one of this January (INV-181).
+- The first sending of a year to InfluxDB wrote 4.8 GB to the disk, because the whole list of sent files was written after each file. Now it is 1.2 MB, and the sending of 8,760 short files took 10 seconds in place of 33.
+- A chart that was not open before could not be opened while the disk was full (INV-180).
+
+While the monitor ran, 50 of 200 recordings were deleted and 50 were moved away and back. The page followed each time, InfluxDB got the others, and nothing failed. With a board that is off, the log grows by one line a minute, about 38 MB in a year.
+
+### Recordings by month
+
+The same year of files, later on 2027-01-01. The page replaces "Show all" with a line for each month (INV-186, INV-183).
+
+- A month with 744 recordings opened in 0.05 seconds.
+- The ZIP of a month had 744 recordings with 400 MB, all of them byte for byte as in the folder. It had 325 MB and took 5 seconds, or 36 on the small computer, with 174 MB of memory.
+- With one file cut short, the download broke off, and no program opened what had arrived.
+- The tests put the files of a ZIP into an empty folder, and a new library showed the recordings with their checks and charts.
+
+## The times in a table, in another time zone
+
+On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
+
+## The first hour with the published 0.6.0
+
+On 2027-01-02, the published package for Debian and Ubuntu was installed in a Linux container and used with the simulated board, by its guide only. A first recording was collected, checked and opened as a chart and as a table. An installation of 0.4.0 was updated during a recording to the card. The recording went on, and the next file was complete. No installer for Windows or Mac and no real board was used in this walk.
+
+Corrected after it, in the source and not in 0.6.0:
+
+- The page without a board showed an empty list of recordings before the way to connect one (INV-187).
+- A page that was open during the update kept the old version without a word (INV-188).
+- A second monitor on a used port ended with an error over many lines (INV-189). After the correction, a restart right after 20 closed connections still got its port.
+- The guide asked for the .NET SDK to try the program without a board. The installed program has the demo, now on a port of its own.
+
+## The inputs before a recording
+
+On 2027-01-02, "Check the inputs" ran on a real Nyquist 1 with firmware 3.10.0, over USB and WiFi (INV-190 to INV-193).
+
+- The first values came after 0.24 s over USB and 0.39 s over WiFi, and then once a second. From standby over USB they took 6 to 7 s and were right at once. A board in standby can't be reached over WiFi.
+- An input that was wired to an output followed it with the next reading.
+- Afterwards the power, the inputs and the remembered sampling rate were as before. The rate was not lowered in this test.
+- A recording to the card, a closed page, a stream of another program and the end after 5 minutes each ended the check as described.
+- In standby the board gave 9.91E+37 for inputs that are on, and 0 for the others.
+- Fault: after another program had switched inputs off during the check, the page showed 0 V for them. Now it shows "no value". That was tested with the simulated board only.
+
+Not tried: the start of a recording over WiFi during a check, and a stream of another program over USB while the monitor uses WiFi.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

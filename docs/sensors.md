@@ -7,7 +7,8 @@ A board measures volts. With a sensor set up, the monitor shows "Oven 2, 181.4 Â
 1. On the page of the monitor, open "Sensors".
 2. Choose the input, and give the sensor a name and a unit.
 3. Choose what is connected, and fill in its numbers.
-4. If you compared it with something known, add the day. Each recording keeps it.
+4. Open "Check the inputs" to see the volts and the new value side by side. It works while the board does not record.
+5. If you compared it with something known, add the day. Each recording keeps it.
 
 **Each file keeps the sensors that it began with.** If you change one during a recording, the change counts from the next file. To begin one at once, choose "Collect now". Files that are on the computer already never change.
 
@@ -21,7 +22,7 @@ A board measures volts. With a sensor set up, the monitor shows "Oven 2, 181.4 Â
 | The same two parts the other way around | an NTC thermistor to the supply | The same |
 | A voltage that you want to see as it is | a voltage, only with a name | Nothing |
 
-Measure the voltages of the two points with the board itself, for example in a short recording. Then its errors are in them already.
+Measure the voltages of the two points with the board itself, with "Check the inputs". Then its errors are in them already.
 
 An input of a Nyquist 1 has a resistance of 20 kÎ© to GND by its schematic. That lowers the voltage of a thermistor or of a 4 to 20 mA resistor a little. The monitor calculates with it, so enter the numbers of your parts as they are.
 

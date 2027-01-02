@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 
 namespace Daqifi.Monitor.Tests;
@@ -31,6 +32,9 @@ internal sealed class FakeInflux : IAsyncDisposable
 
     public bool IsOff { get; set; }
 
+    /// <summary>After so many requests it is off.</summary>
+    public int EndsAfter { get; set; } = int.MaxValue;
+
     private int _writes;
 
     /// <summary>All requests, also those that it refused.</summary>
@@ -45,7 +49,10 @@ internal sealed class FakeInflux : IAsyncDisposable
 
     public static async Task<FakeInflux> StartAsync()
     {
-        var app = MonitorApp.CreateBuilder(IPAddress.Loopback, 0).Build();
+        var builder = MonitorApp.CreateBuilder(IPAddress.Loopback, 0);
+        // A database takes more than the monitor does.
+        builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = null);
+        var app = builder.Build();
         var influx = new FakeInflux(app);
         app.MapPost("/api/v2/write", (Delegate)influx.WriteAsync);
         await app.StartAsync();
@@ -56,9 +63,9 @@ internal sealed class FakeInflux : IAsyncDisposable
 
     private async Task<IResult> WriteAsync(HttpContext context)
     {
-        Interlocked.Increment(ref _writes);
+        var writes = Interlocked.Increment(ref _writes);
         static IResult Refuse(HttpStatusCode code, string message) => Results.Json(new { code = "x", message }, statusCode: (int)code);
-        if (IsOff)
+        if (IsOff || writes > EndsAfter)
         {
             context.Abort();
             return Results.Empty;
