@@ -38,6 +38,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | One of three files ends the connection each time | The next look comes | Copy the other two first. After three tries over WiFi, say that a USB cable can help. |
 | The disk of the computer is full | An hour is over | Let the board record on, and say so once. Copy the file when there is room. |
 | The disk of the computer became read-only | An hour is over | Let the board record on, and say so once. Copy the file when the disk takes it. |
+| The recordings are in a folder on another computer | An hour is over | Copy the file there. Know the free space of that folder, as on a disk of this computer. |
 | The recording is not on the card | The collection looks for it | Report that once and record on. |
 
 ## Why the monitor does not ask for the list

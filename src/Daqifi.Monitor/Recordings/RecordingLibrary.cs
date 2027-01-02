@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -185,7 +186,22 @@ public sealed partial class RecordingLibrary
     public string Folder { get; }
 
     /// <summary>How many bytes this program can still write here.</summary>
-    public long FreeSpace() => new DriveInfo(Folder).AvailableFreeSpace;
+    public long FreeSpace()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new DriveInfo(Folder).AvailableFreeSpace;
+        }
+
+        // DriveInfo takes only a drive letter there. The folder can be on another computer, or on a disk without a letter.
+        return GetDiskFreeSpaceEx(Path.TrimEndingDirectorySeparator(Folder) + Path.DirectorySeparatorChar, out var free, out _, out _)
+            ? (long)Math.Min(free, long.MaxValue)
+            : throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetDiskFreeSpaceEx(string folder, out ulong free, out ulong total, out ulong allFree);
 
     /// <summary>The free space for the page. Null: the system does not tell it.</summary>
     public long? KnownFreeSpace()
