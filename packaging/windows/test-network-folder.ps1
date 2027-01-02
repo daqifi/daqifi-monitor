@@ -3,14 +3,16 @@ $ErrorActionPreference = 'Stop'
 $here = Join-Path $env:SystemDrive 'monitor-network'
 New-Item -ItemType Directory $here | Out-Null
 $data = '\\localhost\' + $here.Replace(':', '$')
-$page = 'http://localhost:8787'
+$port = 8795
+$page = "http://localhost:$port"
 $log = Join-Path $env:TEMP 'monitor-network.log'
-$monitor = Start-Process out\windows\Daqifi.Monitor.exe -PassThru -NoNewWindow -ArgumentList '--demo', '--data', $data -RedirectStandardOutput $log
+$monitor = Start-Process out\windows\Daqifi.Monitor.exe -PassThru -NoNewWindow -ArgumentList '--demo', '--data', $data, '--port', $port -RedirectStandardOutput $log
 
 try {
     $seen = 'nothing'
     foreach ($try in 1..60) {
         Start-Sleep 1
+        if ($monitor.HasExited) { Get-Content $log -Tail 40; throw 'The monitor ended.' }
         try {
             $state = Invoke-RestMethod "$page/api/state"
             $seen = "$($state.freeSpace) bytes free, board: $($state.monitor.host), problem: $($state.monitor.problem)"
