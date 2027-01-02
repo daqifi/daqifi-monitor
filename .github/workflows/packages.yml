@@ -118,7 +118,7 @@ jobs:
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -yqq /package/*.deb curl >/dev/null
             runuser -u daqifi-monitor -- daqifi-monitor --demo --data /tmp/demo &
-            for i in $(seq 30); do curl -sf http://localhost:8787/api/state >/tmp/state && break; sleep 1; done
+            for i in $(seq 30); do curl -sf http://localhost:8790/api/state >/tmp/state && break; sleep 1; done
             grep -q "\"serial\"\|\"host\"" /tmp/state'
 
   # A tag makes a draft. A person reads it and publishes it.
