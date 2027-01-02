@@ -57,7 +57,7 @@ is_complete() { state $page | jq -e --arg label "$1" '[.recordings[] | select(.l
 metrics() { curl -sf -H "Authorization: Bearer $token" http://localhost:8789/metrics; }
 # What the owner had before the update is still there, byte for byte.
 check_all_is_kept() {
-  state $page | jq -e '.monitor.sensors | length == 1 and .[0].name == "Oven 2" and .[0].unit == "°C" and .[0].valueB == 200' >/dev/null || fail "the sensor is not as before"
+  state $page | jq -e '.monitor.sensors | length == 1 and .[0].name == "Oven 2" and .[0].unit == "\u00b0C" and .[0].valueB == 200' >/dev/null || fail "the sensor is not as before"
   curl -sf $page/api/fleet | jq -e 'length == 1 and .[0].name == "Greenhouse"' >/dev/null || fail "the board has lost its name"
   is_complete "Before the update" >/dev/null || fail "the first recording is not as before"
   curl -sf -o "$work/after.bin" "$page/api/recordings/$first"
@@ -84,7 +84,8 @@ do_it board "{\"host\":\"127.0.0.1\",\"port\":$(state http://localhost:8790 | jq
 
 say "Set up what an owner has, with a first recording"
 do_it name '{"name":"Greenhouse"}'
-do_it sensors '{"sensor":{"input":1,"name":"Oven 2","unit":"°C","kind":"twoPoints","voltsA":0,"valueA":0,"voltsB":5,"valueB":200}}'
+# Windows gives a ° to curl in another encoding.
+do_it sensors '{"sensor":{"input":1,"name":"Oven 2","unit":"\u00b0C","kind":"twoPoints","voltsA":0,"valueA":0,"voltsB":5,"valueB":200}}'
 do_it values '{"isOn":true,"port":8789,"forOthers":false}'
 token=$(jq -r .token "$work/answer" | tr -d '\r')
 wait_for "the values for other programs do not come" metrics
