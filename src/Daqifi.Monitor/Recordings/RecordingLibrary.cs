@@ -509,22 +509,12 @@ public sealed partial class RecordingLibrary
             try
             {
                 var step = TimeSpan.FromSeconds(1.0 / part.RateHz!.Value);
-                DateTime? from = null, last = null;
-                await using var file = OpenFile(part);
-                var session = await ParseAsync(part, file, ct);
-                await foreach (var entry in session.Samples.WithCancellation(ct))
+                var clock = await ReadClockAsync(part, distance =>
                 {
-                    if (last is { } before)
-                    {
-                        missing += MissingIn(entry.Timestamp - before, step);
-                    }
-
-                    from ??= entry.Timestamp;
-                    last = entry.Timestamp;
                     rows++;
-                }
-
-                if (last is null || session.TimestampFrequencyHz == 0 || FirstStampOf(part) is not { } start)
+                    missing += MissingIn(distance, step);
+                }, ct);
+                if (clock is null)
                 {
                     continue;
                 }
@@ -532,10 +522,10 @@ public sealed partial class RecordingLibrary
                 // The clock of the board goes on between two files.
                 if (end is { } other && other.Part + 1 == PartOf(part))
                 {
-                    missing += MissingIn(PauseBetween(other.Stamp, start, session.TimestampFrequencyHz), step);
+                    missing += MissingIn(PauseBetween(other.Stamp, clock.Start, clock.TicksPerSecond), step);
                 }
 
-                end = (PartOf(part), EndStamp(start, last.Value - from!.Value, session.TimestampFrequencyHz));
+                end = (PartOf(part), clock.End);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -543,6 +533,22 @@ public sealed partial class RecordingLibrary
             }
         }
 
+        var health = Judge(parts, isWhole, rows, missing, unreadable);
+        foreach (var part in parts)
+        {
+            SetHealth(part, health);
+        }
+
+        await PlacePartsAsync(recording, ct);
+        return health;
+    }
+
+    /// <summary>What the samples of a recording, and the faults noted while it ran, say about it.</summary>
+    /// <param name="rows">The samples that could be read, in all files.</param>
+    /// <param name="missing">The samples that are missing between them.</param>
+    /// <param name="unreadable">What to say about a file that can't be read, or null.</param>
+    private static RecordingHealth Judge(IReadOnlyList<RecordingInfo> parts, bool isWhole, long rows, long missing, string? unreadable)
+    {
         var first = parts[0];
         if (isWhole && first.Counted is { } counted)
         {
@@ -557,25 +563,40 @@ public sealed partial class RecordingLibrary
             faults.Insert(0, string.Create(CultureInfo.InvariantCulture, $"{missing} of {rows + missing} samples are missing."));
         }
 
-        var health = faults.Count > 0 ? new RecordingHealth(HealthState.Gaps, string.Join(' ', faults))
+        return faults.Count > 0 ? new RecordingHealth(HealthState.Gaps, string.Join(' ', faults))
             : !isWhole ? new RecordingHealth(HealthState.Unknown, "Some of its files are still on the SD card.")
             : rows > 0 && (first.IsLive || first.Counted is not null) ? new RecordingHealth(HealthState.Complete)
             : new RecordingHealth(HealthState.Unknown, "The board has no counters of it any more, so the monitor can't tell if the end is missing.");
-        foreach (var part in parts)
+    }
+
+    /// <summary>The clock of the board in one file: the stamps of its first and its last sample, and the time between them.</summary>
+    private sealed record PartClock(uint Start, TimeSpan Length, uint TicksPerSecond)
+    {
+        /// <summary>The clock begins again after 2^32 ticks.</summary>
+        public uint End => unchecked(Start + (uint)(ulong)(Length.TotalSeconds * TicksPerSecond));
+    }
+
+    /// <summary>Reads a whole file for its clock. Null: it has no sample, or no clock.</summary>
+    /// <param name="onSample">Gets the time since the sample before, for each sample. Zero for the first one.</param>
+    private async Task<PartClock?> ReadClockAsync(RecordingInfo part, Action<TimeSpan>? onSample, CancellationToken ct)
+    {
+        await using var file = OpenFile(part);
+        var session = await ParseAsync(part, file, ct);
+        DateTime? first = null, last = null;
+        await foreach (var entry in session.Samples.WithCancellation(ct))
         {
-            SetHealth(part, health);
+            onSample?.Invoke(entry.Timestamp - (last ?? entry.Timestamp));
+            first ??= entry.Timestamp;
+            last = entry.Timestamp;
         }
 
-        await PlacePartsAsync(recording, ct);
-        return health;
+        return last is { } end && session.TimestampFrequencyHz != 0 && FirstStampOf(part) is { } start
+            ? new PartClock(start, end - first!.Value, session.TimestampFrequencyHz)
+            : null;
     }
 
     /// <summary>How many samples are missing between two that are this far apart.</summary>
     private static long MissingIn(TimeSpan distance, TimeSpan step) => distance / step is > 1.5 and var steps ? (long)Math.Round(steps) - 1 : 0;
-
-    /// <summary>The stamp of the last sample of a file. The clock of the board begins again after 2^32 ticks.</summary>
-    private static uint EndStamp(uint start, TimeSpan length, uint ticksPerSecond) =>
-        unchecked(start + (uint)(ulong)(length.TotalSeconds * ticksPerSecond));
 
     private static TimeSpan PauseBetween(uint end, uint next, uint ticksPerSecond) =>
         TimeSpan.FromSeconds(unchecked(next - end) / (double)ticksPerSecond);
@@ -602,23 +623,12 @@ public sealed partial class RecordingLibrary
 
             try
             {
-                await using var file = OpenFile(before);
-                var session = await ParseAsync(before, file, ct);
-                DateTime? first = null, last = null;
-                await foreach (var entry in session.Samples.WithCancellation(ct))
-                {
-                    first ??= entry.Timestamp;
-                    last = entry.Timestamp;
-                }
-
-                if (session.TimestampFrequencyHz == 0 || last is null || FirstStampOf(before) is not { } start || FirstStampOf(part) is not { } next)
+                if (await ReadClockAsync(before, null, ct) is not { } clock || FirstStampOf(part) is not { } next)
                 {
                     return;
                 }
 
-                var length = last.Value - first!.Value;
-                var pause = PauseBetween(EndStamp(start, length, session.TimestampFrequencyHz), next, session.TimestampFrequencyHz);
-                parts[i] = part with { FirstSampleAt = from + length + pause };
+                parts[i] = part with { FirstSampleAt = from + clock.Length + PauseBetween(clock.End, next, clock.TicksPerSecond) };
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -727,28 +737,12 @@ public sealed partial class RecordingLibrary
         var part = string.Create(CultureInfo.InvariantCulture, $"{PathOf(info.Name)}.{Guid.NewGuid():N}.part");
         try
         {
-            var crc = new Crc32();
-            long size = 0;
             await using (var target = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
             {
-                var buffer = new byte[1 << 16];
-                int count;
-                while ((count = await source.ReadAsync(buffer, ct)) > 0)
+                if (!await CopyAsync(info, source, target, ct))
                 {
-                    size += count;
-                    if (size > info.Size)
-                    {
-                        break;
-                    }
-
-                    crc.Append(buffer.AsSpan(0, count));
-                    await target.WriteAsync(buffer.AsMemory(0, count), ct);
+                    throw new InvalidDataException($"{info.Name} did not arrive as it was sent.");
                 }
-            }
-
-            if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
-            {
-                throw new InvalidDataException($"{info.Name} did not arrive as it was sent.");
             }
 
             Put(part, info);
@@ -757,6 +751,28 @@ public sealed partial class RecordingLibrary
         {
             File.Delete(part);
         }
+    }
+
+    /// <summary>Copies the bytes of a recording. False: they are not those that its info names.</summary>
+    private static async Task<bool> CopyAsync(RecordingInfo info, Stream source, Stream target, CancellationToken ct)
+    {
+        var crc = new Crc32();
+        long size = 0;
+        var buffer = new byte[1 << 16];
+        int count;
+        while ((count = await source.ReadAsync(buffer, ct)) > 0)
+        {
+            size += count;
+            if (size > info.Size)
+            {
+                return false;
+            }
+
+            crc.Append(buffer.AsSpan(0, count));
+            await target.WriteAsync(buffer.AsMemory(0, count), ct);
+        }
+
+        return size == info.Size && crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) == info.Crc32;
     }
 
     public async Task WriteCsvAsync(RecordingInfo info, TextWriter writer, CancellationToken ct)
@@ -798,19 +814,8 @@ public sealed partial class RecordingLibrary
             {
                 await using var entry = await NewEntry(info.Name).OpenAsync(ct);
 
-                // Of the bytes that went in, because another program can change the file at any moment.
-                var crc = new Crc32();
-                long size = 0;
-                var buffer = new byte[1 << 16];
-                int count;
-                while ((count = await file.ReadAsync(buffer, ct)) > 0)
-                {
-                    size += count;
-                    crc.Append(buffer.AsSpan(0, count));
-                    await entry.WriteAsync(buffer.AsMemory(0, count), ct);
-                }
-
-                if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
+                // It looks at the bytes that went in, because another program can change the file at any moment.
+                if (!await CopyAsync(info, file, entry, ct))
                 {
                     throw new InvalidDataException($"{info.Name} is not as it arrived.");
                 }
