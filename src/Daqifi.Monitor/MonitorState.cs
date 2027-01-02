@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 
@@ -124,6 +125,9 @@ public sealed record SavedState
     /// <summary>What is connected to the analog inputs, one at most for each.</summary>
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 
+    /// <summary>When the values of sensors are an alarm, one at most for each.</summary>
+    public IReadOnlyList<ValueLimit> Limits { get; init; } = [];
+
     /// <summary>The file that the board writes now, as far as the monitor knows.</summary>
     public StartedFile? Current { get; init; }
 
@@ -147,6 +151,9 @@ public sealed class StateStore(string path)
 
     /// <summary>The state was there and could not be read. It is kept beside the new one.</summary>
     public bool WasUnreadable { get; private set; }
+
+    /// <summary>A file of the same board, beside this one.</summary>
+    internal string PathBeside(string name) => Path.Combine(Path.GetDirectoryName(path)!, name);
 
     public SavedState Load()
     {

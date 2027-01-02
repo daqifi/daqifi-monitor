@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Web;
@@ -24,6 +25,7 @@ public sealed class Station : IDisposable
     public MonitorEngine Engine { get; }
     public RecordingLibrary Library { get; }
     internal MonitorAlerts Alerts { get; }
+    internal ValueAlerts ValueAlerts { get; init; } = null!;
 
     /// <summary>The loop that looks at the board, and what ends it.</summary>
     internal (Task Loop, CancellationTokenSource End)? Running { get; set; }
@@ -239,7 +241,9 @@ public sealed class Fleet : BackgroundService
         if (_running is { } token)
         {
             var end = CancellationTokenSource.CreateLinkedTokenSource(token);
-            station.Running = (Task.Run(() => LookAfterAsync(station, end.Token), CancellationToken.None), end);
+            station.Running = (Task.WhenAll(
+                Task.Run(() => LookAfterAsync(station, end.Token), CancellationToken.None),
+                Task.Run(() => SendValueAlertsAsync(station, end.Token), CancellationToken.None)), end);
         }
     }
 
@@ -292,6 +296,27 @@ public sealed class Fleet : BackgroundService
         }
     }
 
+    /// <summary>Beside the looks, because a look can wait for a long file, and an alarm can't.</summary>
+    private async Task SendValueAlertsAsync(Station station, CancellationToken ct)
+    {
+        while (true)
+        {
+            var failed = false;
+            try
+            {
+                await station.ValueAlerts.SendAsync(ct);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                failed = true;
+                _log.LogWarning("The alert about a value could not be sent: {Reason}", e.Message);
+            }
+
+            // News must not turn a server that refuses into one that is asked without an end.
+            await (failed ? Task.Delay(TimeSpan.FromSeconds(30), ct) : station.Engine.Alarms.WaitForNewsAsync(TimeSpan.FromSeconds(30), ct));
+        }
+    }
+
     private Station Open(SavedStation saved)
     {
         var folder = FolderOf(saved.Id);
@@ -301,9 +326,12 @@ public sealed class Fleet : BackgroundService
         {
             WhoHas = serial => _stations.FirstOrDefault(s => s.Id != saved.Id && s.Engine.Serial == serial)?.Name,
         };
-        var alerts = new MonitorAlerts(
-            Path.Combine(folder, "alarms.json"), engine, _alerts, _time, () => _stations.Count > 1 ? station!.Name : null);
-        return station = new Station(saved, folder, engine, library, alerts);
+        string? NameIfSeveral() => _stations.Count > 1 ? station!.Name : null;
+        var alerts = new MonitorAlerts(Path.Combine(folder, "alarms.json"), engine, _alerts, _time, NameIfSeveral);
+        return station = new Station(saved, folder, engine, library, alerts)
+        {
+            ValueAlerts = new ValueAlerts(engine.Alarms, _alerts, _time, () => engine.View().Plan is null, NameIfSeveral),
+        };
     }
 
     /// <summary>The first board stays where a monitor for one board has it.</summary>

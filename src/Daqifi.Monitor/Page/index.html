@@ -54,6 +54,20 @@
       <p id="answer" class="notice problem" role="alert" hidden></p>
     </section>
 
+    <section id="alarms-section" class="card" hidden>
+      <h2 id="alarms-headline"></h2>
+      <label id="alarms-who">Your name, for the list of alarms
+        <input id="alarms-name" maxlength="60" autocomplete="name">
+      </label>
+      <ul id="alarms"></ul>
+      <p id="alarms-answer" class="notice problem" role="alert" hidden></p>
+      <details id="alarms-old-section">
+        <summary>Earlier alarms</summary>
+        <ul id="alarms-old"></ul>
+        <a id="alarms-csv" class="button" download>Save all alarms as CSV</a>
+      </details>
+    </section>
+
     <details id="check-section" class="card" hidden>
       <summary>Check the inputs</summary>
       <p class="quiet">See what each input measures before you record. For this, the monitor switches the board and its inputs on. When you close this, start a recording, or after 5 minutes, it puts them back as they were. Until then, other programs may not reach the board.</p>
@@ -107,6 +121,27 @@
       <summary>Sensors <span id="sensors-now" class="quiet"></span></summary>
       <p class="quiet">Give an input a name and a unit, and see “Oven 2, 181.4 °C” in place of “AI3, 2.27 V”. The volts stay in every table. Each file keeps the sensors that it began with, so a change counts from the next file. <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/sensors.md" target="_blank" rel="noreferrer">How to choose</a></p>
       <ul id="sensors"></ul>
+      <form id="limit-form" class="notice" hidden>
+        <h3 id="limit-headline"></h3>
+        <div class="pair">
+          <label><span id="limit-low-name"></span>
+            <input id="limit-low" type="number" step="any">
+          </label>
+          <label><span id="limit-high-name"></span>
+            <input id="limit-high" type="number" step="any">
+          </label>
+        </div>
+        <label>Seconds outside until the alarm
+          <input id="limit-after" type="number" min="0" max="3600" step="1" required>
+        </label>
+        <p id="limit-messages" class="quiet"></p>
+        <p class="quiet">During a recording to the SD card, the monitor sees the values only when it collects the files, so an alarm comes that much later.</p>
+        <div class="actions">
+          <button class="primary" type="submit">Save the alarm</button>
+          <button id="limit-off" type="button">Turn it off</button>
+          <button id="limit-close" type="button">Close</button>
+        </div>
+      </form>
       <form id="sensor-form">
         <div class="pair">
           <label>Input
@@ -214,7 +249,7 @@
 
     <details id="alerts-section" class="card" hidden>
       <summary>Messages when something is wrong <span id="alerts-now" class="quiet"></span></summary>
-      <p class="quiet">The monitor sends a message when an SD card fails, or when a board that should record does not or is out of reach for 15 minutes. If this computer has no power or no internet, no message can come from it.</p>
+      <p class="quiet">The monitor sends a message when a <a href="https://github.com/daqifi/daqifi-monitor/blob/main/docs/sensors.md#alarms" target="_blank" rel="noreferrer">sensor leaves its limits</a>, when an SD card fails, or when a board that should record does not or is out of reach for 15 minutes. If this computer has no power or no internet, no message can come from it.</p>
       <p id="alerts-elsewhere" class="quiet" hidden>You can change this only on the computer of the monitor, at <code>http://localhost:8787</code>.</p>
       <form id="alerts-form" class="pair">
         <label>Webhook address, for example from Slack

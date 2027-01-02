@@ -115,6 +115,12 @@ main.card { display: block; }
 #alerts-off, #values-off { margin-top: 12px; }
 #values-form { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
 #values-done p { margin: 0 0 4px; }
+#limit-form { display: grid; gap: 12px; margin-bottom: 20px; }
+#limit-form h3 { font-size: 1rem; margin: 0; }
+#limit-form .pair { grid-template-columns: 1fr 1fr; }
+#alarms .row { flex-wrap: wrap; }
+#alarms .row > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+#alarms-old-section { margin-top: 12px; }
 #check-values { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); font-variant-numeric: tabular-nums; }
 #check-values dt { overflow-wrap: anywhere; }
 #check-values small { display: block; }

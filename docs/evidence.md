@@ -226,10 +226,21 @@ Not checked: real boards for hours, and a run of days.
 
 The tests compare each kind with values calculated by hand: two points, 4 to 20 mA, and a thermistor to GND and to the supply, with and without the 20 kΩ of a Nyquist 1 input. They also read the names, units and values from the table, the chart and each of the four connections to other programs.
 
-- The 20 kΩ come from the schematic of the Nyquist 1. Nobody measured them for this.
+- The 20 kΩ come from the schematic of the Nyquist 1. A measurement at one input of one board gave about 19.4 kΩ. Known resistors in both thermistor circuits and a known current were not compared with a board yet.
 - On 2027-01-01, on a Mac, a real board on firmware 3.10.0 had a wire from a digital output to AI0, set up with two points. In all 3,458 rows of the table, the value fit the volts. AI1 was open and set up as a thermistor: it gave about -60 °C, and never an empty value. A change during a recording to the card counted from the next file.
 - No thermistor and no transmitter was connected to a board yet.
 - With the demo board, both dashboards showed two sensors in Grafana 13.4.1, from Prometheus 3.17.0 and InfluxDB 2.
+
+## Alarms on values
+
+On 2027-01-01, on a Mac, with a real board on firmware 3.10.0 and commit 0f0f29a9. An output of the board was wired to its input AI0, with a limit of 50 % for 5 seconds. The messages went to a small receiver on the same computer.
+
+- Over USB, straight to the computer: 3 seconds above the limit gave no message. Later the value went above the limit and stayed there, and the message came about 6 seconds after the switch. One more came 15 minutes after the first, and none after the confirmation. When the value was low again, the message "well again" came 61 seconds later. The file has 113,066 rows at 100 Hz, without a gap.
+- Over WiFi, with a connection cut for two minutes while the alarm was open: one alarm in the list, not two. A second one later had its own entry.
+- Not tested: an alarm from a file of the card on a real board. Over WiFi, the board refused 12 of 13 starts on its card while its WiFi module had power, also after a restart of the board. With the module off, on USB, it refused 1 of 5. Its own log said "[SD] Mount failed after 10 attempts" each time. The monitor listed it, sent a message and went on without the card. This is one board, and its card had faults before, so it does not show what other boards do.
+- In two runs over WiFi the recording was stopped less than a minute after the value was low again. The list then had the time of the next look as the end, 54 and 53 seconds after the stop. Now it has the time of the last sample (INV-163). With that correction (commit 67a4f86c) and the same stop over USB, the end in the list was 1 second before the stop, twice, and no further message came.
+
+No message went to a real phone, and no real sensor was connected.
 
 ## Reports
 
