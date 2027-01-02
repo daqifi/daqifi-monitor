@@ -526,6 +526,36 @@ public sealed class ValueAlarmTests
         Assert.InRange(setup.Time.GetUtcNow() - alarm.LastAt, TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(2));
     }
 
+    /// <summary>The clock is days behind until the computer has internet again, and the file goes on.</summary>
+    [Theory(DisplayName = "INV-161, INV-164: A limit that is set after the clock came right counts in the same live file")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_limit_counts_after_the_clock_came_right(bool startsBehind)
+    {
+        await using var setup = new TestSetup(isUsb: true);
+        setup.Board.Volts = (_, _) => 2.5;
+        setup.Time.Off = startsBehind ? TimeSpan.FromDays(-3) : TimeSpan.Zero;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        setup.Engine.SetLimit(Limit(high: 300));
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null) with { WithoutCard = true }, default);
+        var file = setup.Engine.View().Current!.Name;
+        await setup.PassMinutesAsync(5);
+        setup.Time.Off = TimeSpan.FromDays(-3);
+        await setup.PassMinutesAsync(10);
+        setup.Time.Off = TimeSpan.Zero;
+        await setup.PassMinutesAsync(3);
+        Assert.Equal(file, setup.Engine.View().Current!.Name);
+        setup.Engine.SetLimit(Limit());
+        var from = setup.Time.GetUtcNow();
+        await setup.PassMinutesAsync(3);
+
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count > 0);
+        var alarm = Assert.Single(setup.Engine.View().ValueAlarms);
+        Assert.Null(alarm.Ended);
+        Assert.InRange(alarm.Began - from, TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(2));
+    }
+
     [Theory(DisplayName = "INV-161, INV-166: The alarm is about its own input, also with unused inputs before it")]
     [InlineData(false)]
     [InlineData(true)]

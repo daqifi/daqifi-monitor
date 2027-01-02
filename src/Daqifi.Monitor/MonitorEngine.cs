@@ -630,7 +630,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var back = TimeSpan.Zero;
         return (at, analog) =>
         {
-            // The time of a sample counts from the start of its file. No sample is from the future, so then the clock went back.
+            // The count of the board can run a little fast, and in weeks that is more than a minute. No sample is from the future.
             var now = _time.GetUtcNow();
             if (at - back - now > SmallCorrection)
             {

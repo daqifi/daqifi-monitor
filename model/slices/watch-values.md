@@ -32,6 +32,7 @@ The monitor compares each sensor with its limits, and sends a message when one l
 | The clock of the computer goes back by days, as after a power cut on a Raspberry Pi without internet | The value is outside | Begin the alarm as always. Compare also if the limit was set by the old clock, and read no old file again. |
 | The same | An alarm is open | End it with its last second, and say in the list and in a message that the clock went back. If the value is still outside, begin another alarm by the new clock. |
 | The clock was days ahead | It comes back | Send the messages that are due, also about an alarm that ended in the wrong days. |
+| The clock was days behind when a long live file began | It is set right, and the owner sets a limit | Compare the next samples of the same file with it. |
 
 ## Limits
 
