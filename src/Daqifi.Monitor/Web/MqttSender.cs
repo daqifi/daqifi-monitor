@@ -1,7 +1,6 @@
 using Daqifi.Monitor.Recordings;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using MQTTnet;
 using MQTTnet.Protocol;
 
@@ -20,14 +19,10 @@ public sealed record MqttInputs(IReadOnlyList<string> Names);
 /// </summary>
 public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILogger<MqttSender> log) : BackgroundService
 {
-    private const int AllAnalog = 16;
-    private const int AllDigital = 16;
-
     private static readonly TimeSpan _stateAtLeast = TimeSpan.FromMinutes(1);
 
     // Null is in the message too, so that a template of Home Assistant finds each name.
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
-    private static readonly JsonSerializerOptions _short = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private readonly Dictionary<int, (string State, DateTimeOffset At)> _states = [];
     private readonly Dictionary<int, string> _described = [];
@@ -199,7 +194,7 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
 
         // The description first: Home Assistant listens to the other topics only after it.
         // Without the inputs there is none: it would take them out of Home Assistant.
-        if (known is not null && Describe(settings, station, view, known) is var description && _described.GetValueOrDefault(station.Id) != description)
+        if (known is not null && HomeAssistant.Describe(settings, station, view, known) is var description && _described.GetValueOrDefault(station.Id) != description)
         {
             if (settings.HasHomeAssistant)
             {
@@ -257,115 +252,6 @@ public sealed class MqttSender(string path, Fleet fleet, TimeProvider time, ILog
     private static int OrderOf(string input) => input[0] == 'A'
         ? int.Parse(input.AsSpan(2), CultureInfo.InvariantCulture)
         : 1000 + int.Parse(input.AsSpan(3), CultureInfo.InvariantCulture);
-
-    /// <summary>One message for a whole board, as Home Assistant takes it since 2024.11.</summary>
-    private static string Describe(MqttSettings settings, Station station, MonitorView view, IReadOnlyList<string> inputs)
-    {
-        var id = string.Create(CultureInfo.InvariantCulture, $"daqifi_{settings.Id}_{station.Id}");
-        var topic = settings.BoardTopic(station.Id);
-        var monitorRuns = new Dictionary<string, object> { ["topic"] = settings.StatusTopic };
-        var components = new Dictionary<string, object>();
-
-        void Add(string key, string platform, string name, string template, string? deviceClass = null, string? unit = null, string? stateClass = null, string? availableIf = null, string? category = "diagnostic", string? valuesTopic = null)
-        {
-            var component = new Dictionary<string, object?>
-            {
-                ["platform"] = platform,
-                ["unique_id"] = $"{id}_{key}",
-                ["name"] = name,
-                ["state_topic"] = valuesTopic ?? topic,
-                ["value_template"] = template,
-                ["device_class"] = deviceClass,
-                ["unit_of_measurement"] = unit,
-                ["state_class"] = stateClass,
-                ["entity_category"] = category,
-                ["availability_mode"] = "all",
-                ["availability"] = availableIf is null
-                    ? new object[] { monitorRuns }
-                    : [monitorRuns, new Dictionary<string, object> { ["topic"] = topic, ["value_template"] = $"{{{{ 'online' if {availableIf} else 'offline' }}}}" }],
-            };
-            if (unit == "B")
-            {
-                component["suggested_unit_of_measurement"] = "GB";
-                component["suggested_display_precision"] = 1;
-            }
-            else if (unit == "V")
-            {
-                component["suggested_display_precision"] = 3;
-            }
-
-            components[key] = component.Where(c => c.Value is not null).ToDictionary(c => c.Key, c => c.Value!);
-        }
-
-        void AddYesNo(string key, string name, string condition, string? deviceClass = null, string? availableIf = null, string? category = null) =>
-            Add(key, "binary_sensor", name, $"{{{{ 'ON' if {condition} else 'OFF' }}}}", deviceClass, availableIf: availableIf, category: category);
-
-        AddYesNo("online", "Contact", "value_json.online", "connectivity", category: "diagnostic");
-        AddYesNo("recording", "Recording", "value_json.recording", "running", "value_json.recording is not none");
-        AddYesNo("trouble", "Trouble", "value_json.trouble", "problem");
-        Add("trouble_text", "sensor", "Trouble text", "{{ (value_json.trouble or 'none')[:255] }}");
-        Add("battery", "sensor", "Battery", "{{ value_json.battery }}", "battery", "%", "measurement", "value_json.battery is not none");
-        Add("card_free", "sensor", "Free space on the SD card", "{{ value_json.cardFree }}", "data_size", "B", "measurement", "value_json.cardFree is not none");
-        Add("next_collection", "sensor", "Next collection", "{{ value_json.nextCollection }}", "timestamp", availableIf: "value_json.nextCollection is not none");
-
-        // A part with nothing but its platform takes an input out of Home Assistant.
-        for (var i = 0; i < AllAnalog + AllDigital; i++)
-        {
-            var isAnalog = i < AllAnalog;
-            var name = string.Create(CultureInfo.InvariantCulture, $"{(isAnalog ? "AI" : "DIO")}{(isAnalog ? i : i - AllAnalog)}");
-            var key = name.ToLowerInvariant();
-            if (!inputs.Contains(name))
-            {
-                components[key] = new { platform = isAnalog ? "sensor" : "binary_sensor" };
-            }
-            else if (isAnalog)
-            {
-                Add(key, "sensor", name, $"{{{{ value_json.{name} }}}}", "voltage", "V", "measurement", "value_json.live", null, topic + "/values");
-            }
-            else
-            {
-                Add(key, "binary_sensor", name, $"{{{{ 'ON' if value_json.{name} else 'OFF' }}}}", availableIf: "value_json.live", category: null, valuesTopic: topic + "/values");
-            }
-
-            if (!isAnalog)
-            {
-                continue;
-            }
-
-            if (inputs.Contains(name) && view.SensorsInUse.FirstOrDefault(s => s.Input == i) is { } sensor)
-            {
-                // "None" is what Home Assistant takes for a value that is not known.
-                Add(
-                    key + "_sensor", "sensor", sensor.Name, $"{{{{ (value_json.sensors | default({{}})).{name} | default('None') }}}}",
-                    sensor.Unit is "°C" or "°F" or "K" ? "temperature" : null, sensor.Unit, "measurement", "value_json.live", null, topic + "/values");
-            }
-            else
-            {
-                components[key + "_sensor"] = new { platform = "sensor" };
-            }
-        }
-
-        return JsonSerializer.Serialize(
-            new Dictionary<string, object>
-            {
-                ["device"] = new
-                {
-                    Identifiers = new[] { id },
-                    station.Name,
-                    Manufacturer = "DAQiFi",
-                    view.Board?.Model,
-                    Sw_version = view.Board?.Firmware,
-                },
-                ["origin"] = new
-                {
-                    Name = "DAQiFi Monitor",
-                    Sw_version = typeof(MqttSender).Assembly.GetName().Version!.ToString(3),
-                    Support_url = "https://github.com/daqifi/daqifi-monitor",
-                },
-                ["components"] = components,
-            },
-            _short);
-    }
 
     private static string InputsPath(Station station) => Path.Combine(station.Folder, "mqtt-inputs.json");
 
