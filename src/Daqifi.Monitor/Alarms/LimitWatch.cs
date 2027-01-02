@@ -92,7 +92,12 @@ internal sealed class LimitWatch(AlarmBook book)
         side.WellSince = null;
         if (side.OutsideSince is null)
         {
-            (side.OutsideSince, side.OutsideIn) = (at, input.Recording);
+            (side.OutsideSince, side.OutsideIn) = (at, []);
+        }
+
+        if (input.Recording is { } recording && !side.OutsideIn.Contains(recording))
+        {
+            side.OutsideIn.Add(recording);
         }
 
         side.Worst = value is not { } v ? null : side.Name == AlarmSide.High ? Math.Max(side.Worst ?? v, v) : Math.Min(side.Worst ?? v, v);
@@ -106,7 +111,7 @@ internal sealed class LimitWatch(AlarmBook book)
             {
                 Id = 0, Input = input.Sensor.Input, Name = input.Sensor.Name, Unit = input.Sensor.Unit, Setup = input.Sensor.Text,
                 Side = side.Name, Limit = number, Began = side.OutsideSince.Value, Last = value, LastAt = at, Worst = side.Worst,
-                BeganIn = side.OutsideIn, SeenIn = input.Recording,
+                SeenIn = string.Join('\n', side.OutsideIn),
             });
         }
     }
@@ -145,7 +150,7 @@ internal sealed class LimitWatch(AlarmBook book)
     {
         public string Name { get; } = name;
         public DateTimeOffset? OutsideSince { get; set; }
-        public string? OutsideIn { get; set; }
+        public List<string> OutsideIn { get; set; } = [];
         public DateTimeOffset? WellSince { get; set; }
         public double? Worst { get; set; }
 
