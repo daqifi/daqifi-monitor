@@ -7,6 +7,9 @@ namespace Daqifi.Monitor.Alarms;
 /// <param name="To">The last sample that was compared.</param>
 public sealed record WatchedTime(int Input, string Name, string Unit, double? Low, double? High, int AfterSeconds, TimeSpan From, TimeSpan To)
 {
+    /// <summary>A longer time without a comparison divides it in two. A shorter one is that of a copy from the card, and the report lists it as a time without samples.</summary>
+    internal static readonly TimeSpan Pause = TimeSpan.FromMinutes(5);
+
     /// <summary>In words: below 10 °C or above 80 °C for 60 seconds.</summary>
     public string Text => new ValueLimit { Input = Input, Low = Low, High = High, AfterSeconds = AfterSeconds }.TextIn(Unit);
 
@@ -14,7 +17,7 @@ public sealed record WatchedTime(int Input, string Name, string Unit, double? Lo
 
     /// <summary>
     /// The times in which the files of a report were compared, for each input in its order. What goes on in the next file
-    /// without a pause in the comparison is one time.
+    /// after a short pause is one time.
     /// </summary>
     public static IReadOnlyList<(WatchedTime Limits, DateTimeOffset From, DateTimeOffset To)> Of(IReadOnlyList<SummaryFile> files)
     {
@@ -27,7 +30,7 @@ public sealed record WatchedTime(int Input, string Name, string Unit, double? Lo
                 continue;
             }
 
-            // If nobody changed a limit, the comparison begins with the first or second sample of a file and ends with the last one.
+            // If nobody changed a limit, the comparison begins with the first or second sample of a file and ends with its last whole second.
             var near = TimeSpan.FromSeconds(1 + (1.0 / (files[i].Info.RateHz ?? 1)));
             foreach (var limits in files[i].Info.Watched)
             {
@@ -39,7 +42,7 @@ public sealed record WatchedTime(int Input, string Name, string Unit, double? Lo
                 }
 
                 if (open.TryGetValue(limits.Input, out var before) && before.File == i - 1 && times[before.Place] is var earlier
-                    && earlier.Limits.HasLimitsOf(limits) && files[i - 1].To - earlier.To < near && from - first < near)
+                    && earlier.Limits.HasLimitsOf(limits) && files[i - 1].To - earlier.To < near && from - first < near && from - earlier.To <= Pause)
                 {
                     times[before.Place] = earlier with { To = to };
                     open[limits.Input] = (before.Place, i);
@@ -63,28 +66,28 @@ internal sealed class WatchedTimes(string? recording)
     private readonly List<Time> _times = [];
     private readonly Dictionary<int, Time> _last = [];
 
-    public void Add(DateTimeOffset at, Sensor sensor, ValueLimit limit)
+    /// <summary>These samples were compared. The times are those since the first sample of the file.</summary>
+    public void Add(TimeSpan from, TimeSpan to, Sensor sensor, ValueLimit limit)
     {
-        if (!_last.TryGetValue(sensor.Input, out var time) || !ReferenceEquals(time.Limit, limit) || time.Sensor != sensor)
+        if (!_last.TryGetValue(sensor.Input, out var time) || !ReferenceEquals(time.Limit, limit) || time.Sensor != sensor || from - time.To > WatchedTime.Pause)
         {
-            _last[sensor.Input] = time = new Time(sensor, limit, at);
+            _last[sensor.Input] = time = new Time(sensor, limit, from);
             _times.Add(time);
         }
 
-        time.To = at;
+        time.To = to;
     }
 
     public string? Recording => recording;
 
-    /// <param name="first">The first sample of the file, also if no limit was for it.</param>
-    public IReadOnlyList<WatchedTime> ToList(DateTimeOffset first) =>
-        [.. _times.Select(t => new WatchedTime(t.Sensor.Input, t.Sensor.Name, t.Sensor.Unit, t.Limit.Low, t.Limit.High, t.Limit.AfterSeconds, t.From - first, t.To - first))];
+    public IReadOnlyList<WatchedTime> ToList() =>
+        [.. _times.Select(t => new WatchedTime(t.Sensor.Input, t.Sensor.Name, t.Sensor.Unit, t.Limit.Low, t.Limit.High, t.Limit.AfterSeconds, t.From, t.To))];
 
-    private sealed class Time(Sensor sensor, ValueLimit limit, DateTimeOffset from)
+    private sealed class Time(Sensor sensor, ValueLimit limit, TimeSpan from)
     {
         public Sensor Sensor => sensor;
         public ValueLimit Limit => limit;
-        public DateTimeOffset From => from;
-        public DateTimeOffset To { get; set; }
+        public TimeSpan From => from;
+        public TimeSpan To { get; set; }
     }
 }

@@ -273,7 +273,7 @@ public sealed class RecordingReport
             return;
         }
 
-        Write("The monitor compared the mean of each second with these limits. For other inputs and other times, the files name no limit.", _small, _quiet);
+        Write("The monitor compared the mean of each second with these limits. A pause of up to 5 minutes, as for a copy from the card, does not divide a time. For other inputs and other times, the files name no limit.", _small, _quiet);
         Table([("Sensor", 126), ("Alarm if", 166), ("First sample compared", 112), ("Last sample compared", 112)],
             limits.Take(ListedLimits).Select(l => new[] { Text($"{l.Limits.Name} (AI{l.Limits.Input})"), l.Limits.Text, At(l.From), At(l.To) }));
         if (limits.Count > ListedLimits)

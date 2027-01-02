@@ -277,7 +277,7 @@ public sealed class ReportTests
         var (limits, from, to) = Assert.Single(WatchedTime.Of(summary.Files));
         Assert.Equal((5, 10d, 200d, 60), (limits.Input, limits.Low, limits.High, limits.AfterSeconds));
         Assert.Equal(summary.From!.Value, from, TimeSpan.FromSeconds(0.15));
-        Assert.Equal(summary.To!.Value, to, TimeSpan.FromSeconds(0.15));
+        Assert.InRange(summary.To!.Value - to, TimeSpan.Zero, TimeSpan.FromSeconds(1.1));
         Assert.Contains("below 10 °C or above 200 °C for 60 seconds", TextOf(setup, summary).Replace('\n', ' '));
 
         // In a chosen time, the limits are those of that time.
@@ -310,6 +310,53 @@ public sealed class ReportTests
         Assert.Equal([200d, 250d, 250d], times.Select(t => t.Limits.High!.Value));
         Assert.Equal([10, 20, 40], times.Select(t => (int)Math.Round((t.From - _start).TotalMinutes)));
         Assert.Equal([20, 30, 50], times.Select(t => (int)Math.Round((t.To - _start).TotalMinutes)));
+    }
+
+    [Fact(DisplayName = "INV-200: A limit counts only for the seconds that were compared with it, not for one that did not end or whose limit changed")]
+    public async Task Only_compared_seconds_have_a_limit()
+    {
+        await using var setup = new TestSetup();
+        var watch = new LimitWatch(new AlarmBook(Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "seconds.json"), setup.Time));
+        var times = new WatchedTimes("a.bin");
+        void Take(double second, ValueLimit limit, WatchedTimes file) => watch.Take(_start.AddSeconds(second), TimeSpan.FromSeconds(second), 2.5, _oven, limit, file);
+        var (low, high) = (new ValueLimit { Input = 5, High = 200 }, new ValueLimit { Input = 5, High = 300 });
+
+        Take(0, low, times);
+        Take(0.5, high, times);
+        Assert.Empty(times.ToList());
+
+        Take(0.9, high, times);
+        Take(1.1, high, times);
+        Take(1.6, high, times);
+        var one = Assert.Single(times.ToList());
+        Assert.Equal((300d, 0.5, 0.9), (one.High, one.From.TotalSeconds, one.To.TotalSeconds));
+
+        // The last second belongs to the file of its samples, also when the next file ends it. Ten minutes without a sample divide the time.
+        var next = new WatchedTimes("b.bin");
+        Take(602, high, next);
+        Take(603, high, next);
+        Take(1300, high, next);
+        Take(1301, high, next);
+        Assert.Equal(1.6, Assert.Single(times.ToList()).To.TotalSeconds);
+        Assert.Equal([(602d, 603d), (1300d, 1300d)], next.ToList().Select(t => (t.From.TotalSeconds, t.To.TotalSeconds)));
+    }
+
+    [Theory(DisplayName = "INV-200: Two files with the same limit are one time only if the second one begins soon")]
+    [InlineData(1, 1)]
+    [InlineData(300, 2)]
+    public async Task Files_far_apart_have_two_times(int minutesApart, int lines)
+    {
+        await using var setup = await RecordAsync(minutes: 10);
+        var file = Assert.Single(setup.Library.List());
+        var bytes = await File.ReadAllBytesAsync(setup.Library.PathOf(file.Name));
+        File.Delete(setup.Library.PathOf(file.Name));
+        var length = TimeSpan.FromMinutes(10);
+        foreach (var (name, at) in new[] { ("a.bin", _start), ("b.bin", _start + length + TimeSpan.FromMinutes(minutesApart)) })
+        {
+            await setup.Library.ReceiveAsync(file with { Name = name, CardPath = name, Recording = name, StartedAt = at, FirstSampleAt = at, Watched = [new WatchedTime(5, "Oven", "°C", null, 200, 5, TimeSpan.Zero, length)] }, new MemoryStream(bytes), default);
+        }
+
+        Assert.Equal(lines, WatchedTime.Of((await SummaryAsync(setup)).Files).Count);
     }
 
     [Fact(DisplayName = "INV-200: A limit that was set after the recording is not in its report")]

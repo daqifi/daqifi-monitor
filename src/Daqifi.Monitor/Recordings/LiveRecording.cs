@@ -28,7 +28,7 @@ public sealed class LiveRecording
     private volatile string? _fault, _diskError;
     private readonly Func<Moment> _now;
     private readonly Action<FileStream> _toDisk;
-    private readonly Action<DateTimeOffset, IReadOnlyList<int>> _onSample;
+    private readonly Action<DateTimeOffset, TimeSpan, IReadOnlyList<int>> _onSample;
     private readonly uint _ticksPerSecond;
     private uint _lastStamp;
     private long _ticks;
@@ -38,7 +38,7 @@ public sealed class LiveRecording
     private volatile Moment _lastRow;
     private volatile LastSample _last;
 
-    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, uint ticksPerSecond, Func<Moment> now, Action<FileStream> toDisk, Action<DateTimeOffset, IReadOnlyList<int>> onSample)
+    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, uint ticksPerSecond, Func<Moment> now, Action<FileStream> toDisk, Action<DateTimeOffset, TimeSpan, IReadOnlyList<int>> onSample)
     {
         (_session, _file, _now, _lastRow) = (session, file, now, now());
         (_toDisk, _onSample, _ticksPerSecond, _lastStamp) = (toDisk, onSample, ticksPerSecond, first.MsgTimeStamp);
@@ -76,10 +76,11 @@ public sealed class LiveRecording
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
-    /// <param name="onSample">Gets each sample after the first one, with its time by the count of the board. That follows the clock of the computer when it is set.</param>
+    /// <param name="onSample">Gets each sample after the first one, with its time by the count of the board. That follows the clock of the computer when it is set.
+    /// The second time is the one since the first sample, and no clock changes it.</param>
     public static async Task<LiveRecording> StartAsync(
         BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now,
-        Func<string, FileStream> create, Action<FileStream> toDisk, Action<DateTimeOffset, IReadOnlyList<int>> onSample, CancellationToken ct)
+        Func<string, FileStream> create, Action<FileStream> toDisk, Action<DateTimeOffset, TimeSpan, IReadOnlyList<int>> onSample, CancellationToken ct)
     {
         FileStream? file = null;
         try
@@ -151,7 +152,8 @@ public sealed class LiveRecording
                 Interlocked.Increment(ref _rows);
                 _lastRow = _now();
                 _last = SampleOf(sample);
-                _onSample(TimeOf(sample), sample.AnalogInData);
+                var (at, sinceFirst) = TimeOf(sample);
+                _onSample(at, sinceFirst, sample.AnalogInData);
 
                 // So that a stop of the computer loses seconds, not hours.
                 if (Environment.TickCount64 - flushedAt > 5000)
@@ -268,13 +270,13 @@ public sealed class LiveRecording
     }
 
     /// <summary>Not the time at which it came: after a pause of the network, many samples come at once. The count of the board starts again after about 102 s.</summary>
-    private DateTimeOffset TimeOf(DaqifiOutMessage sample)
+    private (DateTimeOffset At, TimeSpan SinceFirst) TimeOf(DaqifiOutMessage sample)
     {
         _ticks += unchecked(sample.MsgTimeStamp - _lastStamp);
         _lastStamp = sample.MsgTimeStamp;
         if (_ticksPerSecond == 0)
         {
-            return _lastRow.At;
+            return (_lastRow.At, _lastRow.At - FirstRow);
         }
 
         // The clock of the computer can be set during a long file, by days after a power cut. The time since the computer
@@ -288,7 +290,8 @@ public sealed class LiveRecording
             }
         }
 
-        return FirstRow + _clockShift + TimeSpan.FromSeconds((double)_ticks / _ticksPerSecond);
+        var sinceFirst = TimeSpan.FromSeconds((double)_ticks / _ticksPerSecond);
+        return (FirstRow + _clockShift + sinceFirst, sinceFirst);
     }
 
     private LastSample SampleOf(DaqifiOutMessage message) => new(_lastRow.At, message.AnalogInData, message.DigitalData.Memory);

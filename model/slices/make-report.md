@@ -20,7 +20,7 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 - INV-175 — Name the board that made the files: model, serial number and firmware. If a file does not say it, say that. Do not claim that a process, a sensor or the computer meets a standard or a regulation.
 - INV-198 — Show each alarm of an input in the report, if it was open while one of the chosen files ran: the limit, the farthest value, the times, why it ended, and who confirmed it when, as the list of alarms has it. An alarm of another recording is not in the report.
 - INV-199 — Never say that all values were inside the limits. Say that the list has alarms only from times with a limit. Say it too if this computer has no list, if a file was not read for alarms yet, if the list does not reach back to the first sample, or if the table leaves alarms out.
-- INV-200 — Keep with each recording the limits with which the monitor has compared its samples, and the first and the last sample of each comparison. The report shows them. Do not show a limit for a time in which no sample was compared with it, also if the owner had set it. If a file names no limit, say so.
+- INV-200 — Keep with each recording the limits with which the monitor has compared its samples, and the first and the last sample of each comparison. The report shows them. A second that did not end, or whose limit changed, was not compared. Two times with the same limit and at most 5 minutes between them are one line. Do not show a limit for a longer time in which no sample was compared with it, also if the owner had set it. If a file names no limit, say so.
 
 ## Scenarios
 

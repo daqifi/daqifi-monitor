@@ -625,14 +625,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>What to do with each sample that comes straight here. It uses the newest setup, also if the file began with another one.</summary>
-    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
+    private Action<DateTimeOffset, TimeSpan, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
     {
         var times = _liveTimes = new WatchedTimes(recording);
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
         var watched = new WatchedLimits(status.InputLoad);
         var back = TimeSpan.Zero;
-        return (at, analog) =>
+        return (at, sinceFirst, analog) =>
         {
             // The count of the board can run a little fast, and in weeks that is more than a minute. No sample is from the future.
             var now = _time.GetUtcNow();
@@ -649,18 +649,18 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     // When an input is missing in a sample, nobody can tell which.
                     if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
                     {
-                        _liveWatch.Take(at, volts, sensor, limit, times);
+                        _liveWatch.Take(at, sinceFirst, volts, sensor, limit, times);
                     }
                 }
             }
         };
     }
 
-    private IReadOnlyList<WatchedTime>? TimesOfLive(DateTimeOffset first)
+    private IReadOnlyList<WatchedTime>? TimesOfLive()
     {
         lock (_limits)
         {
-            return _liveTimes?.ToList(first);
+            return _liveTimes?.ToList();
         }
     }
 
@@ -757,14 +757,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                                 {
                                     if (input == sensor.Input)
                                     {
-                                        _fileWatch.Take(sample.At, volts, sensor, limit, times);
+                                        _fileWatch.Take(sample.At, sample.At - file.SamplesFrom!.Value, volts, sensor, limit, times);
                                     }
                                 }
                             }
                         }
                     }
 
-                    _library.SetWatched(file, times.ToList(file.SamplesFrom!.Value));
+                    _library.SetWatched(file, times.ToList());
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or (IOException and not EndOfStreamException) && !HasWaitedLong(file))
                 {
@@ -1636,7 +1636,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         RecordingInfo? info;
         try
         {
-            info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow, TimesOfLive(live.FirstRow)) : null;
+            info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow, TimesOfLive()) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
