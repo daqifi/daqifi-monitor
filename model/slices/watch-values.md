@@ -29,6 +29,8 @@ The monitor compares each sensor with its limits, and sends a message when one l
 | The value swings around the limit | It is inside for 40 seconds and outside again | It is the same alarm, without another message. |
 | The board records to its card, and the files come each hour | The value was outside for 10 minutes | After the copy, send one message with both times and the highest value. |
 | The samples stop because the connection broke | An alarm is open | It stays open, and its next message has the time of the last value. |
+| The clock of the computer goes back by days, as after a power cut on a Raspberry Pi without internet | The value is outside | Begin the alarm as always. Compare also if the limit was set by the old clock, and read no old file again. |
+| The same | An alarm is open, and nobody has confirmed it | Send the next message at the next look, and then every 15 minutes by the new clock. |
 
 ## Limits
 

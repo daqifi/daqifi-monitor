@@ -213,6 +213,23 @@ public sealed class ValueAlarmTests
         Assert.Equal(["DAQiFi Monitor: Oven 2 was above the limit of 200 °C from 05:00 to 05:01. The highest value was 250.0 °C."], bench.Messages.Sent);
     }
 
+    /// <summary>As on a Raspberry Pi without internet: after a power cut its clock can go on days in the past.</summary>
+    [Fact(DisplayName = "INV-163: A clock that goes back holds no message up")]
+    public async Task A_clock_that_goes_back_holds_no_message_up()
+    {
+        using var bench = new Bench();
+        bench.Feed(5, 2.5);
+        await bench.SendAsync();
+
+        bench.Time.Off = TimeSpan.FromDays(-3);
+        await bench.SendAsync();
+        await bench.SendAsync();
+        Assert.Equal(2, bench.Messages.Sent.Count);
+        bench.Time.Skip(TimeSpan.FromMinutes(15));
+        await bench.SendAsync();
+        Assert.Equal(3, bench.Messages.Sent.Count);
+    }
+
     [Fact(DisplayName = "INV-163: After a stop of the recording, no message comes again")]
     public async Task After_a_stop_no_message_comes_again()
     {
@@ -275,6 +292,27 @@ public sealed class ValueAlarmTests
 
         var ids = bench.Book.All().Select(a => a.Id).ToList();
         Assert.Equal((AlarmBook.Kept, 1L, 3L, AlarmBook.Kept + 1L), (ids.Count, ids[0], ids[1], ids[^1]));
+    }
+
+    /// <summary>The page asks for its state every 5 seconds, also over a phone.</summary>
+    [Fact(DisplayName = "INV-165: Hundreds of alarms that nobody confirmed do not make the page heavy")]
+    public void Hundreds_of_alarms_do_not_make_the_page_heavy()
+    {
+        using var bench = new Bench();
+        var old = new ValueAlarm
+        {
+            Id = 1, Input = 1, Name = "Oven 2", Unit = "°C", Setup = Oven().Text, Side = AlarmSide.High, Limit = 200, Last = 250, Worst = 250,
+            Began = _start, LastAt = _start, WatchedAt = _start, ToldAt = _start, IsEndTold = true,
+        };
+        PrivateFile.Write(bench.Path, new SavedAlarms { Alarms = [old, .. Enumerable.Range(2, AlarmBook.Kept - 1).Select(i => old with { Id = i, Ended = _start })] });
+        bench.Restart();
+
+        var shown = bench.Book.ToShow();
+
+        Assert.Equal(AlarmBook.Kept, shown[0].Id);
+        Assert.Equal(1, shown[^1].Id);
+        Assert.Equal(AlarmBook.Kept, bench.Book.Unconfirmed);
+        Assert.InRange(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(shown).Length, 1000, 20_000);
     }
 
     [Fact(DisplayName = "INV-164, INV-168: Without a limit nothing is an alarm, and a limit that has no answer is refused")]
@@ -352,6 +390,41 @@ public sealed class ValueAlarmTests
         setup.Restart();
         await setup.PassMinutesAsync(2);
         Assert.Single(setup.Engine.View().ValueAlarms);
+    }
+
+    [Theory(DisplayName = "INV-161, INV-166: A clock that goes back hides no alarm, and brings none from before the limit")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_clock_that_goes_back_hides_no_alarm(bool withoutCard)
+    {
+        await using var setup = new TestSetup(isUsb: withoutCard);
+        setup.Board.Volts = (_, _) => 3;
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(Oven());
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(62);
+        setup.Board.Volts = (_, _) => 1;
+        await setup.PassMinutesAsync(1);
+
+        // After some days the book forgets the names of the files, and knows only until when it has read them.
+        PrivateFile.Write(Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "value-alarms.json"), new SavedAlarms { ReadUntil = setup.Time.GetUtcNow() });
+        setup.Restart();
+        setup.Engine.SetLimit(Limit());
+        setup.Time.Off = TimeSpan.FromDays(-3);
+        await setup.PassMinutesAsync(70);
+        Assert.Empty(setup.Engine.View().ValueAlarms);
+
+        setup.Board.Volts = (_, _) => 2.5;
+        await setup.PassMinutesAsync(62);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms.Count > 0);
+        Assert.Equal(250, Assert.Single(setup.Engine.View().ValueAlarms).Last!.Value, 0);
+
+        // It goes back once more, and the open alarm has to end.
+        setup.Time.Off = TimeSpan.FromDays(-6);
+        setup.Board.Volts = (_, _) => 1;
+        await setup.PassMinutesAsync(125);
+        await TestSetup.Eventually(() => setup.Engine.View().ValueAlarms[0].Ended is not null);
+        Assert.Null(Assert.Single(setup.Engine.View().ValueAlarms).EndedBecause);
     }
 
     [Theory(DisplayName = "INV-161, INV-166: The alarm is about its own input, also with unused inputs before it")]

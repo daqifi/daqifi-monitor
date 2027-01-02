@@ -59,6 +59,9 @@ public sealed record MonitorView(
     /// <summary>The alarms on values that need somebody, and the newest of the others.</summary>
     public IReadOnlyList<ValueAlarm> ValueAlarms { get; init; } = [];
 
+    /// <summary>How many alarms nobody has confirmed, also old ones that are not in this list.</summary>
+    public int UnconfirmedAlarms { get; init; }
+
     /// <summary>The sensors by which other programs get values now. During a live file, those of its start count for its inputs.</summary>
     [JsonIgnore]
     public IReadOnlyList<Sensor> SensorsInUse => Current is { IsLive: true } file && Plan is { } plan
@@ -316,6 +319,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 Sensors = _saved.Sensors,
                 Limits = _saved.Limits,
                 ValueAlarms = Alarms.ToShow(),
+                UnconfirmedAlarms = Alarms.Unconfirmed,
             };
         }
     }
@@ -368,6 +372,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 CanSave();
             }
 
+            FollowClock();
             LookAtRoom();
             try
             {
@@ -657,6 +662,32 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
     }
 
+    private bool IsToRead(RecordingInfo file, IReadOnlyList<ValueLimit> limits) =>
+        file is { Recording: not null, IsLive: false, SamplesFrom: not null } && limits.Any(l => file.DownloadedAt >= l.Since) && Alarms.IsNew(file);
+
+    /// <summary>
+    /// A limit that the owner set by a clock that then went back counts from now. Else no sample would count for days. This
+    /// has to come before the next copy, because a file that is here now must not look like a new one.
+    /// </summary>
+    private void FollowClock()
+    {
+        lock (_limits)
+        {
+            var (now, limits) = (_time.GetUtcNow(), _saved.Limits);
+            var isLimitAhead = limits.Any(l => l.Since - now > SmallCorrection);
+            if (!isLimitAhead && !Alarms.IsAheadOf(now + SmallCorrection))
+            {
+                return;
+            }
+
+            Alarms.FollowClock(now, [.. _library.List().Where(r => r.DownloadedAt > now && !IsToRead(r, limits)).Select(r => r.Name)]);
+            if (isLimitAhead)
+            {
+                Change(s => s with { Limits = [.. s.Limits.Select(l => l.Since > now ? l with { Since = now } : l)] });
+            }
+        }
+    }
+
     /// <summary>
     /// The board gives no voltage while it records to its card. So the monitor looks for alarms in each file that comes, in
     /// the order of their times. It reads each file once. One that the disk does not give now, perhaps because another program
@@ -668,10 +699,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var saved = _saved;
         if (saved.Limits.Count > 0)
         {
-            var since = saved.Limits.Min(l => l.Since);
-            var files = _library.List()
-                .Where(r => r is { Recording: not null, IsLive: false, SamplesFrom: not null } && r.DownloadedAt >= since && Alarms.IsNew(r))
-                .OrderBy(r => r.SamplesFrom).ToList();
+            var all = _library.List();
+            var files = all.Where(r => IsToRead(r, saved.Limits)).OrderBy(r => r.SamplesFrom).ToList();
             var hasAll = files.Count > 0;
             foreach (var file in files)
             {
@@ -731,7 +760,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             if (hasAll)
             {
-                Alarms.HasReadAll(files);
+                Alarms.HasReadAll(files, all);
             }
         }
 
@@ -742,7 +771,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>A file that never gives its samples must not keep the alarms of all later ones away.</summary>
-    private bool HasWaitedLong(RecordingInfo file) => _halfRead?.Name == file.Name && _time.GetUtcNow() - _halfRead.Since >= TimeSpan.FromHours(1);
+    private bool HasWaitedLong(RecordingInfo file) => _halfRead?.Name == file.Name && (_time.GetUtcNow() - _halfRead.Since).Duration() >= TimeSpan.FromHours(1);
 
     /// <param name="Samples">So many were compared already. They must not count twice.</param>
     private sealed record HalfRead(string Name, long Samples, DateTimeOffset Since);

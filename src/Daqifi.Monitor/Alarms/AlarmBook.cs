@@ -57,12 +57,29 @@ public sealed class AlarmBook
     /// <summary>For the list of events. It is never called with the lock held, because the engine has one of its own.</summary>
     internal Action<string, bool> Note { get; set; } = (_, _) => { };
 
-    /// <summary>For the page: all that need somebody, and the newest of the others. The newest one is the first.</summary>
+    /// <summary>
+    /// For the page: all open ones, the newest that nobody has confirmed, and the newest of all. The newest one is the first.
+    /// The page gets them every few seconds, so a sensor that nobody looks after must not make them many.
+    /// </summary>
     public IReadOnlyList<ValueAlarm> ToShow()
     {
         lock (_lock)
         {
-            return _alarms.Where((a, i) => a.NeedsSomebody || i >= _alarms.Count - Shown).Reverse().ToList();
+            var unconfirmed = 0;
+            return _alarms.AsEnumerable().Reverse()
+                .Where((a, i) => (a.ConfirmedAt is null && ++unconfirmed <= Shown) || a.Ended is null || i < Shown).ToList();
+        }
+    }
+
+    /// <summary>How many alarms wait for somebody, also those that the page does not get.</summary>
+    public int Unconfirmed
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _alarms.Count(a => a.ConfirmedAt is null);
+            }
         }
     }
 
@@ -236,15 +253,53 @@ public sealed class AlarmBook
     }
 
     /// <summary>The names of the files are needed only until all files before them were read.</summary>
-    internal void HasReadAll(IReadOnlyList<RecordingInfo> files)
+    /// <param name="all">After the clock went back, some of them came "later" than the files that came now.</param>
+    internal void HasReadAll(IReadOnlyList<RecordingInfo> files, IReadOnlyList<RecordingInfo> all)
     {
         lock (_lock)
         {
             if (_saved.ReadFiles.Count > KeptFiles)
             {
-                _saved = _saved with { ReadFiles = [], ReadUntil = files.Max(f => f.DownloadedAt) };
+                var until = files.Max(f => f.DownloadedAt);
+                var later = all.Where(f => f.DownloadedAt > until).Select(f => f.Name).ToHashSet();
+                _saved = _saved with { ReadFiles = [.. _saved.ReadFiles.Where(later.Contains)], ReadUntil = until };
                 TrySave();
             }
+        }
+    }
+
+    /// <summary>
+    /// The clock went back, perhaps by days. What is still to come by the new clock is over, so that a new sample can change an
+    /// open alarm, and a new file is read.
+    /// </summary>
+    /// <param name="over">The names of the files that came after this time by the old clock, and that nobody has to read.</param>
+    internal void FollowClock(DateTimeOffset now, IReadOnlyList<string> over)
+    {
+        lock (_lock)
+        {
+            for (var i = 0; i < _alarms.Count; i++)
+            {
+                if (_alarms[i] is { Ended: null } open && open.LastAt > now)
+                {
+                    _alarms[i] = open with { LastAt = now, WatchedAt = now };
+                }
+            }
+
+            _saved = _saved with
+            {
+                ReadFiles = [.. _saved.ReadFiles.Union(over)],
+                ReadUntil = _saved.ReadUntil > now ? now : _saved.ReadUntil,
+            };
+            TrySave();
+        }
+    }
+
+    /// <summary>Whether something here is still to come by this clock.</summary>
+    internal bool IsAheadOf(DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            return _saved.ReadUntil > now || _alarms.Exists(a => a.Ended is null && a.LastAt > now);
         }
     }
 

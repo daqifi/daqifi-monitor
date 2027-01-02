@@ -16,11 +16,13 @@ internal sealed class ValueAlerts(AlarmBook book, IAlertSender alerts, TimeProvi
         foreach (var alarm in book.All().Where(a => !a.IsEndTold))
         {
             var (now, zone) = (time.GetUtcNow(), time.LocalTimeZone);
+
+            // A last message that is still to come is from before the clock went back. Nobody knows how long ago that was.
             var text = alarm switch
             {
                 { ToldAt: null, ConfirmedAt: null } => alarm.BeginText(zone, now),
                 { ToldAt: not null, Ended: not null } => alarm.EndText(zone, now),
-                { ToldAt: { } last, ConfirmedAt: null } when now - last >= Again && !isStopped() => alarm.AgainText(zone, now),
+                { ToldAt: { } last, ConfirmedAt: null } when (now - last >= Again || last - now > MonitorEngine.SmallCorrection) && !isStopped() => alarm.AgainText(zone, now),
                 _ => null,
             };
             if (text is not null)
