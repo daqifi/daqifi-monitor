@@ -74,6 +74,9 @@ public sealed class DeleteMonthTests
         var question = setup.Engine.GetMonthToDelete("2026-07");
         var path = setup.Library.PathOf("b.bin");
         var written = File.GetLastWriteTimeUtc(path);
+
+        // Another page has checked the month before, and its answer comes late.
+        await CheckAsync(setup, "2026-07", question.Mark);
         await File.WriteAllBytesAsync(path, new byte[100]);
         File.SetLastWriteTimeUtc(path, written);
 
@@ -109,13 +112,42 @@ public sealed class DeleteMonthTests
         Assert.Equal(2, setup.Library.List().Count);
     }
 
-    [Fact(DisplayName = "INV-194: A check counts for one minute")]
-    public async Task A_check_counts_for_one_minute()
+    [Fact(DisplayName = "INV-194: A check that began earlier does not count after a newer one has found a changed file")]
+    public async Task An_earlier_check_does_not_count_after_a_newer_one()
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        await AddAsync(setup, "b.bin", 7, 2, 100);
+        var mark = setup.Engine.GetMonthToDelete("2026-07").Mark;
+        var path = setup.Library.PathOf("a.bin");
+        var written = File.GetLastWriteTimeUtc(path);
+
+        // The first check has read a.bin when somebody changes it. The second check runs while the first one waits.
+        var first = await Assert.ThrowsAsync<MonitorException>(() => setup.Engine.CheckMonthAsync("2026-07", mark, async percent =>
+        {
+            if (percent == 50)
+            {
+                await File.WriteAllBytesAsync(path, new byte[100]);
+                File.SetLastWriteTimeUtc(path, written);
+                await Assert.ThrowsAsync<MonitorException>(() => CheckAsync(setup, "2026-07", mark));
+            }
+        }, default));
+
+        Assert.Contains("this page deleted nothing", first.Message);
+        Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", mark));
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Theory(DisplayName = "INV-194: A check counts for one minute, also when the clock goes back")]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task A_check_counts_for_one_minute(int days)
     {
         await using var setup = new TestSetup();
         await AddAsync(setup, "a.bin", 7, 1, 100);
         var mark = setup.Engine.GetMonthToDelete("2026-07").Mark;
         await CheckAsync(setup, "2026-07", mark);
+        setup.Time.Off = TimeSpan.FromDays(days);
         await setup.PassAsync(TimeSpan.FromMinutes(2));
 
         Assert.Contains("not checked", Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", mark)).Message);

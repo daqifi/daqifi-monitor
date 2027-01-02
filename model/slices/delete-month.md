@@ -40,7 +40,7 @@ Make room on the disk without looking for the right files in a folder. Measureme
 - The page does not ask for a ZIP first. A ZIP that was saved earlier can lack a file that came later.
 - The copies on a server with the web version stay. The server does not hear that a file was deleted here.
 - The question comes at once and compares only the sizes and the times of the files. To read a month of files can take minutes, so that comes after the owner's yes.
-- The check counts for one minute and for one deletion.
+- The check counts for one minute and for one deletion, whatever the clock on the wall does. When another check begins, also from another page, no earlier one counts any more.
 
 ## Limits
 

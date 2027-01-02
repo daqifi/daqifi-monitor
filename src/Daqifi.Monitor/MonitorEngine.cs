@@ -201,8 +201,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>Whether the owner has heard that the last stop did not reach the board, and not yet that it stopped.</summary>
     private bool _owesStop;
 
-    /// <summary>The month that <see cref="DeleteMonth"/> may delete, once.</summary>
-    private (string Mark, DateTimeOffset At)? _checkedMonth;
+    /// <summary>The newest check of a month. <see cref="DeleteMonth"/> needs it, once.</summary>
+    private MonthCheck? _monthCheck;
     private volatile bool _isRetired;
 
     /// <summary>Ends the check of the inputs that runs or waits. Under the lock.</summary>
@@ -1011,6 +1011,13 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <exception cref="MonitorException">A file is not what came, or can't be read.</exception>
     public async Task CheckMonthAsync(string month, string? mark, Func<int, Task> show, CancellationToken ct)
     {
+        // From now on, no earlier check counts. This one can find a file that has changed since then.
+        var check = new MonthCheck(mark);
+        lock (_lock)
+        {
+            _monthCheck = check;
+        }
+
         var (found, files) = FindMonth(month);
         ThrowIfChanged(found, files.Count, mark);
         var (done, shown) = (0L, 0);
@@ -1037,7 +1044,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
         lock (_lock)
         {
-            _checkedMonth = (found.Mark, _time.GetUtcNow());
+            if (_monthCheck != check)
+            {
+                throw new MonitorException("Another page has checked or deleted a month since then, so this page deleted nothing. Choose \"Delete\" again.");
+            }
+
+            check.DoneAt = Now();
         }
 
         async Task ShowMoreAsync(int count)
@@ -1049,6 +1061,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 await show(percent);
             }
         }
+    }
+
+    private sealed class MonthCheck(string? mark)
+    {
+        public string? Mark => mark;
+
+        /// <summary>Null: it still runs, or it found a fault.</summary>
+        public Moment? DoneAt { get; set; }
     }
 
     private static void ThrowIfChanged(MonthToDelete found, int count, string? mark)
@@ -1068,8 +1088,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         ThrowIfChanged(found, files.Count, mark);
         lock (_lock)
         {
-            var isChecked = _checkedMonth is { } last && last.Mark == mark && _time.GetUtcNow() - last.At < CheckedMonthCounts;
-            _checkedMonth = null;
+            // By the time since the computer started: somebody can set its clock back.
+            var isChecked = _monthCheck is { DoneAt: { } at } check && check.Mark == mark && Now().Since(at)?.Most < CheckedMonthCounts;
+            _monthCheck = null;
             if (!isChecked)
             {
                 throw new MonitorException("The files were not checked just now, so nothing was deleted. Choose \"Delete\" again.");
