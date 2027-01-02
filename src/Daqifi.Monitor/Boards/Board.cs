@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Hashing;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Serialization;
 using Daqifi.Core.Communication.Messages;
@@ -30,6 +31,12 @@ public sealed record BoardStatus(
     /// </summary>
     [JsonIgnore]
     public double? InputLoad => Model.StartsWith("Nq1", StringComparison.OrdinalIgnoreCase) ? 20_000 : null;
+
+    /// <summary>
+    /// The most bytes of one analog value in a file. A value has 7 bits in each byte, and a bit for its sign. 2 for the 12 bits
+    /// of a Nyquist 1, 3 for 18 bits. So the page can say how much a recording needs.
+    /// </summary>
+    public int BytesPerValue { get; init; } = 2;
 
     [JsonIgnore]
     public RecordedBy RecordedBy => new(Model, Serial, Firmware);
@@ -288,6 +295,7 @@ public sealed class Board(BoardSession session)
                 InternalScaleM = info.AnalogInIntScaleM.Count > 0 ? info.AnalogInIntScaleM.Select(v => (double)v).ToArray() : null,
             })
         {
+            BytesPerValue = info.AnalogInRes > 1 ? (BitOperations.Log2(info.AnalogInRes - 1) + 8) / 7 : 2,
             Interface = int.TryParse(target, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null,
         };
     }
@@ -441,7 +449,8 @@ public sealed class Board(BoardSession session)
         {
             await SwitchOnAsync(CancellationToken.None);
             var before = await GetInputsAsync();
-            var all = before | ((1u << inputs) - 1);
+            // For 32 inputs, 1u << 32 would be 1 again.
+            var all = before | (uint)((1ul << inputs) - 1);
             switched = (before, all);
             if (all != before)
             {
