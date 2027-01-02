@@ -238,6 +238,8 @@ public sealed class RecordingLibraryTests
         {
             using (var zip = new ZipArchive(bytes, ZipArchiveMode.Read))
             {
+                // A ZIP keeps the time of the clock, without its zone.
+                Assert.Equal(new DateTime(2026, 7, 31, 23, 30, 0), zip.GetEntry("b.bin")!.LastWriteTime.DateTime);
                 zip.ExtractToDirectory(folder);
             }
 

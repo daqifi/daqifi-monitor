@@ -207,6 +207,21 @@ public sealed class FleetTests : IAsyncLifetime
         Assert.False(Directory.Exists(Path.Combine(_folder, "boards", "3")));
     }
 
+    [Fact(DisplayName = "INV-192: A board is removed during a check of its inputs")]
+    public async Task A_board_is_removed_during_a_check_of_its_inputs()
+    {
+        var id = await AddAsync(_two, "Greenhouse");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"at/{id}/api/inputs") { Headers = { { MonitorApp.RequestHeader, "1" } } };
+        using var check = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        using var lines = new StreamReader(await check.Content.ReadAsStreamAsync());
+        Assert.Contains("inputs", await lines.ReadLineAsync());
+
+        await PostAsync($"at/{id}/api/remove");
+
+        Assert.Contains("something else", await lines.ReadToEndAsync());
+        Assert.Equal(1, (await FleetAsync()).GetArrayLength());
+    }
+
     [Fact(DisplayName = "INV-109: No look at a board on USB comes between a search and its port")]
     public async Task No_look_comes_between_a_search_and_a_port()
     {
