@@ -24,7 +24,7 @@ function Test-Refusal([string]$what) {
     if (Get-Service DAQiFiMonitor -ErrorAction SilentlyContinue) { throw 'There is a service.' }
     if (Test-Path "$env:ProgramFiles\DAQiFi Monitor\program") { throw 'It copied its files.' }
     if ((Get-Picture $data) + (Get-Picture $other) -ne $before) { throw 'A folder is not as it was.' }
-    if (Get-ChildItem $env:ProgramData -Filter 'DAQiFi Monitor.*') { throw 'It left a folder.' }
+    if (Get-ChildItem $env:ProgramData | Where-Object Name -Like 'DAQiFi Monitor.*') { throw 'It left a folder.' }
 }
 
 function New-Other {
