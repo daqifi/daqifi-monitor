@@ -125,7 +125,8 @@ public sealed class MqttTests : IAsyncLifetime
         await TestSetup.Eventually(() => Values() is not null);
 
         var values = Values()!.Value;
-        Assert.Equal((values.GetProperty("AI5").GetDouble() - 1) * 50, values.GetProperty("sensors").GetProperty("AI5").GetDouble(), 3);
+        // Both are sent with a limited number of decimals.
+        Assert.Equal((values.GetProperty("AI5").GetDouble() - 1) * 50, values.GetProperty("sensors").GetProperty("AI5").GetDouble(), 0.001);
         var sensor = Component("ai5_sensor");
         Assert.Equal("Oven 2", sensor.GetProperty("name").GetString());
         Assert.Equal("°C", sensor.GetProperty("unit_of_measurement").GetString());
