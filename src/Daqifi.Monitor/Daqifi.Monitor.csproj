@@ -5,7 +5,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Daqifi.Core" Version="2.7.0" />
+    <PackageReference Include="Daqifi.Core" Version="2.8.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Server" Version="2.0.4" />
