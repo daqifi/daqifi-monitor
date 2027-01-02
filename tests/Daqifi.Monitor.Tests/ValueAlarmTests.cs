@@ -55,9 +55,10 @@ public sealed class ValueAlarmTests
 
         public void Feed(double seconds, Func<double, double> volts)
         {
+            var (times, from) = (new WatchedTimes("log.bin"), Time.GetUtcNow());
             for (var i = 0; i < seconds * 10; i++)
             {
-                _watch.Take(Time.GetUtcNow(), volts(i / 10.0), Sensor, Limit, "log.bin");
+                _watch.Take(Time.GetUtcNow(), Time.GetUtcNow() - from, volts(i / 10.0), Sensor, Limit, times);
                 Time.Skip(TimeSpan.FromMilliseconds(100));
             }
         }

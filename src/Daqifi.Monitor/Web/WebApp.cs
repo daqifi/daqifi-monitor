@@ -216,6 +216,7 @@ public static class WebApp
                 return Results.BadRequest();
             }
 
+            info = info with { Watched = WebSender.Unpack(context.Request.Headers[WebSender.LimitsHeader].ToString()) };
             await station.Library.ReceiveAsync(info, context.Request.Body, context.RequestAborted);
             // Not this info: yet another recording can have come in between, and its links stay.
             if (station.Library.Find(name) is { } now)

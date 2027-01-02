@@ -15,6 +15,9 @@ public sealed class RecordingReport
 
     /// <summary>So many alarms have their own line: the first ones. The report counts the others.</summary>
     private const int ListedAlarms = 100;
+
+    /// <summary>A limit that somebody changes all the time must not make a book.</summary>
+    private const int ListedLimits = 50;
     private const string Family = "Noto Sans";
 
     private static readonly XFont _text, _bold, _small, _title, _head;
@@ -219,6 +222,8 @@ public sealed class RecordingReport
     private void ComposeAlarms()
     {
         Head("Alarms");
+        ComposeLimits();
+        _y += 6;
         if (_alarms is null)
         {
             Write("This computer does not have the list of alarms. A report made by the monitor that recorded has it.", _text, _ink);
@@ -256,6 +261,24 @@ public sealed class RecordingReport
         if (_alarms.Alarms.Count > ListedAlarms)
         {
             Write(Text($"These are the first {ListedAlarms}. {_alarms.Alarms.Count - ListedAlarms:N0} later ones are not in this table. “Save all alarms as CSV” on the page has them."), _text, _alert);
+        }
+    }
+
+    private void ComposeLimits()
+    {
+        var limits = WatchedTime.Of(_recording.Files);
+        if (limits.Count == 0)
+        {
+            Write("These files do not say that the monitor compared their values with a limit.", _text, _ink);
+            return;
+        }
+
+        Write("The monitor compared the mean of each second with these limits. A pause of up to 5 minutes, as for a copy from the card, does not divide a time. For other inputs and other times, the files name no limit.", _small, _quiet);
+        Table([("Sensor", 126), ("Alarm if", 166), ("First sample compared", 112), ("Last sample compared", 112)],
+            limits.Take(ListedLimits).Select(l => new[] { Text($"{l.Limits.Name} (AI{l.Limits.Input})"), l.Limits.Text, At(l.From), At(l.To) }));
+        if (limits.Count > ListedLimits)
+        {
+            Write(Text($"These are the first {ListedLimits}. {limits.Count - ListedLimits:N0} others are not in this table."), _text, _alert);
         }
     }
 

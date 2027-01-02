@@ -155,6 +155,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private readonly CardCopier _copier;
     private readonly LimitWatch _liveWatch;
     private readonly LimitWatch _fileWatch;
+
+    /// <summary>With which limits the samples of the newest live file were compared.</summary>
+    private WatchedTimes? _liveTimes;
     private HalfRead? _halfRead;
 
     /// <summary>
@@ -622,13 +625,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>What to do with each sample that comes straight here. It uses the newest setup, also if the file began with another one.</summary>
-    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
+    private Action<DateTimeOffset, TimeSpan, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
     {
+        var times = _liveTimes = new WatchedTimes(recording);
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
         var watched = new WatchedLimits(status.InputLoad);
         var back = TimeSpan.Zero;
-        return (at, analog) =>
+        return (at, sinceFirst, analog) =>
         {
             // The count of the board can run a little fast, and in weeks that is more than a minute. No sample is from the future.
             var now = _time.GetUtcNow();
@@ -645,11 +649,19 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     // When an input is missing in a sample, nobody can tell which.
                     if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
                     {
-                        _liveWatch.Take(at, volts, sensor, limit, recording);
+                        _liveWatch.Take(at, sinceFirst, volts, sensor, limit, times);
                     }
                 }
             }
         };
+    }
+
+    private IReadOnlyList<WatchedTime>? TimesOfLive()
+    {
+        lock (_limits)
+        {
+            return _liveTimes?.ToList();
+        }
     }
 
     /// <summary>The sensors that have a limit. The owner can change both at any time, also while a file is read.</summary>
@@ -726,6 +738,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
                 var watched = new WatchedLimits(_status is { } status ? status.InputLoad : file.Sensors[0].InputLoad);
                 var taken = _halfRead?.Name == file.Name ? _halfRead.Samples : 0;
+                var times = _halfRead?.Name == file.Name ? _halfRead.Times : new WatchedTimes(file.Recording);
                 var place = 0L;
                 try
                 {
@@ -744,12 +757,14 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                                 {
                                     if (input == sensor.Input)
                                     {
-                                        _fileWatch.Take(sample.At, volts, sensor, limit, file.Recording);
+                                        _fileWatch.Take(sample.At, sample.At - file.SamplesFrom!.Value, volts, sensor, limit, times);
                                     }
                                 }
                             }
                         }
                     }
+
+                    _library.SetWatched(file, times.ToList());
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or (IOException and not EndOfStreamException) && !HasWaitedLong(file))
                 {
@@ -758,7 +773,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                         _log.LogWarning("{File} can't be read for alarms now, so it comes again. {Message}", file.Name, OneLine(e.Message));
                     }
 
-                    _halfRead = new HalfRead(file.Name, Math.Max(taken, place), _halfRead?.Name == file.Name ? _halfRead.Since : _time.GetUtcNow());
+                    _halfRead = new HalfRead(file.Name, Math.Max(taken, place), _halfRead?.Name == file.Name ? _halfRead.Since : _time.GetUtcNow(), times);
                     hasAll = false;
                     break;
                 }
@@ -795,7 +810,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     private bool HasWaitedLong(RecordingInfo file) => _halfRead?.Name == file.Name && (_time.GetUtcNow() - _halfRead.Since).Duration() >= TimeSpan.FromHours(1);
 
     /// <param name="Samples">So many were compared already. They must not count twice.</param>
-    private sealed record HalfRead(string Name, long Samples, DateTimeOffset Since);
+    /// <param name="Times">With which limits they were compared.</param>
+    private sealed record HalfRead(string Name, long Samples, DateTimeOffset Since, WatchedTimes Times);
 
     private string FromNextFile => _saved.Current is null ? "" : " That counts from the next file.";
 
@@ -1620,7 +1636,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         RecordingInfo? info;
         try
         {
-            info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow) : null;
+            info = _saved.Current is { } current ? _library.FinishLive(current.Name, fault, live.FirstRow, TimesOfLive()) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

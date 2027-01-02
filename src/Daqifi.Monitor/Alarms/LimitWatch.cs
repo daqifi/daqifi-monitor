@@ -17,8 +17,9 @@ internal sealed class LimitWatch(AlarmBook book)
     private readonly Dictionary<int, Input> _inputs = [];
 
     /// <summary>The samples of an input have to come in the order of their times.</summary>
-    /// <param name="recording">To which the sample belongs.</param>
-    public void Take(DateTimeOffset at, double volts, Sensor sensor, ValueLimit limit, string? recording)
+    /// <param name="sinceFirst">The time since the first sample of its file.</param>
+    /// <param name="times">Of the file to which the sample belongs.</param>
+    public void Take(DateTimeOffset at, TimeSpan sinceFirst, double volts, Sensor sensor, ValueLimit limit, WatchedTimes times)
     {
         if (at < limit.Since)
         {
@@ -36,13 +37,21 @@ internal sealed class LimitWatch(AlarmBook book)
             // After the clock went back, the second that had begun is over too: the book has closed what belongs to it.
             _inputs[sensor.Input] = input = new Input { Limit = limit, Sensor = sensor };
         }
-        else if (input.Count > 0 && (input.Second != second || input.Recording != recording))
+        else if (input.Count > 0 && (input.Second != second || input.Times != times))
         {
             Judge(input, DateTimeOffset.FromUnixTimeSeconds(input.Second), sensor.ToValue(input.Sum / input.Count));
+
+            // Only now: a second that does not end, or whose limit changes, is not compared with anything.
+            input.Times!.Add(input.From, input.To, sensor, limit);
             (input.Sum, input.Count) = (0, 0);
         }
 
-        (input.Second, input.Recording) = (second, recording);
+        if (input.Count == 0)
+        {
+            input.From = sinceFirst;
+        }
+
+        (input.Second, input.To, input.Times) = (second, sinceFirst, times);
         input.Sum += volts;
         input.Count++;
     }
@@ -139,7 +148,12 @@ internal sealed class LimitWatch(AlarmBook book)
         public ValueLimit? Limit { get; init; }
         public Sensor? Sensor { get; init; }
         public long Second { get; set; }
-        public string? Recording { get; set; }
+
+        /// <summary>The file of the second that has begun, and its samples in it.</summary>
+        public WatchedTimes? Times { get; set; }
+        public TimeSpan From { get; set; }
+        public TimeSpan To { get; set; }
+        public string? Recording => Times?.Recording;
         public double Sum { get; set; }
         public int Count { get; set; }
         public DateTimeOffset JudgedAt { get; set; }
