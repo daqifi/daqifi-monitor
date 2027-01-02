@@ -55,6 +55,8 @@ tailscale serve --bg 8787
 
 It prints an address that ends in `.ts.net`. Open it on a phone that is signed in to the same Tailscale account. Do not use `tailscale funnel`, which makes the page public.
 
+Your network administrator wants to know more? [All ports, and who can reach what](docs/network.md).
+
 ## Use it without Tailscale
 
 The web version is the same program on a server. The monitor sends its state and its recordings there, and you open the page with a password. It shows, but does not control the board. It sends an alert when a recording should run and something is wrong for 15 minutes, also when the computer beside the board has no power.
