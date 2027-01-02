@@ -142,6 +142,25 @@ public sealed class CheckInputsTests
         Assert.Null(setup.Engine.View().Problem);
     }
 
+    [Theory(DisplayName = "INV-191: When another program has chosen other inputs, the check leaves them and the power alone")]
+    [InlineData(0)]
+    [InlineData(AllInputs)]
+    public async Task When_another_program_has_chosen_other_inputs_nothing_is_put_back(uint before)
+    {
+        await using var setup = await ReadyAsync(isUsb: true);
+        setup.Board.LosePower();
+        setup.Board.InputsOn = before;
+        await using var check = new OpenCheck(setup.Engine);
+        await check.NextAsync();
+
+        setup.Board.InputsOn = 1;
+        await check.CloseAsync();
+        await check.Ended;
+
+        Assert.Equal(1u, setup.Board.InputsOn);
+        Assert.False(setup.Board.IsInStandby);
+    }
+
     [Fact(DisplayName = "INV-192: A recording starts during a check, with its own inputs")]
     public async Task A_recording_starts_during_a_check()
     {

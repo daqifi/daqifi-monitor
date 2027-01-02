@@ -174,8 +174,12 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     /// <summary>Whether it waits to be switched on, as after a loss of power.</summary>
     public bool IsInStandby => _isInStandby;
 
-    /// <summary>Which analog inputs are on, one bit for each.</summary>
-    public uint InputsOn => _mask;
+    /// <summary>Which analog inputs are on, one bit for each. Another program can change them over its own connection.</summary>
+    public uint InputsOn
+    {
+        get => _mask;
+        set => _mask = value;
+    }
 
     /// <summary>The board has not measured this input since its start.</summary>
     public int? InputWithoutValue { get; set; }

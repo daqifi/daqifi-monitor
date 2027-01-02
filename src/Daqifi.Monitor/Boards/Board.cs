@@ -438,9 +438,9 @@ public sealed class Board(BoardSession session)
             await SwitchOnAsync(CancellationToken.None);
             var before = await GetInputsAsync();
             var all = before | ((1u << inputs) - 1);
+            switched = (before, all);
             if (all != before)
             {
-                switched = (before, all);
                 await SwitchInputsAsync(all, CancellationToken.None);
                 await Task.Delay(_inputDelay, CancellationToken.None);
             }
@@ -470,15 +470,23 @@ public sealed class Board(BoardSession session)
 
     private async Task PutBackAsync((uint Before, uint Now)? switched, bool wasInStandby)
     {
-        // Another program can have come over the other connection, the cable or the network.
+        // Another program can have come over the other connection, the cable or the network. It streams, or chooses its inputs first.
         if (await session.AskAsync("SYST:StreamData?", CancellationToken.None) == "1")
         {
             return;
         }
 
-        if (switched is { } inputs && await GetInputsAsync() == inputs.Now)
+        if (switched is { } inputs)
         {
-            await SwitchInputsAsync(inputs.Before, CancellationToken.None);
+            if (await GetInputsAsync() != inputs.Now)
+            {
+                return;
+            }
+
+            if (inputs.Before != inputs.Now)
+            {
+                await SwitchInputsAsync(inputs.Before, CancellationToken.None);
+            }
         }
 
         if (wasInStandby)
