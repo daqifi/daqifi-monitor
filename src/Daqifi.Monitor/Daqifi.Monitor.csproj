@@ -13,7 +13,7 @@
     <PackageReference Include="PDFsharp" Version="[6.2.4]" />
     <PackageReference Include="System.IO.Hashing" Version="10.0.16" />
     <!-- PDFsharp asks for an old one with known faults. -->
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Daqifi.Monitor.Tests" />
