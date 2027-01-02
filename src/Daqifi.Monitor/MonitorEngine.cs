@@ -59,6 +59,9 @@ public sealed record MonitorView(
     /// <summary>The alarms on values that need somebody, and the newest of the others.</summary>
     public IReadOnlyList<ValueAlarm> ValueAlarms { get; init; } = [];
 
+    /// <summary>How many alarms nobody has confirmed, also old ones that are not in this list.</summary>
+    public int UnconfirmedAlarms { get; init; }
+
     /// <summary>The sensors by which other programs get values now. During a live file, those of its start count for its inputs.</summary>
     [JsonIgnore]
     public IReadOnlyList<Sensor> SensorsInUse => Current is { IsLive: true } file && Plan is { } plan
@@ -319,6 +322,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 Sensors = _saved.Sensors,
                 Limits = _saved.Limits,
                 ValueAlarms = Alarms.ToShow(),
+                UnconfirmedAlarms = Alarms.Unconfirmed,
             };
         }
     }
@@ -371,6 +375,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 CanSave();
             }
 
+            FollowClock();
             LookAtRoom();
             try
             {
@@ -626,8 +631,17 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
         var watched = new WatchedLimits(status.InputLoad);
+        var back = TimeSpan.Zero;
         return (at, analog) =>
         {
+            // The count of the board can run a little fast, and in weeks that is more than a minute. No sample is from the future.
+            var now = _time.GetUtcNow();
+            if (at - back - now > SmallCorrection)
+            {
+                back = at - now;
+            }
+
+            at -= back;
             lock (_limits)
             {
                 foreach (var (sensor, limit) in watched.Now(_saved))
@@ -672,8 +686,31 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     /// <summary>The alarms of these recordings, for their report.</summary>
     public ReportAlarms AlarmsOf(RecordingSummary recording) => ReportAlarms.Of(recording, Alarms, file => IsToRead(file, _saved.Limits));
 
-    private bool IsToRead(RecordingInfo file, IReadOnlyList<ValueLimit> limits) => limits.Count > 0 && file is { Recording: not null, IsLive: false, SamplesFrom: not null }
-        && file.DownloadedAt >= limits.Min(l => l.Since) && Alarms.IsNew(file);
+    private bool IsToRead(RecordingInfo file, IReadOnlyList<ValueLimit> limits) =>
+        file is { Recording: not null, IsLive: false, SamplesFrom: not null } && limits.Any(l => file.DownloadedAt >= l.Since) && Alarms.IsNew(file);
+
+    /// <summary>
+    /// A limit that the owner set by a clock that then went back counts from now. Else no sample would count for days. This
+    /// has to come before the next copy, because a file that is here now must not look like a new one.
+    /// </summary>
+    private void FollowClock()
+    {
+        lock (_limits)
+        {
+            var (now, limits) = (_time.GetUtcNow(), _saved.Limits);
+            var isLimitAhead = limits.Any(l => l.Since - now > SmallCorrection);
+            if (!isLimitAhead && !Alarms.HasReadAfter(now + SmallCorrection))
+            {
+                return;
+            }
+
+            Alarms.ReadFrom(now, [.. _library.List().Where(r => r.DownloadedAt > now && !IsToRead(r, limits)).Select(r => r.Name)]);
+            if (isLimitAhead)
+            {
+                Change(s => s with { Limits = [.. s.Limits.Select(l => l.Since > now ? l with { Since = now } : l)] });
+            }
+        }
+    }
 
     /// <summary>
     /// The board gives no voltage while it records to its card. So the monitor looks for alarms in each file that comes, in
@@ -684,11 +721,11 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     {
         Alarms.TrySaveAgain();
         var saved = _saved;
+        var isBehind = false;
         if (saved.Limits.Count > 0)
         {
-            var files = _library.List()
-                .Where(r => IsToRead(r, saved.Limits))
-                .OrderBy(r => r.SamplesFrom).ToList();
+            var all = _library.List();
+            var files = all.Where(r => IsToRead(r, saved.Limits)).OrderBy(r => r.SamplesFrom).ToList();
             var hasAll = files.Count > 0;
             foreach (var file in files)
             {
@@ -751,8 +788,16 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             if (hasAll)
             {
-                Alarms.HasReadAll(files);
+                Alarms.HasReadAll(files, all);
             }
+
+            isBehind = files.Count > 0 && !hasAll;
+        }
+
+        if (!isBehind)
+        {
+            // Not before: a file from before the clock went back can go on with an alarm, or come again after a restart.
+            Alarms.CloseWhatIsAhead(_time.GetUtcNow());
         }
 
         if (_saved is { Plan: null, Current: null, ToCollect.Count: 0 })
@@ -762,7 +807,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>A file that never gives its samples must not keep the alarms of all later ones away.</summary>
-    private bool HasWaitedLong(RecordingInfo file) => _halfRead?.Name == file.Name && _time.GetUtcNow() - _halfRead.Since >= TimeSpan.FromHours(1);
+    private bool HasWaitedLong(RecordingInfo file) => _halfRead?.Name == file.Name && (_time.GetUtcNow() - _halfRead.Since).Duration() >= TimeSpan.FromHours(1);
 
     /// <param name="Samples">So many were compared already. They must not count twice.</param>
     /// <param name="Times">With which limits they were compared.</param>
