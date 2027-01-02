@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Recordings;
 using Microsoft.AspNetCore.Http.Features;
 
@@ -88,7 +91,7 @@ public static class WebApp
         {
             board.AddEndpointFilter(async (context, next) =>
                 Station(context.HttpContext) is not null ? await next(context) : Results.NotFound(new { Message = "This board is not here any more." }));
-            MonitorApp.MapRecordings(board, c => Station(c)?.Library);
+            MonitorApp.MapRecordings(board, c => Station(c)?.Library, (c, recording) => Station(c)?.Desk is { } desk ? desk.ValueAlarms.Of(recording, desk.State) : null);
             MapBoard(board);
         }
 
@@ -105,12 +108,18 @@ public static class WebApp
             ? Results.Ok(new
             {
                 station.Desk.State.Monitor,
-                Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
+                Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent, AlarmsAt = station.Desk.AlarmsAge?.At },
                 FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = MonitorApp.HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
                 Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),
             })
+            : Results.NotFound());
+
+        // A table has no place for a remark, so its name says from when the list is.
+        app.MapGet("/api/alarms.csv", (HttpContext context) => Station(context) is { Desk: { ValueAlarms.Kept: { } kept } desk } station
+            ? Results.File(Encoding.UTF8.GetBytes(AlarmBook.ToCsv(kept.Alarms)), "text/csv; charset=utf-8",
+                string.Create(CultureInfo.InvariantCulture, $"alarms-board-{station.Id}-as-of-{WebAlarms.AgeOf(kept, desk.State).At:yyyyMMdd'T'HHmmss'Z'}.csv"))
             : Results.NotFound());
         app.MapPost("/api/recordings/{name}/share", (string name, ShareForm form, HttpContext context) =>
             Station(context) is not { } station || station.Library.Find(name) is not { } info ? Results.NotFound()

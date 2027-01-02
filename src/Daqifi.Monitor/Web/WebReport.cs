@@ -10,13 +10,16 @@ public sealed record OfferedRecording(string Name, long Size, string Crc32, Reco
 /// <summary>What the monitor sends once a minute.</summary>
 /// <param name="Fleet">All boards of the monitor. Null: it is a monitor for one board.</param>
 /// <param name="Mark">Another list of recordings has another mark. Null: from an older monitor.</param>
+/// <param name="Alarms">What is new in the list of alarms. Null: nothing, or it is an older monitor.</param>
+/// <param name="SameAlarms">The mark of the list of alarms that the server has, if nothing changed in it. Null: something did, or nobody knows what the server has.</param>
 /// <param name="HasList">Whether the list is in this report. It is not if the server has settled the one with this mark.</param>
 public sealed record WebReport(
-    MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, NamedFleet? Fleet = null, string? Mark = null, bool HasList = true);
+    MonitorView Monitor, IReadOnlyList<OfferedRecording> Recordings, NamedFleet? Fleet = null, string? Mark = null, bool HasList = true, SentAlarms? Alarms = null, string? SameAlarms = null);
 
 /// <summary>The answer of the server: what it does not have yet, in the order of the offer.</summary>
+/// <param name="AlarmsMark">Of the list of alarms that the server has. Empty: it has none. Null: the server is older.</param>
 /// <param name="Settled">The mark of a list of which the server has all. Null: the next report needs the list, or the server is older.</param>
-public sealed record WebWishes(IReadOnlyList<string> Missing, string? Settled = null);
+public sealed record WebWishes(IReadOnlyList<string> Missing, string? Settled = null, string? AlarmsMark = null);
 
 /// <summary>What survives a restart of the server.</summary>
 public sealed record WebState
@@ -24,8 +27,13 @@ public sealed record WebState
     public MonitorView? Monitor { get; init; }
     public DateTimeOffset? ReportedAt { get; init; }
 
+    /// <summary>When the monitor said last that it has the list of alarms with this mark.</summary>
+    public SeenAlarms? AlarmsSeen { get; init; }
+
     public AlarmStates Alarms { get; init; } = new();
 }
+
+public sealed record SeenAlarms(string Mark, DateTimeOffset At);
 
 /// <summary>The last report, and what the server concludes from it.</summary>
 public sealed class WebDesk
@@ -49,6 +57,7 @@ public sealed class WebDesk
         (_path, _library, _time) = (path, library, time);
         _alarms = new Alarms(alerts, time, name, () => State.Alarms, a => Change(s => s with { Alarms = a }));
         _startedAt = time.GetUtcNow();
+        ValueAlarms = new WebAlarms(Path.Combine(Path.GetDirectoryName(path)!, "web-alarms.json"));
         try
         {
             _state = PrivateFile.Read<WebState>(path) ?? new WebState();
@@ -73,9 +82,23 @@ public sealed class WebDesk
 
     public bool IsSilent => State.ReportedAt is not { } at || _time.GetUtcNow() - at >= SilentAfter;
 
+    /// <summary>The alarms of a board, as the monitor sent them.</summary>
+    public WebAlarms ValueAlarms { get; }
+
+    /// <summary>From when that list is. Null: there is none.</summary>
+    public (DateTimeOffset At, bool IsOld)? AlarmsAge => ValueAlarms.Kept is { } kept ? WebAlarms.AgeOf(kept, State) : null;
+
     public WebWishes Take(WebReport report)
     {
-        Change(s => s with { Monitor = report.Monitor, ReportedAt = _time.GetUtcNow() });
+        // One time for both: a list that is not from this report is then older than the report.
+        var now = _time.GetUtcNow();
+        var (mark, isNow) = ValueAlarms.Take(report.Alarms, report.SameAlarms, now);
+        Change(s => s with { Monitor = report.Monitor, ReportedAt = now, AlarmsSeen = isNow ? new SeenAlarms(mark, now) : s.AlarmsSeen });
+        return TakeList(report) with { AlarmsMark = mark };
+    }
+
+    private WebWishes TakeList(WebReport report)
+    {
         var list = _library.Look();
         if (!report.HasList)
         {

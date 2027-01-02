@@ -8,15 +8,21 @@ namespace Daqifi.Monitor.Alarms;
 /// <param name="IsCut">The list does not reach back to the first sample: it was full, or an older one could not be read.</param>
 public sealed record ReportAlarms(IReadOnlyList<ValueAlarm> Alarms, int Unread, bool IsCut)
 {
+    /// <summary>The list is a copy from then. Null: it is the list of this computer itself.</summary>
+    public DateTimeOffset? AsOf { get; init; }
+
+    /// <summary>The monitor has reported since then, and nobody knows if its list is still the same.</summary>
+    public bool IsOld { get; init; }
+
     /// <summary>Takes the alarms of the inputs in the report, and only while its files ran: between them, another recording can have had some.</summary>
-    public static ReportAlarms Of(RecordingSummary recording, AlarmBook book, Func<RecordingInfo, bool> isUnread)
+    /// <param name="missingUntil">Alarms until then can be missing in the list. Null: none is.</param>
+    public static ReportAlarms Of(RecordingSummary recording, IReadOnlyList<ValueAlarm> all, DateTimeOffset? missingUntil, Func<RecordingInfo, bool> isUnread)
     {
-        var all = book.All();
         var inputs = recording.Channels.Select(c => c.Input).ToHashSet();
         return new ReportAlarms(
             [.. all.Where(a => inputs.Contains(a.Input) && recording.Files.Any(f => WasOpenIn(a, f))).OrderBy(a => a.Began)],
             recording.Files.Count(f => isUnread(f.Info)),
-            book.LostUntil >= recording.From || book.RemovedUntil >= recording.From);
+            missingUntil >= recording.From);
     }
 
     /// <summary>

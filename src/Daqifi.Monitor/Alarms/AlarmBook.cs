@@ -62,11 +62,12 @@ public sealed class AlarmBook
     /// <summary>The list was there and could not be read. It is kept beside the new one.</summary>
     public bool WasUnreadable { get; }
 
-    /// <summary>Alarms until then can be in an older list that could not be read. Null: there is none.</summary>
-    public DateTimeOffset? LostUntil => File.Exists(_path + ".unreadable") ? File.GetLastWriteTimeUtc(_path + ".unreadable") : null;
+    /// <summary>Alarms until then can be missing, because the list was full or an older one could not be read. Null: none is.</summary>
+    public DateTimeOffset? MissingUntil => LostUntil is { } lost && !(RemovedUntil > lost) ? lost : RemovedUntil;
 
-    /// <summary>Alarms until then can be missing, because the list was full. Null: none is.</summary>
-    public DateTimeOffset? RemovedUntil
+    private DateTimeOffset? LostUntil => File.Exists(_path + ".unreadable") ? File.GetLastWriteTimeUtc(_path + ".unreadable") : null;
+
+    private DateTimeOffset? RemovedUntil
     {
         get
         {
@@ -367,10 +368,12 @@ public sealed class AlarmBook
     }
 
     /// <summary>All alarms as a table, for an audit.</summary>
-    public string ToCsv()
+    public string ToCsv() => ToCsv(All());
+
+    public static string ToCsv(IEnumerable<ValueAlarm> alarms)
     {
         var csv = new StringBuilder("\uFEFFBegan,Ended,Input,Sensor,Unit,Alarm,Limit,Worst value,Confirmed by,Confirmed at,Ended because,Sensor setup\n");
-        foreach (var a in All())
+        foreach (var a in alarms)
         {
             string?[] cells =
             [
