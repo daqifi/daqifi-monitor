@@ -92,7 +92,7 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
 }
 
 /// <summary>The recordings of a month that can be deleted, as the question to the owner names them.</summary>
-/// <param name="Mark">Other recordings have another mark. Only what the owner saw in the question is deleted.</param>
+/// <param name="Mark">Another one when any file of the month came, went or changed, also one that stays. Only what the owner saw in the question is deleted.</param>
 /// <param name="From">The day of the first one, by the clock where it was recorded.</param>
 /// <param name="Kept">How many of this month the monitor still needs.</param>
 public sealed record MonthToDelete(string Month, string Mark, int Files, long Size, DateOnly? From, DateOnly? To, int Kept);

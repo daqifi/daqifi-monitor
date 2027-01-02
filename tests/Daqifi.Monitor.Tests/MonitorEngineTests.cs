@@ -99,8 +99,8 @@ public sealed class MonitorEngineTests
         await setup.PassAsync(_minute);
 
         Assert.True(setup.Board.Streaming);
-        Assert.Single(setup.Library.List());
-        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text.Contains("by itself"));
+        Assert.NotEqual(HealthState.Complete, Assert.Single(setup.Library.List()).Health!.State);
+        Assert.Contains(setup.Engine.View().Events, e => e.IsProblem && e.Text == "The board had stopped the recording by itself. The monitor starts it again.");
     }
 
     [Fact(DisplayName = "INV-007, INV-009, INV-035: The recording goes on while the board can not be reached and is collected later")]

@@ -44,6 +44,83 @@ public sealed class DeleteMonthTests
         Assert.Equal(2, setup.Library.List().Count);
     }
 
+    [Theory(DisplayName = "INV-194: Nothing is deleted when somebody has replaced a file since the question")]
+    [InlineData(500)]
+    [InlineData(100)]
+    public async Task Nothing_is_deleted_when_a_file_was_replaced(int size)
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        await AddAsync(setup, "b.bin", 7, 2, 100);
+        var question = setup.Engine.GetMonthToDelete("2026-07");
+        var path = setup.Library.PathOf("a.bin");
+        await File.WriteAllBytesAsync(path, new byte[size]);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+
+        Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", question.Mark));
+
+        Assert.Equal(new byte[size], await File.ReadAllBytesAsync(path));
+        Assert.True(File.Exists(setup.Library.PathOf("b.bin")));
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-194: Nothing is deleted when a file came that the monitor still needs")]
+    public async Task Nothing_is_deleted_when_a_file_came_that_is_still_needed()
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        var question = setup.Engine.GetMonthToDelete("2026-07");
+        await AddAsync(setup, "b.bin", 7, 2, 100, health: null);
+
+        Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", question.Mark));
+
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-195: After a stop that did not reach the board, its month stays")]
+    public async Task After_a_stop_that_did_not_reach_the_board_its_month_stays()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        await AddAsync(setup, "earlier.bin", 12, 1, 100);
+        var question = setup.Engine.GetMonthToDelete("2026-12");
+        await setup.Engine.StartAsync(TestSetup.Plan(), default);
+        await setup.Board.GoOfflineAsync();
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Engine.StopAsync(default));
+        Assert.Null(setup.Engine.View().Plan);
+        Assert.True(setup.Board.Streaming);
+
+        Assert.Contains("recording is running", Assert.Throws<MonitorException>(() => setup.Engine.GetMonthToDelete("2026-12")).Message);
+        Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-12", question.Mark));
+
+        Assert.NotNull(setup.Library.Find("earlier.bin"));
+    }
+
+    [Theory(DisplayName = "INV-195, INV-196: A part that the owner copied alone stays until its whole recording is here")]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task A_part_that_the_owner_copied_alone_stays(int folder)
+    {
+        await using var setup = new TestSetup(splitsAt: 200_000);
+        setup.Board.Folder = folder;
+        await setup.ConnectAsync();
+        await setup.Engine.StartAsync(TestSetup.Plan(collectEvery: null), default);
+        await setup.PassMinutesAsync(60);
+        await setup.Engine.StopAsync(default);
+        await setup.Engine.ListCardAsync(default);
+        await setup.Engine.FetchAsync(setup.Engine.View().CardFiles!.Single(f => f.Path.EndsWith("-1.bin", StringComparison.Ordinal)).Path, default);
+        var part = Assert.Single(setup.Library.List());
+        Assert.Null(part.Recording);
+
+        Assert.Contains("still needs all files", Assert.Throws<MonitorException>(() => setup.Engine.GetMonthToDelete(part.Month)).Message);
+
+        await setup.PassMinutesAsync(2);
+        Assert.True(setup.Library.List().Count > 1);
+        setup.Engine.DeleteMonth(part.Month, setup.Engine.GetMonthToDelete(part.Month).Mark);
+        await setup.PassMinutesAsync(3);
+        Assert.Empty(setup.Library.List());
+    }
+
     [Fact(DisplayName = "INV-195: A file that is not checked for gaps yet stays, and the question counts it")]
     public async Task A_file_that_is_not_checked_yet_stays()
     {

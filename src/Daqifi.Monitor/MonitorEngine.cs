@@ -1009,14 +1009,18 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         }
 
         var (deleted, size, failed) = (0, 0L, 0);
-        foreach (var file in files)
+        foreach (var (file, stamp) in files)
         {
             try
             {
-                if (_library.Delete(file))
+                if (_library.Delete(file, stamp))
                 {
                     deleted++;
                     size += file.Size;
+                }
+                else
+                {
+                    failed++;
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -1030,7 +1034,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         var text = $"{Files(deleted)} of {name} deleted on this computer ({Bytes(size)}).";
         if (failed > 0)
         {
-            text += $" {Files(failed)} can't be deleted. Perhaps another program uses them.";
+            text += $" {Files(failed)} could not be deleted. Perhaps another program uses or changes them.";
         }
 
         Note(text, isProblem: failed > 0);
@@ -1039,28 +1043,44 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         static string Files(int count) => string.Create(CultureInfo.InvariantCulture, $"{count:N0} {(count == 1 ? "file" : "files")}");
     }
 
-    private (MonthToDelete Month, IReadOnlyList<RecordingInfo> Files) FindMonth(string month)
+    private (MonthToDelete Month, IReadOnlyList<(RecordingInfo File, string Stamp)> Files) FindMonth(string month)
     {
         SavedState saved;
+        bool isRunning;
         lock (_lock)
         {
+            // A stop that did not reach the board leaves no plan, and the board goes on.
             saved = _saved;
+            isRunning = saved.Plan is not null || saved.Current is not null || _live is not null || _owesStop;
         }
 
         // A recording can go on for a year. What it wrote in the months before can go, the month in which it is now can't.
-        if (saved.Plan is not null && (month == MonthOf(_time.GetLocalNow()) || (saved.Current is { } current && month == MonthOf(current.StartedAt))))
+        if (isRunning && (month == MonthOf(_time.GetLocalNow()) || (saved.Current is { } current && month == MonthOf(current.StartedAt))))
         {
             throw new MonitorException("A recording is running in this month, so the month can't be deleted now.");
         }
 
         // The monitor looks for the files of these to know what it has to copy. Without them, it would copy them again.
-        var needed = saved.ToCollect.Select(f => f.Name).Append(saved.Current?.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var pending = saved.ToCollect.Append(saved.Current).OfType<StartedFile>().Select(f => f.Name).ToList();
+        var files = new List<(RecordingInfo File, string Stamp)>();
         var all = _library.InMonth(month);
-        var files = all.Where(r => !needed.Contains(r.Name) && (r.Recording is null || (r.Health is not null && !needed.Contains(r.Recording)))).ToList();
-        var days = files.Select(r => DateOnly.FromDateTime((r.StartedAt ?? r.DownloadedAt).DateTime)).Order().ToList();
-        var mark = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Join('\n', files.Select(f => string.Create(CultureInfo.InvariantCulture, $"{f.Name}/{f.Size}/{f.Crc32}")).Order(StringComparer.Ordinal)))));
-        return (new MonthToDelete(month, mark, files.Count, files.Sum(f => f.Size), days.Count > 0 ? days[0] : null, days.Count > 0 ? days[^1] : null, all.Count - files.Count), files);
+        var seen = new StringBuilder();
+        foreach (var file in all)
+        {
+            var canGo = (file.Recording is null || file.Health is not null) && !pending.Exists(p => RecordingLibrary.IsFileOf(file, p));
+            var stamp = _library.StampOf(file);
+            if (canGo)
+            {
+                files.Add((file, stamp ?? throw new MonitorException(
+                    $"{file.Name} has changed since it came, so this month can't be deleted here. Look at the file in the folder of the recordings.")));
+            }
+
+            seen.Append(CultureInfo.InvariantCulture, $"{file.Name}|{file.Size}|{file.Crc32}|{file.StartedAt ?? file.DownloadedAt:O}|{stamp}|{canGo}\n");
+        }
+
+        var days = files.Select(f => DateOnly.FromDateTime((f.File.StartedAt ?? f.File.DownloadedAt).DateTime)).Order().ToList();
+        return (new MonthToDelete(month, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seen.ToString()))), files.Count, files.Sum(f => f.File.Size),
+            days.Count > 0 ? days[0] : null, days.Count > 0 ? days[^1] : null, all.Count - files.Count), files);
 
         static string MonthOf(DateTimeOffset at) => at.ToString("yyyy-MM", CultureInfo.InvariantCulture);
     }

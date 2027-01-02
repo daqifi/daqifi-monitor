@@ -393,12 +393,13 @@ public sealed partial class RecordingLibrary
     /// Deletes exactly this recording, and nothing if another one has its name now. The samples go first: if the program
     /// stops in between, no large file is left that the page does not show.
     /// </summary>
-    /// <returns>False: it was not here any more.</returns>
-    public bool Delete(RecordingInfo info)
+    /// <param name="stamp">Of the file that the owner saw, from <see cref="StampOf"/>.</param>
+    /// <returns>False: it is not that file any more.</returns>
+    public bool Delete(RecordingInfo info, string stamp)
     {
         lock (_pairs)
         {
-            if (Find(info.Name) is not { } now || !now.IsSameFileAs(info))
+            if (Find(info.Name) is not { } now || !now.IsSameFileAs(info) || StampOf(now) != stamp)
             {
                 return false;
             }
@@ -409,6 +410,25 @@ public sealed partial class RecordingLibrary
             Interlocked.Increment(ref _saves);
             return true;
         }
+    }
+
+    /// <summary>
+    /// The size and the times of the file itself, which are others when somebody has replaced or changed it. To read a month
+    /// of files for their checksums would take minutes. Null: it has not the size with which it came, or it is gone.
+    /// </summary>
+    public string? StampOf(RecordingInfo info)
+    {
+        var file = new FileInfo(PathOf(info.Name));
+        return file.Exists && file.Length == info.Size
+            ? string.Create(CultureInfo.InvariantCulture, $"{file.Length}/{file.LastWriteTimeUtc.Ticks}/{file.CreationTimeUtc.Ticks}") : null;
+    }
+
+    /// <summary>Whether this is a file of the recording by its name on the card, also if the owner copied it alone: log_….bin, log_…-1.bin and so on.</summary>
+    public static bool IsFileOf(RecordingInfo info, string recording)
+    {
+        var name = info.CardPath.Length > 0 ? info.CardPath[(info.CardPath.LastIndexOf('/') + 1)..] : info.Name;
+        return info.Recording == recording || PartNumber().Replace(name, ".bin").Equals(recording, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(recording, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Opens the file of exactly this recording. If another one takes its name later, the open file stays what it was.</summary>
