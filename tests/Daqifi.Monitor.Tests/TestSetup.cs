@@ -100,9 +100,9 @@ internal sealed class TestSetup : IAsyncDisposable
     /// <summary>The port of the board. It has another name in another USB socket.</summary>
     public string UsbPort { get; set; } = "/dev/ttyTEST";
 
-    public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize, bool isUsb = false)
+    public TestSetup(long splitsAt = Monitor.Boards.Board.MaxFileSize, bool isUsb = false, SimulatedModel? model = null)
     {
-        Board = new SimulatedBoard(Time.Real) { SplitsAt = splitsAt, IsOnUsb = isUsb };
+        Board = new SimulatedBoard(Time.Real) { SplitsAt = splitsAt, IsOnUsb = isUsb, Model = model ?? SimulatedModel.Nyquist1 };
         (Library, Engine) = Open();
     }
 

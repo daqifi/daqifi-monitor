@@ -322,6 +322,12 @@ On 2027-01-02, "Check the inputs" ran on a real Nyquist 1 with firmware 3.10.0, 
 
 Not tried: the start of a recording over WiFi during a check, and a stream of another program over USB while the monitor uses WiFi.
 
+## Boards that are not a Nyquist 1
+
+Simulated boards only, no real one, 2027-01-02: 3 inputs of ±2.5 V, 4 of ±50 mV, 8 of ±10 V (as the Nyquist 3 will describe itself), 24 of 0 to 50 V and 32 of ±10 V, with converters of 16, 18 and 23 bits for the whole range. Recordings to the card and straight to the computer, the check of the inputs, CSV and the report had the right voltage on each input. Four places did not work with more than 16 inputs and are corrected.
+
+A real Nyquist 3 with firmware 3.10.0 and older describes half of its range, so the monitor would show half of the voltage. The correction belongs in the firmware.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.

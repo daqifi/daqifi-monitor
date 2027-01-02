@@ -261,7 +261,7 @@ function boardFacts(m) {
   if (m.lastCollectedAt) facts.push(['Last collection', when(m.lastCollectedAt)]);
   if (board && !board.isOld) facts.push(['Battery', `${board.batteryPercent} %`]);
   if (m.space && !live) {
-    const left = plan ? m.space.free / (rowSize(plan.channels.length, plan.digital) * plan.rateHz) : null;
+    const left = plan ? m.space.free / (rowSize(m.board, plan.channels.length, plan.digital) * plan.rateHz) : null;
     facts.push(['Free on the card', bytes(m.space.free) + (left && left < 30 * 86400 ? `, about ${length(left)}` : '')]);
   }
   return facts;
@@ -549,8 +549,8 @@ function fillSensor({ input, name = '', unit, kind, calibratedOn, ...numbers }) 
   }));
 }
 
-// Measured on files of a board: a row has about 10 bytes, and each input up to 2 more.
-const rowSize = (inputs, digital) => 10 + 2 * inputs + (digital ? 4 : 0);
+// Measured on files of a board: a row has about 10 bytes, and each input up to 2 more. A finer converter needs more.
+const rowSize = (board, inputs, digital) => 10 + (board?.bytesPerValue ?? 2) * inputs + (digital ? 4 : 0);
 const chosen = () => [...document.querySelectorAll('#inputs input:checked')].map(i => Number(i.value));
 
 function renderEstimate() {
@@ -559,7 +559,7 @@ function renderEstimate() {
     $('estimate').textContent = 'Choose at least one input.';
     return;
   }
-  const perSecond = rowSize(inputs, $('digital').checked) * Number($('rate').value);
+  const perSecond = rowSize(state?.monitor?.board, inputs, $('digital').checked) * Number($('rate').value);
   const every = Number($('every').value);
   // About 290 KB per second, measured by the firmware tests, and some seconds to stop and start.
   const withoutCard = $('target').value === 'computer';

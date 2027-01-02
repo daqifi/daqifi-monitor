@@ -9,6 +9,16 @@ using Google.Protobuf;
 
 namespace Daqifi.Monitor.Simulation;
 
+/// <summary>What a simulated board says about itself. The usual one is a Nyquist 1.</summary>
+/// <param name="Lowest">The voltage at the lowest number of the converter.</param>
+/// <param name="Highest">The voltage just above its highest number.</param>
+/// <param name="FullScale">The number that the board gives as its resolution. It stands for <paramref name="Range"/>.</param>
+/// <param name="Range">What the board gives as its range, which is the whole span for <paramref name="FullScale"/> counts.</param>
+public sealed record SimulatedModel(string Name, int Analog, int Digital, double Lowest, double Highest, uint FullScale, float Range)
+{
+    public static SimulatedModel Nyquist1 { get; } = new("Nq1", 16, 16, 0, 5, 4096, 5);
+}
+
 /// <summary>
 /// A board on this computer, for the tests and for a look at the monitor without hardware. It follows the rules
 /// of firmware 3.10.0: one client at a time, and only questions about the state while it records.
@@ -78,6 +88,9 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     public int Port { get; }
 
     public bool Streaming { get; private set; }
+
+    /// <summary>Choose it before a program connects.</summary>
+    public SimulatedModel Model { get; init; } = SimulatedModel.Nyquist1;
 
     /// <summary>What a test puts on an analog input at a time. Null: the usual wave.</summary>
     public Func<int, DateTimeOffset, double?> Volts { get; set; } = (_, _) => null;
@@ -585,7 +598,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             case "SYST:ECHO":
                 return "";
             case "*IDN?":
-                return string.Create(CultureInfo.InvariantCulture, $"DAQiFi,Nq1,{SerialNumber:X16},01-02\r\n");
+                return string.Create(CultureInfo.InvariantCulture, $"DAQiFi,{Model.Name},{SerialNumber:X16},01-02\r\n");
             case "SYST:ERR?":
                 return (_errors.TryDequeue(out var error) ? error : "0,\"No error\"") + "\r\n";
             case "SYST:POW:STAT?":
@@ -681,17 +694,17 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     }
 
     /// <summary>
-    /// The 16 inputs, and then 32 voltages of the board itself. An input that is off gives 0. In standby the board measures none,
+    /// The inputs, and then 32 voltages of the board itself. An input that is off gives 0. In standby the board measures none,
     /// and gives the SCPI number for that.
     /// </summary>
     private string Voltages()
     {
         var seconds = (_time.GetUtcNow() - _bootedAt).TotalSeconds;
-        var inputs = Enumerable.Range(0, 16).Select(i => (_mask >> i & 1) == 0 ? "0.0000"
+        var inputs = Enumerable.Range(0, Model.Analog).Select(i => (_mask >> i & 1) == 0 ? "0.0000"
             : _isInStandby || i == InputWithoutValue ? "9.91E+37"
             : (_justOn >> i & 1) != 0 && Environment.TickCount64 - _switchedAt < OldValueMs ? "-5.0000"
-            : GivesMillivolts ? string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5000L / 4096}")
-            : string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5 / 4096.0:0.0000}"));
+            : GivesMillivolts ? string.Create(CultureInfo.InvariantCulture, $"{(long)(Signal(i, seconds) * 1000.0 * Model.Range / Model.FullScale)}")
+            : string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * (double)Model.Range / Model.FullScale:0.0000}"));
         return string.Join(',', inputs.Concat(Enumerable.Repeat("3.3000", 32))) + "\r\n";
     }
 
@@ -914,16 +927,16 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     private byte[] Record(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
     {
         using var file = new MemoryStream();
-        var enabled = new byte[2];
-        BinaryPrimitives.WriteUInt16LittleEndian(enabled, (ushort)mask);
+        var enabled = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(enabled, mask);
         new DaqifiOutMessage
         {
             TimestampFreq = TimestampHz,
-            AnalogInPortNum = 16,
-            DigitalPortNum = 16,
-            AnalogInRes = 4096,
-            AnalogInPortEnabled = ByteString.CopyFrom(enabled),
-            DevicePn = "Nq1",
+            AnalogInPortNum = (uint)Model.Analog,
+            DigitalPortNum = (uint)Model.Digital,
+            AnalogInRes = Model.FullScale,
+            AnalogInPortEnabled = ByteString.CopyFrom(enabled, 0, (Model.Analog + 7) / 8),
+            DevicePn = Model.Name,
             DeviceFwRev = "3.10.0",
         }.WriteDelimitedTo(file);
         file.Write(Samples(startedAt, first, end, mask, rate, digital));
@@ -932,7 +945,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
 
     private byte[] Samples(DateTimeOffset startedAt, long first, long end, uint mask, int rate, bool digital)
     {
-        var channels = Enumerable.Range(0, 16).Where(c => (mask >> c & 1) == 1).ToArray();
+        var channels = Enumerable.Range(0, Model.Analog).Where(c => (mask >> c & 1) == 1).ToArray();
         using var file = new MemoryStream();
         var ticks = TimestampHz / (uint)rate;
         for (var row = first; row < end; row++)
@@ -943,7 +956,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             message.AnalogInData.AddRange(channels.Select(c => Signal(c, at)));
             if (digital)
             {
-                message.DigitalData = ByteString.CopyFrom((byte)((long)at % 2), 0);
+                message.DigitalData = ByteString.CopyFrom(DigitalAt(at));
             }
 
             message.WriteDelimitedTo(file);
@@ -952,13 +965,23 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
         return file.ToArray();
     }
 
-    /// <summary>A slow wave with a little noise, another one for each input. In counts of a 12-bit converter.</summary>
+    /// <summary>A slow wave with a little noise, another one for each input. In counts of the converter.</summary>
     private int Signal(int channel, double seconds)
     {
         var volts = Volts(channel, DateTimeOffset.UnixEpoch.AddSeconds(seconds)) ?? 1.5 + channel % 4 * 0.6
                     + 0.9 * Math.Sin(2 * Math.PI * seconds / (600 + 170 * channel))
                     + 0.04 * Math.Sin(seconds * 13.7 + channel);
-        return (int)Math.Clamp(volts / 5 * 4096, 0, 4095);
+        var perVolt = Model.FullScale / (double)Model.Range;
+        return (int)Math.Clamp(volts * perVolt, Model.Lowest * perVolt, (Model.Highest * perVolt) - 1);
+    }
+
+    /// <summary>The first and the last input change each second. Two bytes, or four with more than 16 inputs.</summary>
+    private byte[] DigitalAt(double seconds)
+    {
+        var bytes = new byte[4];
+        var last = Model.Digital > 16 ? 1u << (Model.Digital - 1) : 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (long)seconds % 2 == 0 ? 0 : 1 | last);
+        return bytes[..(Model.Digital > 16 ? 4 : 2)];
     }
 
     private DaqifiOutMessage State()
@@ -969,10 +992,10 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             TempStatus = 31,
             PwrStatus = 1,
             TimestampFreq = TimestampHz,
-            AnalogInPortNum = 16,
-            AnalogInRes = 4096,
-            DigitalPortNum = 16,
-            DevicePn = "Nq1",
+            AnalogInPortNum = (uint)Model.Analog,
+            AnalogInRes = Model.FullScale,
+            DigitalPortNum = (uint)Model.Digital,
+            DevicePn = Model.Name,
             DeviceFwRev = "3.10.0",
             DeviceSn = SerialNumber,
         };
@@ -985,10 +1008,10 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             state.MsgTimeStamp = unchecked((uint)((long)((_startedAt - _bootedAt).TotalSeconds * TimestampHz) + (samples * perSample) + (samples * 997 % 420)));
         }
 
-        state.AnalogInPortRange.AddRange(Enumerable.Repeat(5f, 16));
-        state.AnalogInIntScaleM.AddRange(Enumerable.Repeat(1f, 16));
-        state.AnalogInCalM.AddRange(Enumerable.Repeat(1f, 16));
-        state.AnalogInCalB.AddRange(Enumerable.Repeat(0f, 16));
+        state.AnalogInPortRange.AddRange(Enumerable.Repeat(Model.Range, Model.Analog));
+        state.AnalogInIntScaleM.AddRange(Enumerable.Repeat(1f, Model.Analog));
+        state.AnalogInCalM.AddRange(Enumerable.Repeat(1f, Model.Analog));
+        state.AnalogInCalB.AddRange(Enumerable.Repeat(0f, Model.Analog));
         return state;
     }
 

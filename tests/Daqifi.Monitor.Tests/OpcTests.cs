@@ -322,6 +322,20 @@ public sealed class OpcTests : IAsyncLifetime
         Assert.Contains(rows, r => IsNear(r[2], second));
     }
 
+    [Fact(DisplayName = "INV-198, INV-147: A board has a node for each of its inputs, and for no more")]
+    public async Task A_board_has_a_node_for_each_of_its_inputs()
+    {
+        await using var large = new SimulatedBoard { SerialNumber = 99, Model = OtherBoardsTests.Many };
+        var station = await Fleet.AddAsync("127.0.0.1", large.Port, "Large", default);
+        await station.Engine.StartAsync(Plan() with { WithoutCard = true, Channels = [31], Digital = true }, default);
+        await using var session = await ConnectAsync(await TurnOnAsync());
+
+        await EventuallyAsync(async () => StatusCode.IsGood((await ReadAsync(session, station.Id + ".AI31")).StatusCode));
+        Assert.True(StatusCode.IsGood((await ReadAsync(session, station.Id + ".DIO31")).StatusCode));
+        Assert.Equal(StatusCodes.BadNodeIdUnknown, (await ReadAsync(session, station.Id + ".AI32")).StatusCode);
+        Assert.Equal(StatusCodes.BadNodeIdUnknown, (await ReadAsync(session, "1.AI16")).StatusCode);
+    }
+
     [Fact(DisplayName = "INV-149, INV-160: A sensor has a node with its name and unit, which keeps its address after a change")]
     public async Task A_sensor_has_a_node_with_its_name_and_unit()
     {

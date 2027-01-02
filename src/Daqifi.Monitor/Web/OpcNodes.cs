@@ -15,8 +15,8 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
 {
     public const string Namespace = "https://github.com/daqifi/daqifi-monitor";
 
-    private const int AllAnalog = 16;
-    private const int AllDigital = 16;
+    /// <summary>A board has these from the start, also before the monitor reached it, so that a program finds them after a restart.</summary>
+    private const int UsualInputs = 16;
     private const string UnitNamespace = "http://www.opcfoundation.org/UA/units/un/cefact";
 
     private readonly Dictionary<int, BoardNode> _boards = [];
@@ -61,6 +61,14 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
                     board.Show(station, SystemContext);
                     await AddNodeAsync(SystemContext, _root.NodeId, board.Root, ct);
                     _boards[station.Id] = board;
+                }
+
+                if (station.Engine.View().Board is { } known)
+                {
+                    foreach (var node in board.AddInputs(known.AnalogChannels, known.Configuration.DigitalPortCount).ToList())
+                    {
+                        await AddNodeAsync(SystemContext, board.Root.NodeId, node, ct);
+                    }
                 }
 
                 await TakeSensorsAsync(board, station.Engine.View().SensorsInUse, ct);
@@ -131,18 +139,32 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
             Add("LastCollection", "When a file last came from the board.", DataTypeIds.UtcTime);
             Add("NextCollection", "When the monitor collects the file that is recorded now.", DataTypeIds.UtcTime);
             Add("Trouble", "What the owner was told and is not over. Empty if there is nothing.", DataTypeIds.String);
-            for (var i = 0; i < AllAnalog; i++)
+            foreach (var node in AddInputs(UsualInputs, UsualInputs))
             {
-                Add(Analog(i), "The last voltage of this input, while the samples come straight to the computer.", DataTypeIds.Double, ("V", "volt", 5655636));
-            }
-
-            for (var i = 0; i < AllDigital; i++)
-            {
-                Add(Digital(i), "The last state of this input, while the samples come straight to the computer.", DataTypeIds.Boolean);
+                Root.AddChild(node);
             }
         }
 
         public BaseObjectState Root { get; }
+
+        private int _analog;
+        private int _digital;
+
+        /// <summary>Makes the nodes that are missing for a board with so many inputs. Those that are there stay.</summary>
+        public IEnumerable<BaseDataVariableState> AddInputs(int analog, int digital)
+        {
+            for (; _analog < analog; _analog++)
+            {
+                yield return Make(
+                    Analog(_analog), "The last voltage of this input, while the samples come straight to the computer.", DataTypeIds.Double, ("V", "volt", 5655636));
+            }
+
+            for (; _digital < digital; _digital++)
+            {
+                yield return Make(
+                    Digital(_digital), "The last state of this input, while the samples come straight to the computer.", DataTypeIds.Boolean, null);
+            }
+        }
 
         /// <summary>The inputs with a node for their sensor.</summary>
         public HashSet<int> Sensors { get; } = [];
@@ -200,7 +222,7 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
             Set("LastCollection", TimeOf(news.LastCollection), why);
             Set("NextCollection", TimeOf(news.NextCollection), why);
             Set("Trouble", news.Trouble ?? "", why);
-            for (var i = 0; i < AllAnalog; i++)
+            for (var i = 0; i < _analog; i++)
             {
                 Set(Analog(i), view.Values?.Volts.TryGetValue(i, out var volts) == true && double.IsFinite(volts) ? volts : default(Variant), why);
             }
@@ -211,7 +233,7 @@ internal sealed class OpcNodes(IServerInternal server, ApplicationConfiguration 
                 Set(SensorOn(input), value is { } number ? number : default(Variant), why);
             }
 
-            for (var i = 0; i < AllDigital; i++)
+            for (var i = 0; i < _digital; i++)
             {
                 Set(Digital(i), view.Values?.Digital is { } digital && i < digital.Count ? digital[i] : default(Variant), why);
             }

@@ -7,8 +7,9 @@ namespace Daqifi.Monitor.Web;
 /// <summary>Describes a board for Home Assistant, which then shows it without any setup of its own.</summary>
 internal static class HomeAssistant
 {
-    private const int AllAnalog = 16;
-    private const int AllDigital = 16;
+    /// <summary>A board has at most so many. One that had more inputs before can be at the same address, so the others are taken out.</summary>
+    private const int AllAnalog = 32;
+    private const int AllDigital = 32;
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 

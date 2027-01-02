@@ -18,6 +18,7 @@ The owner chooses the board that the monitor looks after. The board is on a USB 
 - INV-004 — Refuse another board while a recording runs.
 - INV-103 — If the settings can't be written, close the connection to the board all the same. Write them again at the next look.
 - INV-182 — When a Mac says "No route to host", also name its setting for the local network. Say what to check, and no cause: the error is the same when nobody has the address.
+- INV-198 — Take the number of inputs, their ranges and the resolution from the board itself, for up to 32 analog and 32 digital inputs. Show, record and pass on each of them with its own voltage. Keep no list of boards.
 
 ## Scenarios
 
@@ -26,6 +27,7 @@ The owner chooses the board that the monitor looks after. The board is on a USB 
 | No board is chosen | The owner gives the address of a board | Show the board, its battery and the free space of its card. |
 | Nothing answers at the address | The owner connects | Say that no board answers there. Keep the board that was chosen before. |
 | The Mac blocks the local network for the monitor | The owner connects, or a look comes | Say that no board answers there, and where the setting is. |
+| A board with 32 analog inputs from -10 to 10 V | The owner records all of them | Each input has its own voltage on the page, in the file, in the report and in other programs. |
 | A recording runs | The owner gives another address | Refuse. Say that the recording must be stopped first. |
 
 ## One client at a time

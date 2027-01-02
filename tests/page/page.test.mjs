@@ -183,6 +183,15 @@ test('INV-018: the form says how much a day needs and how long a collection paus
   assert.doesNotMatch(await estimate.textContent(), /pauses/);
 });
 
+test('INV-018, INV-198: a converter with more bits needs more for a day', async () => {
+  await change(m => Object.assign(m.board, { analogChannels: 32, bytesPerValue: 4 }));
+  await page.goto(address);
+  await page.locator('#inputs input[value="31"]').waitFor({ state: 'attached' });
+  for (let i = 1; i < 32; i++) await page.locator(`#inputs input[value="${i}"]`).check({ force: true });
+  await page.locator('#rate').selectOption('1000');
+  assert.match(await page.locator('#estimate').textContent(), /11\.9 GB per day/);
+});
+
 test('INV-124: to go on after a restart is off until the owner chooses it, and the page names the risk', async () => {
   const plans = [];
   await page.route('**/api/start', route => {

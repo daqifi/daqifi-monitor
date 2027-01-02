@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Monitor.Boards;
 using Google.Protobuf;
@@ -277,15 +278,17 @@ public sealed class LiveRecording
     /// <summary>What the board writes at the start of a file on its card. Without the serial number.</summary>
     private static DaqifiOutMessage HeaderOf(RecordingRequest request, BoardStatus board)
     {
-        var mask = request.Channels.Aggregate(0, (sum, channel) => sum | (1 << channel));
+        var mask = request.Channels.Aggregate(0u, (sum, channel) => sum | (1u << channel));
         var c = board.Configuration;
+        var enabled = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(enabled, mask);
         return new DaqifiOutMessage
         {
             TimestampFreq = c.TimestampFrequencyHz,
             AnalogInPortNum = (uint)c.AnalogPortCount,
             DigitalPortNum = (uint)c.DigitalPortCount,
             AnalogInRes = c.FullScaleCount,
-            AnalogInPortEnabled = ByteString.CopyFrom((byte)mask, (byte)(mask >> 8)),
+            AnalogInPortEnabled = ByteString.CopyFrom(enabled, 0, Math.Clamp((c.AnalogPortCount + 7) / 8, 2, 4)),
             DevicePn = board.Model,
             DeviceFwRev = board.Firmware,
         };
