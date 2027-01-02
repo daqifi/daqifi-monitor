@@ -63,14 +63,15 @@ public sealed class WebAppTests : IAsyncLifetime
         Directory.Delete(_folder, recursive: true);
     }
 
-    [Fact(DisplayName = "INV-044, INV-045: The setup keeps hashes only and refuses a short password")]
-    public void The_setup_keeps_hashes_only_and_refuses_a_short_password()
+    [Fact(DisplayName = "INV-044, INV-045: The setup keeps hashes only and refuses a password that is too short or too long")]
+    public void The_setup_keeps_hashes_only_and_refuses_a_password_that_is_too_short_or_too_long()
     {
         var saved = File.ReadAllText(Path.Combine(_folder, "web-settings.json"));
 
         Assert.DoesNotContain(Password, saved);
         Assert.DoesNotContain(_key, saved);
         Assert.Throws<MonitorException>(() => WebSettings.Create("elevenchars", null));
+        Assert.Throws<MonitorException>(() => WebSettings.Create(new string('a', 1_001), null));
     }
 
     [Theory(DisplayName = "INV-046: The key goes only over HTTPS or to the same computer")]
@@ -350,6 +351,55 @@ public sealed class WebAppTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await LogInAsync(Password)).StatusCode);
         _setup.Time.Pass(TimeSpan.FromDays(30));
         Assert.Equal(HttpStatusCode.Unauthorized, (await _http.GetAsync("/api/state")).StatusCode);
+    }
+
+    [Theory(DisplayName = "INV-055: A login has a limit of its size")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_login_has_a_limit_of_its_size(bool isInChunks)
+    {
+        _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        using var login = new HttpRequestMessage(HttpMethod.Post, "/api/login")
+        {
+            Content = JsonContent.Create(new { Password = new string('a', 100_000) }),
+            Headers = { TransferEncodingChunked = isInChunks },
+        };
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await _http.SendAsync(login)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await LogInAsync(Password)).StatusCode);
+    }
+
+    [Fact(DisplayName = "INV-045, INV-055: The longest password works, whatever its characters are")]
+    public async Task The_longest_password_works()
+    {
+        var password = new string('"', WebSettings.MaxPasswordLength);
+        await StopAsync();
+        WebApp.SetUp(_options, new StringReader(password + "\n\n"), TextWriter.Null);
+        await StartAsync();
+        // It has another port now.
+        using var http = new HttpClient { BaseAddress = new Uri(_app.Urls.First()), DefaultRequestHeaders = { { MonitorApp.RequestHeader, "1" } } };
+        Assert.Equal(HttpStatusCode.OK, (await http.PostAsJsonAsync("/api/login", new LoginForm(password))).StatusCode);
+    }
+
+    [Fact(DisplayName = "INV-050: A long report and a long recording come to the server")]
+    public async Task A_long_report_and_a_long_recording_come_to_the_server()
+    {
+        using var key = new HttpClient { BaseAddress = new Uri(_app.Urls.First()), DefaultRequestHeaders = { { "Authorization", $"Bearer {_key}" } } };
+        var offered = Enumerable.Range(0, 2_000).Select(i => new OfferedRecording($"log_{i:D8}.bin", 1, "00000000")).ToList();
+        var answer = await key.PostAsJsonAsync("/link/report", new WebReport(_setup.Engine.View(), offered));
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        Assert.Equal(2_000, (await answer.Content.ReadFromJsonAsync<WebWishes>())!.Missing.Count);
+
+        var content = new byte[200_000];
+        var crc = System.IO.Hashing.Crc32.HashToUInt32(content).ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
+        var info = new RecordingInfo { Name = "long.bin", CardPath = "long.bin", Size = content.Length, Crc32 = crc };
+        using var put = new HttpRequestMessage(HttpMethod.Put, "/link/recordings/long.bin")
+        {
+            Content = new ByteArrayContent(content),
+            Headers = { { WebSender.InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(info, JsonSerializerOptions.Web)) } },
+        };
+        Assert.Equal(HttpStatusCode.OK, (await key.SendAsync(put)).StatusCode);
+        Assert.Equal(content.Length, new FileInfo(Library.PathOf("long.bin")).Length);
     }
 
     [Theory(DisplayName = "INV-058: The web version refuses to control the board")]

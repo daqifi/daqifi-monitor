@@ -14,7 +14,7 @@ The web version is the same program on a server. The monitor beside the board se
 ## Invariants
 
 - INV-044 — Store the password and the key only as hashes. Show the key once, at the setup.
-- INV-045 — Refuse a password of fewer than 12 characters.
+- INV-045 — Refuse a password of fewer than 12 or more than 1,000 characters.
 - INV-046 — The monitor sends its key only over HTTPS, or to its own computer.
 
 ## Scenarios
