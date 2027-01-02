@@ -167,6 +167,74 @@ public sealed class ReportTests
         Assert.Contains("the first 100. 30 later ones", text);
     }
 
+    [Theory(DisplayName = "INV-200: A report has the limits with which the values were compared, and from when to when")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_report_has_the_limits(bool withoutCard)
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(_oven);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, Low = 10, High = 200, AfterSeconds = 60 });
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = withoutCard }, default);
+        await setup.PassMinutesAsync(130);
+        await setup.Engine.StopAsync(default);
+        await setup.PassMinutesAsync(3);
+        var summary = await SummaryAsync(setup);
+        Assert.True(summary.Files.Count > 1);
+        Assert.All(summary.Files, f => Assert.Single(f.Info.Watched));
+
+        var (limits, from, to) = Assert.Single(WatchedTime.Of(summary.Files));
+        Assert.Equal((5, 10d, 200d, 60), (limits.Input, limits.Low, limits.High, limits.AfterSeconds));
+        Assert.Equal(summary.From!.Value, from, TimeSpan.FromSeconds(0.15));
+        Assert.Equal(summary.To!.Value, to, TimeSpan.FromSeconds(0.15));
+        Assert.Contains("below 10 °C or above 200 °C for 60 seconds", TextOf(setup, summary).Replace('\n', ' '));
+
+        // In a chosen time, the limits are those of that time.
+        var half = await SummaryAsync(setup, new ReportScope(null, _start.AddMinutes(30), _start.AddMinutes(90)));
+        (_, from, to) = Assert.Single(WatchedTime.Of(half.Files));
+        AssertTimes(from, to, half);
+    }
+
+    [Fact(DisplayName = "INV-200: A limit that the owner changes, turns off or sets later is in the report only for the samples that were compared with it")]
+    public async Task A_changed_limit_has_two_times()
+    {
+        await using var setup = new TestSetup();
+        await setup.ConnectAsync();
+        setup.Engine.SetSensor(_oven);
+        await setup.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true }, default);
+        await setup.PassMinutesAsync(10);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, High = 200 });
+        await setup.PassMinutesAsync(10);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, High = 250 });
+        await setup.PassMinutesAsync(10);
+        setup.Engine.RemoveLimit(5);
+        await setup.PassMinutesAsync(10);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, High = 250 });
+        await setup.PassMinutesAsync(10);
+        await setup.Engine.StopAsync(default);
+        await setup.PassMinutesAsync(3);
+
+        var times = WatchedTime.Of((await SummaryAsync(setup)).Files);
+
+        Assert.Equal([200d, 250d, 250d], times.Select(t => t.Limits.High!.Value));
+        Assert.Equal([10, 20, 40], times.Select(t => (int)Math.Round((t.From - _start).TotalMinutes)));
+        Assert.Equal([20, 30, 50], times.Select(t => (int)Math.Round((t.To - _start).TotalMinutes)));
+    }
+
+    [Fact(DisplayName = "INV-200: A limit that was set after the recording is not in its report")]
+    public async Task A_later_limit_is_not_in_the_report()
+    {
+        await using var setup = await RecordAsync(minutes: 10);
+        setup.Engine.SetLimit(new ValueLimit { Input = 5, High = 200 });
+        await setup.PassMinutesAsync(3);
+
+        var summary = await SummaryAsync(setup);
+
+        Assert.Empty(WatchedTime.Of(summary.Files));
+        Assert.Contains("do not say that the monitor compared", TextOf(setup, summary).Replace('\n', ' '));
+    }
+
     [Fact(DisplayName = "INV-172: A report is about the time that the owner chose, to the sample, or about one file")]
     public async Task A_report_is_about_the_chosen_time()
     {

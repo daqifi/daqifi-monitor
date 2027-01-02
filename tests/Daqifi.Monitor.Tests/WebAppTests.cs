@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Web;
@@ -156,6 +157,23 @@ public sealed class WebAppTests : IAsyncLifetime
         public int Count => throw new NotSupportedException();
         public IEnumerator<OfferedRecording> GetEnumerator() => items.GetEnumerator();
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Theory(DisplayName = "INV-200, INV-050: The server gets the limits of a recording, and a file with too many of them comes without")]
+    [InlineData(32, true)]
+    [InlineData(5_000, false)]
+    public async Task The_server_gets_the_limits_of_a_recording(int count, bool comes)
+    {
+        await RecordAsync();
+        var random = new Random(1);
+        var limits = Enumerable.Range(0, count).Select(i => new WatchedTime(i % 16, $"Печь {i % 16}", "°C", random.Next(100), 200.5, 60, TimeSpan.FromSeconds(i), TimeSpan.FromSeconds(i + 0.95))).ToList();
+        _setup.Library.SetWatched(_setup.Library.List()[0], limits);
+        var sender = Sender();
+
+        await sender.SendAsync(Assert.Single(await sender.ReportAsync(default)), default);
+
+        Assert.Equal(comes ? limits : [], Assert.Single(Library.List()).Watched);
+        Assert.Empty(await sender.ReportAsync(default));
     }
 
     [Theory(DisplayName = "INV-051, INV-053: A file that is damaged or has a bad name leaves nothing behind")]

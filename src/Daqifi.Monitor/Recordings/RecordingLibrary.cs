@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
 
 namespace Daqifi.Monitor.Recordings;
@@ -58,6 +59,9 @@ public sealed record RecordingInfo
 
     /// <summary>The sensors on its inputs, as they were at the start of the file.</summary>
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
+
+    /// <summary>With which limits the monitor has compared it, and when. Empty: with none, or nobody knows, for example in a file of an older version.</summary>
+    public IReadOnlyList<WatchedTime> Watched { get; init; } = [];
 
     /// <summary>The board that made it. Null: another program started the file, or an older version brought it.</summary>
     public RecordedBy? Board { get; init; }
@@ -448,7 +452,7 @@ public sealed partial class RecordingLibrary
     /// Makes a recording of the samples that came. It can be tried again after the disk took no file: the info has its place
     /// first, and the samples move last.
     /// </summary>
-    public RecordingInfo? FinishLive(string name, string? fault, DateTimeOffset? firstSampleAt = null)
+    public RecordingInfo? FinishLive(string name, string? fault, DateTimeOffset? firstSampleAt = null, IReadOnlyList<WatchedTime>? watched = null)
     {
         var live = PathOf(name) + LiveEnd;
         if (!File.Exists(live) && File.Exists(PathOf(name)))
@@ -486,6 +490,7 @@ public sealed partial class RecordingLibrary
             Crc32 = crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture),
             FirstSampleAt = firstSampleAt?.ToOffset(info.StartedAt?.Offset ?? TimeSpan.Zero),
             Faults = fault is null ? info.Faults : [.. info.Faults, fault],
+            Watched = watched ?? [],
         };
         lock (_pairs)
         {
@@ -722,14 +727,19 @@ public sealed partial class RecordingLibrary
         }
     }
 
+    /// <summary>Keeps with which limits the samples of this file were compared.</summary>
+    public void SetWatched(RecordingInfo info, IReadOnlyList<WatchedTime> watched) => Update(info, now => now with { Watched = watched });
+
+    private void SetHealth(RecordingInfo info, RecordingHealth? health) => Update(info, now => now with { Health = health });
+
     /// <summary>Nothing happens if another recording has the name by now.</summary>
-    private void SetHealth(RecordingInfo info, RecordingHealth? health)
+    private void Update(RecordingInfo info, Func<RecordingInfo, RecordingInfo> change)
     {
         lock (_pairs)
         {
             if (Find(info.Name) is { } now && now.IsSameFileAs(info))
             {
-                SaveInfo(now with { Health = health });
+                SaveInfo(change(now));
             }
         }
     }

@@ -15,7 +15,7 @@ The web version has the button too.
 | At the top | The time, the rate, the number of samples, the board with its serial number and firmware, and if anything is missing |
 | Inputs | The lowest, highest and mean value of each input, with the [setup of its sensor](sensors.md) and the day of its calibration |
 | Values over time | A chart of each input. It keeps the lowest and highest value of each moment, so a short peak stays visible. |
-| Alarms | Each time at which a sensor was outside its [limits](sensors.md#alarms), with the farthest value, and who confirmed it |
+| Alarms | Each time at which a sensor was outside its [limits](sensors.md#alarms), with the farthest value, and who confirmed it. Before that, the limits with which the monitor compared the values, and from when to when |
 | Time without samples | When samples are missing, and if the board lost them or the time lies between two files. The 20 longest are listed. |
 | Files | The SHA-256 checksum of each original file |
 | Review | Lines for a name, a signature and a date |
@@ -41,4 +41,4 @@ The same checksum means the same file. The monitor also compares each file with 
 - Digital inputs are recorded and not in the report. The CSV table has them.
 - Names in Latin, Greek and Cyrillic letters are shown. Other letters, such as Chinese, appear as boxes.
 - The times come from the clock of the computer at the start of the recording, and from the clock of the board after that. The report writes the time zone of the computer that made it.
-- Recordings from before this version do not name their board.
+- Recordings from before this version do not name their board or their limits. If the computer stopped during a recording without the card, that file names no limits either.

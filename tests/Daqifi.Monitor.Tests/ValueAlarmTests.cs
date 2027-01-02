@@ -57,7 +57,7 @@ public sealed class ValueAlarmTests
         {
             for (var i = 0; i < seconds * 10; i++)
             {
-                _watch.Take(Time.GetUtcNow(), volts(i / 10.0), Sensor, Limit);
+                _watch.Take(Time.GetUtcNow(), volts(i / 10.0), Sensor, Limit, new WatchedTimes());
                 Time.Skip(TimeSpan.FromMilliseconds(100));
             }
         }

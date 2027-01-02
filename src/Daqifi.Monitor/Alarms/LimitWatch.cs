@@ -17,13 +17,15 @@ internal sealed class LimitWatch(AlarmBook book)
     private readonly Dictionary<int, Input> _inputs = [];
 
     /// <summary>The samples of an input have to come in the order of their times.</summary>
-    public void Take(DateTimeOffset at, double volts, Sensor sensor, ValueLimit limit)
+    /// <param name="times">Of the file to which the sample belongs.</param>
+    public void Take(DateTimeOffset at, double volts, Sensor sensor, ValueLimit limit, WatchedTimes times)
     {
         if (at < limit.Since)
         {
             return;
         }
 
+        times.Add(at, sensor, limit);
         if (!_inputs.TryGetValue(sensor.Input, out var input))
         {
             _inputs[sensor.Input] = input = new Input();

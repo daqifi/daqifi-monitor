@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
+using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Recordings;
 
 namespace Daqifi.Monitor.Web;
@@ -17,6 +19,14 @@ public sealed class WebSender(
 {
     /// <summary>The info of a recording, as base64 of its JSON.</summary>
     public const string InfoHeader = "X-DAQiFi-Recording";
+
+    /// <summary>
+    /// The limits of a recording have a header of their own, packed: an older server does not know it, and some servers refuse a
+    /// header of more than 8 KB. So a file with hundreds of changed limits goes without them, and its report there says that it names none.
+    /// </summary>
+    public const string LimitsHeader = "X-DAQiFi-Limits";
+
+    private const int MostLimits = 4000;
 
     // The newest list of what is missing replaces an older one.
     private readonly Channel<(long AskedAt, IReadOnlyList<string> Names)> _missing =
@@ -69,7 +79,12 @@ public sealed class WebSender(
         limit.CancelAfter(GiveUpAfter);
         await using var file = new WatchedFile(library.PathOf(info.Name), () => limit.CancelAfter(GiveUpAfter));
         using var request = NewRequest(HttpMethod.Put, $"link/recordings/{Uri.EscapeDataString(info.Name)}");
-        request.Headers.Add(InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(info, JsonSerializerOptions.Web)));
+        request.Headers.Add(InfoHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(info with { Watched = [] }, JsonSerializerOptions.Web)));
+        if (info.Watched.Count > 0 && Pack(info.Watched) is { Length: <= MostLimits } limits)
+        {
+            request.Headers.Add(LimitsHeader, limits);
+        }
+
         request.Content = new StreamContent(file);
         using var answer = await http.SendAsync(request, limit.Token);
         answer.EnsureSuccessStatusCode();
@@ -130,6 +145,33 @@ public sealed class WebSender(
 
             _wasRefused = true;
         }
+    }
+
+    private static string Pack(IReadOnlyList<WatchedTime> limits)
+    {
+        using var packed = new MemoryStream();
+        using (var gzip = new GZipStream(packed, CompressionLevel.Optimal))
+        {
+            JsonSerializer.Serialize(gzip, limits, JsonSerializerOptions.Web);
+        }
+
+        return Convert.ToBase64String(packed.ToArray());
+    }
+
+    /// <exception cref="InvalidDataException">It is not what <see cref="Pack"/> makes, or it is much too long.</exception>
+    public static IReadOnlyList<WatchedTime> Unpack(string limits)
+    {
+        if (limits.Length == 0)
+        {
+            return [];
+        }
+
+        // A short text can unpack to a very long one.
+        var json = new byte[1 << 20];
+        using var gzip = new GZipStream(new MemoryStream(Convert.FromBase64String(limits)), CompressionMode.Decompress);
+        var count = gzip.ReadAtLeast(json, json.Length, throwOnEndOfStream: false);
+        return count < json.Length ? JsonSerializer.Deserialize<List<WatchedTime>>(json.AsSpan(0, count), JsonSerializerOptions.Web) ?? []
+            : throw new InvalidDataException("The limits of this recording are too long.");
     }
 
     private HttpRequestMessage NewRequest(HttpMethod method, string path) =>
