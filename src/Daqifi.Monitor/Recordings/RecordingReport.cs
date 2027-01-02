@@ -234,7 +234,11 @@ public sealed class RecordingReport
             : "The list of the monitor has no alarm from this time. It has alarms only from times in which a limit was set.", _alarms.Alarms.Count > 0 ? _small : _text, _alarms.Alarms.Count > 0 ? _quiet : _ink);
         if (_alarms.AsOf is { } asOf)
         {
-            Write($"The list is a copy on this server. The last report of the monitor came at {At(asOf)}.", _small, _quiet);
+            Write($"The list is a copy on this server, as the monitor had it at {At(asOf)}.", _small, _quiet);
+            if (_alarms.IsOld)
+            {
+                Write("The monitor has reported since then, but its newest list is not here yet. Later alarms and confirmations can be missing. A report in a few minutes will have them.", _text, _alert);
+            }
         }
 
         if (_alarms.Unread > 0)

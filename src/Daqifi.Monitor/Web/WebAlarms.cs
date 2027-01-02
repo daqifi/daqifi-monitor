@@ -16,6 +16,9 @@ public sealed record SentAlarms(
 /// <summary>What the server has of the list.</summary>
 public sealed record KeptAlarms(string Mark, IReadOnlyList<ValueAlarm> Alarms, DateTimeOffset? MissingUntil, IReadOnlyList<string> Unread)
 {
+    /// <summary>When the server got it. The monitor can have said later that it is still the same.</summary>
+    public DateTimeOffset TakenAt { get; init; }
+
     /// <summary>The list after these changes. Null: they belong to another list, so the server needs all of it.</summary>
     public static KeptAlarms? From(KeptAlarms? before, SentAlarms sent)
     {
@@ -48,10 +51,13 @@ internal sealed class AlarmsToSend
     private KeptAlarms? _onItsWay;
     private bool _isTaken;
 
+    /// <summary>Of the list that the server has, if it is still the same here. Null: it gets changes, or nobody knows what it has.</summary>
+    public string? SameMark { get; private set; }
+
     /// <summary>Null: the server has all, or it is an older one that does not take them.</summary>
     public SentAlarms? Next(IReadOnlyList<ValueAlarm> alarms, DateTimeOffset? missingUntil, IReadOnlyList<string> unread)
     {
-        _onItsWay = null;
+        (_onItsWay, SameMark) = (null, null);
         if (!_isTaken)
         {
             return null;
@@ -61,6 +67,7 @@ internal sealed class AlarmsToSend
         var changed = alarms.Where(a => !before.Remove(a.Id, out var old) || old != a).ToList();
         if (_there is { } there && changed.Count == 0 && before.Count == 0 && there.MissingUntil == missingUntil && there.Unread.SequenceEqual(unread))
         {
+            SameMark = there.Mark;
             return null;
         }
 
@@ -109,22 +116,39 @@ public sealed class WebAlarms
         }
     }
 
-    /// <returns>The mark of the list that is here now.</returns>
-    public string Take(SentAlarms? sent)
+    /// <param name="same">The mark of the list that the monitor still has without a change.</param>
+    /// <returns>The mark of the list that is here now, and whether the monitor has the same one now.</returns>
+    public (string Mark, bool IsNow) Take(SentAlarms? sent, string? same, DateTimeOffset now)
     {
         lock (_lock)
         {
             if (sent is not null && KeptAlarms.From(_kept, sent) is { } next)
             {
+                next = next with { TakenAt = now };
                 PrivateFile.Write(_path, next);
                 _kept = next;
+                return (next.Mark, true);
             }
 
-            return _kept?.Mark ?? "";
+            return (_kept?.Mark ?? "", _kept is { } kept && kept.Mark == same);
         }
     }
 
-    /// <param name="reportedAt">When the monitor sent its last report.</param>
-    public ReportAlarms? Of(RecordingSummary recording, DateTimeOffset? reportedAt) => Kept is not { } kept ? null
-        : ReportAlarms.Of(recording, kept.Alarms, kept.MissingUntil, file => kept.Unread.Contains(file.Name)) with { AsOf = reportedAt };
+    /// <summary>When the monitor had this list last, and whether it has reported since then without saying so.</summary>
+    public static (DateTimeOffset At, bool IsOld) AgeOf(KeptAlarms kept, WebState state)
+    {
+        var at = state.AlarmsSeen is { } seen && seen.Mark == kept.Mark && seen.At > kept.TakenAt ? seen.At : kept.TakenAt;
+        return (at, state.ReportedAt > at);
+    }
+
+    public ReportAlarms? Of(RecordingSummary recording, WebState state)
+    {
+        if (Kept is not { } kept)
+        {
+            return null;
+        }
+
+        var (at, isOld) = AgeOf(kept, state);
+        return ReportAlarms.Of(recording, kept.Alarms, kept.MissingUntil, file => kept.Unread.Contains(file.Name)) with { AsOf = at, IsOld = isOld };
+    }
 }

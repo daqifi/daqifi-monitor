@@ -11,6 +11,9 @@ public sealed record ReportAlarms(IReadOnlyList<ValueAlarm> Alarms, int Unread, 
     /// <summary>The list is a copy from then. Null: it is the list of this computer itself.</summary>
     public DateTimeOffset? AsOf { get; init; }
 
+    /// <summary>The monitor has reported since then, and nobody knows if its list is still the same.</summary>
+    public bool IsOld { get; init; }
+
     /// <summary>Takes the alarms of the inputs in the report, and only while its files ran: between them, another recording can have had some.</summary>
     /// <param name="missingUntil">Alarms until then can be missing in the list. Null: none is.</param>
     public static ReportAlarms Of(RecordingSummary recording, IReadOnlyList<ValueAlarm> all, DateTimeOffset? missingUntil, Func<RecordingInfo, bool> isUnread)

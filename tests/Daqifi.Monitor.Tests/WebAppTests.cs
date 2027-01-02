@@ -184,26 +184,39 @@ public sealed class WebAppTests : IAsyncLifetime
         var (sends, server) = (new AlarmsToSend(), new WebAlarms(path));
         List<ValueAlarm> list = [Alarm(0) with { Id = 1 }, Alarm(1) with { Id = 2 }];
         SentAlarms? Next() => sends.Next(list, null, []);
+        var now = _setup.Time.GetUtcNow();
+        var isNow = false;
+        string Give(SentAlarms? sent)
+        {
+            (var mark, isNow) = server.Take(sent, sends.SameMark, now);
+            return mark;
+        }
 
         // An older server does not answer with a mark, and it gets no list each minute.
         sends.Answered(null);
         Assert.Null(Next());
 
-        sends.Answered(server.Take(Next()));
-        sends.Answered(server.Take(Next()));
+        sends.Answered(Give(Next()));
+        sends.Answered(Give(Next()));
         Assert.Equal(list, server.Kept!.Alarms);
 
         // One goes and one comes, and the answer to that is lost.
         list = [list[1], Alarm(2) with { Id = 3 }];
         var sent = Next()!;
         Assert.Equal(([1L], [3L]), (sent.Gone, sent.Changed.Select(a => a.Id).ToList()), (a, b) => a.Item1.SequenceEqual(b.Item1) && a.Item2.SequenceEqual(b.Item2));
-        server.Take(sent);
+        Give(sent);
         Assert.Equal(list, server.Kept!.Alarms);
         list = [list[1]];
-        sends.Answered(server.Take(Next()));
-        Assert.Equal(2, server.Kept!.Alarms.Count);
-        sends.Answered(server.Take(Next()));
+        sends.Answered(Give(Next()));
+        Assert.Equal((2, false), (server.Kept!.Alarms.Count, isNow));
+        sends.Answered(Give(Next()));
         Assert.Equal(list, server.Kept!.Alarms);
+        Assert.True(isNow);
+
+        // Without a change, the monitor says only that it has the same list.
+        Assert.Null(Next());
+        Give(null);
+        Assert.True(isNow);
     }
 
     [Fact(DisplayName = "INV-201, INV-054: The report and the table of the web version have the alarms, and say from when the list is")]
@@ -218,15 +231,50 @@ public sealed class WebAppTests : IAsyncLifetime
         await sender.ReportAsync(default);
         var summary = await RecordingSummary.ReadAsync(Library, new ReportScope(null), default);
 
-        var alarms = Desk.ValueAlarms.Of(summary, Desk.State.ReportedAt)!;
+        var alarms = Desk.ValueAlarms.Of(summary, Desk.State)!;
         Assert.Equal("Ana Ruiz", Assert.Single(alarms.Alarms).ConfirmedBy);
-        Assert.Equal((0, false, Desk.State.ReportedAt), (alarms.Unread, alarms.IsCut, alarms.AsOf));
+        Assert.Equal((0, false, Desk.State.ReportedAt, false), (alarms.Unread, alarms.IsCut, alarms.AsOf, alarms.IsOld));
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await _http.GetAsync("/api/alarms.csv")).StatusCode);
         _http.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
         await LogInAsync(Password);
         Assert.Contains("Ana Ruiz", await _http.GetStringAsync("/api/alarms.csv"));
         Assert.Equal("application/pdf", (await _http.GetAsync("/api/report")).Content.Headers.ContentType!.MediaType);
+    }
+
+    [Fact(DisplayName = "INV-201: A list that the monitor has not confirmed keeps its old time, also after a restart of both")]
+    public async Task An_old_list_does_not_look_new()
+    {
+        await RecordAsync();
+        var file = Assert.Single(_setup.Library.List());
+        var id = _setup.Engine.Alarms.Begin(Alarm(0) with { Began = file.SamplesFrom!.Value.AddSeconds(1), Ended = file.SamplesFrom.Value.AddSeconds(2) });
+        var sender = Sender();
+        await sender.SendAsync(Assert.Single(await sender.ReportAsync(default)), default);
+        await sender.ReportAsync(default);
+        var summary = await RecordingSummary.ReadAsync(Library, new ReportScope(null), default);
+        ReportAlarms Now() => Desk.ValueAlarms.Of(summary, Desk.State)!;
+        string Text() => ReportTests.TextOf(RecordingReport.Write(summary, TimeZoneInfo.Utc, _setup.Time.GetUtcNow(), Now())).Replace('\n', ' ');
+
+        // Nothing changes, and the monitor says so.
+        _setup.Time.Skip(TimeSpan.FromMinutes(1));
+        await sender.ReportAsync(default);
+        var synced = _setup.Time.GetUtcNow();
+        Assert.Equal((synced, false), (Now().AsOf, Now().IsOld));
+        Assert.DoesNotContain("its newest list is not here yet", Text());
+
+        // Ana confirms it while both are off. The first report after that does not have the list.
+        _setup.Engine.Alarms.Confirm(id, "Ana Ruiz");
+        await StopAsync();
+        await StartAsync();
+        sender = Sender();
+        _setup.Time.Skip(TimeSpan.FromMinutes(3));
+        await sender.ReportAsync(default);
+        Assert.Equal((synced, true, null), (Now().AsOf, Now().IsOld, Assert.Single(Now().Alarms).ConfirmedBy));
+        Assert.Contains("its newest list is not here yet", Text());
+
+        _setup.Time.Skip(TimeSpan.FromMinutes(1));
+        await sender.ReportAsync(default);
+        Assert.Equal((_setup.Time.GetUtcNow(), false, "Ana Ruiz"), (Now().AsOf, Now().IsOld, Assert.Single(Now().Alarms).ConfirmedBy));
     }
 
     private ValueAlarm Alarm(int minute) => new()

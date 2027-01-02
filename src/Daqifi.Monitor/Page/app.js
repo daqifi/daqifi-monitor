@@ -448,7 +448,8 @@ function renderAlarms(m) {
   $('alarms-more').hidden = more <= 0;
   $('alarms-more').textContent = `${more.toLocaleString()} older ${more === 1 ? 'alarm waits' : 'alarms wait'} for a confirmation too. ${more === 1 ? 'It comes' : 'They come'} here when you confirm these.`;
   $('alarms-old-section').hidden = !old.length;
-  $('alarms-csv').hidden = !!state.web && !state.web.hasAlarms;
+  $('alarms-csv').hidden = !!state.web && !state.web.alarmsAt;
+  $('alarms-csv').textContent = `Save all alarms as CSV${state.web?.alarmsAt ? `, as of ${day(state.web.alarmsAt)} ${time(state.web.alarmsAt)}` : ''}`;
   $('alarms-csv').href = at('api/alarms.csv');
   list('alarms-old', old, a => [a, day(a.began)], a => {
     const item = make('li');

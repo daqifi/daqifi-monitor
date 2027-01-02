@@ -185,7 +185,7 @@ public sealed class ReportTests
         var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "same.json");
         PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, "a.bin"), Alarm(2, "b.bin"), Alarm(3, "a.bin\nb.bin"), Alarm(4, null)] });
         var book = new AlarmBook(path, setup.Time);
-        async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book, _ => false).Alarms.Select(a => a.Id).Order()];
+        async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book.All(), book.MissingUntil, _ => false).Alarms.Select(a => a.Id).Order()];
 
         var (ofA, ofB, ofC) = (await In("a.bin"), await In("b.bin"), await In("c.bin"));
         Assert.Equal([1, 3, 4], ofA);

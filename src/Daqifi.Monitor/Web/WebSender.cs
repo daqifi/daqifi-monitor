@@ -52,6 +52,8 @@ public sealed class WebSender(
         var view = engine.View();
         var list = library.Look();
         var hasList = list.Mark != _settled;
+        // After the look at the recordings: the alarms of a file that the server gets must not be missing there.
+        var alarms = _alarms.Next(engine.Alarms.All(), engine.Alarms.MissingUntil, engine.UnreadForAlarms(list.Recordings));
         var report = new WebReport(
             view with { Board = view.Board is { } board ? board with { Serial = "" } : null, CardFiles = null },
             // A recording goes there once, with what its check found. The list of a year is 1 MB, so it goes only when it changed.
@@ -59,8 +61,8 @@ public sealed class WebSender(
             fleet?.Invoke(),
             list.Mark,
             hasList,
-            // After the look at the recordings: the alarms of a file that the server gets must not be missing there.
-            _alarms.Next(engine.Alarms.All(), engine.Alarms.MissingUntil, engine.UnreadForAlarms(list.Recordings)));
+            alarms,
+            _alarms.SameMark);
         using var request = NewRequest(HttpMethod.Post, "link/report");
         request.Content = JsonContent.Create(report);
         using var answer = await http.SendAsync(request, limit.Token);
