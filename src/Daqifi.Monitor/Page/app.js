@@ -1,9 +1,10 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const opened = new Map(); // The recordings with an open picture, by name.
+const opened = new Map(); // The recordings with an open picture, by their list and name.
 let state = null;
-let showAll = false;
+const openMonths = new Set();
+let months = { of: null, all: [] }; // The recordings of each month, made again only for another list.
 let busy = 0;
 let fleet = [];
 
@@ -398,29 +399,81 @@ function list(id, items, key, build) {
   parent.replaceChildren(...items.map(build));
 }
 
+// By the clock where it was recorded, which is in the text of the time. The browser can be in another zone.
+const beganAt = r => r.startedAt ?? r.downloadedAt;
+const monthName = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const wallClock = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+// The time on that clock, if the one of the browser shows another.
+const timeThere = at => {
+  const there = new Date(`${at.slice(0, 19)}Z`);
+  const here = new Date(at);
+  return there.getTime() - Math.floor(here / 1000) * 1000 === -here.getTimezoneOffset() * 60000 ? null : `${wallClock.format(there)} where it was recorded`;
+};
+const sizeOf = recordings => recordings.reduce((sum, r) => sum + r.size, 0);
+const count = recordings => `${recordings.length.toLocaleString()} ${recordings.length === 1 ? 'recording' : 'recordings'}`;
+
 function renderRecordings() {
   const all = state.recordings;
   $('no-recordings').hidden = all.length > 0;
-  $('more').hidden = showAll || all.length <= 8;
-  list('recordings', showAll ? all : all.slice(0, 8), r => [at(r.name), r.size, day(r.startedAt ?? r.downloadedAt), r.toCheck, r.health], r => {
+  listRecordings('recordings', all.slice(0, 8));
+  $('earlier').hidden = all.length === 0;
+  if (all.length === 0) return;
+
+  $('space').textContent = `${count(all)}, ${bytes(sizeOf(all))}.${state.freeSpace == null ? '' : ` ${bytes(state.freeSpace)} free on ${state.web ? 'the server' : 'this computer'}.`}`;
+  const chosen = $('day').value;
+  const ofDay = chosen ? all.filter(r => beganAt(r).startsWith(chosen)) : [];
+  $('no-day').hidden = !chosen || ofDay.length > 0;
+  listRecordings('day-recordings', ofDay);
+
+  if (months.of !== all) {
+    const byMonth = new Map();
+    for (const r of all) {
+      const month = beganAt(r).slice(0, 7);
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month).push(r);
+    }
+    months = { of: all, all: [...byMonth].sort(([a], [b]) => a < b ? 1 : -1) };
+  }
+  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings)], ([month, recordings]) => {
+    const item = make('li');
+    const row = make('div', null, { class: 'month' });
+    const name = monthName.format(new Date(`${month}-01T00:00:00Z`));
+    const toggle = make('button', null, { type: 'button', class: 'toggle', 'aria-expanded': openMonths.has(month) });
+    toggle.append(name, make('span', `${count(recordings)}, ${bytes(sizeOf(recordings))}`, { class: 'quiet' }));
+    toggle.addEventListener('click', () => {
+      if (!openMonths.delete(month)) openMonths.add(month);
+      toggle.setAttribute('aria-expanded', openMonths.has(month));
+      renderRecordings();
+    });
+    row.append(toggle, make('a', 'Save as ZIP', { class: 'button', href: at(`api/months/${month}/zip`), download: '', 'aria-label': `Save ${name} as a ZIP` }));
+    item.append(row, make('ul', null, { id: `month-${month}`, class: 'recordings' }));
+    return item;
+  });
+  for (const [month, recordings] of months.all) listRecordings(`month-${month}`, openMonths.has(month) ? recordings : []);
+}
+
+// The same recording can be in several lists. Each one has a picture of its own.
+function listRecordings(id, recordings) {
+  list(id, recordings, r => [at(r.name), r.size, day(beganAt(r)), r.toCheck, r.health], r => {
+    const place = `${id}/${r.name}`;
     const item = make('li');
     const text = make('p');
-    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
+    text.append(make('strong', r.startedAt ? when(r.startedAt) : r.name), make('br'), make('span', [r.startedAt && timeThere(r.startedAt), r.label, bytes(r.size)].filter(Boolean).join(' · '), { class: 'quiet' }));
     const [mark, words] = health(r);
     const checked = make('span', mark, { class: `health ${r.health?.state.toLowerCase() ?? ''}` });
     text.append(make('br'), checked, words ? ` ${words}` : '');
     const path = at(`api/recordings/${encodeURIComponent(r.name)}`);
-    const view = make('button', opened.has(r.name) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(r.name) });
-    const picture = opened.get(r.name) ?? make('div', null, { class: 'picture' });
+    const view = make('button', opened.has(place) ? 'Hide' : 'View', { type: 'button', 'aria-expanded': opened.has(place) });
+    const picture = opened.get(place) ?? make('div', null, { class: 'picture' });
     view.addEventListener('click', async () => {
-      if (opened.delete(r.name)) {
+      if (opened.delete(place)) {
         picture.replaceChildren();
       } else {
-        opened.set(r.name, picture);
+        opened.set(place, picture);
         await showPicture(picture, path);
       }
-      view.textContent = opened.has(r.name) ? 'Hide' : 'View';
-      view.setAttribute('aria-expanded', opened.has(r.name));
+      view.textContent = opened.has(place) ? 'Hide' : 'View';
+      view.setAttribute('aria-expanded', opened.has(place));
     });
     const actions = make('div', null, { class: 'actions' });
     actions.append(view, make('a', 'CSV', { class: 'button', href: `${path}/csv`, download: '' }), make('a', 'Original', { class: 'button', href: path, download: '' }));
@@ -595,10 +648,7 @@ $('sensor-form').addEventListener('submit', e => {
     changing = null;
   });
 });
-$('more').addEventListener('click', () => {
-  showAll = true;
-  renderRecordings();
-});
+$('day').addEventListener('change', renderRecordings);
 $('address-form').addEventListener('submit', e => {
   e.preventDefault();
   act('address-answer', () => ask(at('api/board'), { host: $('host').value.trim() }));
@@ -760,8 +810,9 @@ function renderInflux() {
 function clearPage() {
   visit++;
   state = shown = null;
-  showAll = false;
   opened.clear();
+  openMonths.clear();
+  $('day').value = '';
   document.querySelector('main').hidden = true;
   $('start-form').reset();
   $('found').replaceChildren();

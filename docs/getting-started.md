@@ -104,15 +104,19 @@ The recordings of the first board are in the folder `recordings` there, and thos
 
 The monitor never deletes a recording. One input at 10 samples per second needs about 4 GB a year, and 8 inputs at 1,000 samples per second need about 2 GB a day. The form for a new recording shows the number for your choice. The monitor tells you when the room is enough for less than a day.
 
-To make room, move old recordings to another disk, or delete them. You don't have to stop the monitor.
+The page shows how much room the recordings of each month take, and how much is free. To make room:
 
-1. Open the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00.
-2. Move or delete all files that begin with this name, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
-3. The page shows the change within seconds.
+1. Connect another disk, and make a folder for the month there.
+2. Open the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00. So the files of that month begin with `log_202601`.
+3. Move them to the other disk, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
 
-To see a moved recording on the page again, put all its files back. Without its `.info.json`, a recording is not on the page.
+Move the files, and don't delete them because you have a ZIP of their month. "Save as ZIP" makes a copy for a backup or for somebody else. A recording that came from the board later is not in it.
 
-If you use the web version, delete a recording on this computer first and then on the server. In the other order, the monitor sends it to the server again. Files on the SD card stay as they are.
+You don't have to stop the monitor. The page shows the change within seconds.
+
+To see old recordings on the page again, put its files back into the folder, from the other disk or from a ZIP. Without its `.info.json`, a recording is not on the page.
+
+If you use the web version, take a recording away on this computer first and then on the server. In the other order, the monitor sends it to the server again. Files on the SD card stay as they are.
 
 ## Update or remove it
 

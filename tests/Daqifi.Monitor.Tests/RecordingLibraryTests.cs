@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Monitor.Recordings;
 using Google.Protobuf;
@@ -216,7 +217,132 @@ public sealed class RecordingLibraryTests
     private static string NameOf(int part) => part == 0 ? "log.bin" : $"log-{part}.bin";
 
     /// <summary>A file of samples at 10 Hz, after the message about the board that begins each file.</summary>
-    private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000)
+    [Fact(DisplayName = "INV-186, INV-184, INV-185: The ZIP of a month has its whole files, and they can go back")]
+    public async Task The_zip_of_a_month_has_its_whole_files_and_they_can_go_back()
+    {
+        await using var setup = new TestSetup();
+
+        // The last half hour of July in Denver is August in Berlin.
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2, startedAt: new DateTimeOffset(2026, 7, 1, 0, 0, 0, TimeSpan.FromHours(-6)));
+        await ReceiveAsync(setup.Library, "b.bin", [100, 200, 300], 3, startedAt: new DateTimeOffset(2026, 7, 31, 23, 30, 0, TimeSpan.FromHours(-6)));
+        await ReceiveAsync(setup.Library, "c.bin", [100], 1, startedAt: new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.FromHours(-6)));
+        await setup.Library.CheckAsync("b.bin", true, default);
+        var july = setup.Library.InMonth("2026-07");
+        Assert.Equal(["a.bin", "b.bin"], july.Select(r => r.Name));
+
+        using var bytes = new MemoryStream();
+        await setup.Library.WriteZipAsync(july, bytes, default);
+
+        var folder = Directory.CreateTempSubdirectory("monitor-zip-").FullName;
+        try
+        {
+            using (var zip = new ZipArchive(bytes, ZipArchiveMode.Read))
+            {
+                zip.ExtractToDirectory(folder);
+            }
+
+            var back = new RecordingLibrary(folder);
+            Assert.Equal(["b.bin", "a.bin"], back.List().Select(r => r.Name));
+            Assert.Equal(HealthState.Complete, back.Find("b.bin")!.Health!.State);
+            Assert.All(july, r => Assert.Equal(File.ReadAllBytes(setup.Library.PathOf(r.Name)), File.ReadAllBytes(back.PathOf(r.Name))));
+            Assert.Equal(3, (await back.GetPreviewAsync(back.Find("b.bin")!, default)).Rows);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory(DisplayName = "INV-184: A ZIP without one of its files never looks whole")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_zip_without_one_of_its_files_never_looks_whole(bool isGone)
+    {
+        await using var setup = new TestSetup();
+        await ReceiveAsync(setup.Library, "a.bin", [100, 200], 2);
+        await ReceiveAsync(setup.Library, "b.bin", [100, 200], 2);
+        var all = setup.Library.List();
+        var last = setup.Library.PathOf(all[^1].Name);
+        if (isGone)
+        {
+            File.Delete(last);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(last, (await File.ReadAllBytesAsync(last))[..^3]);
+        }
+
+        using var bytes = new MemoryStream();
+        await Assert.ThrowsAnyAsync<Exception>(() => setup.Library.WriteZipAsync(all, bytes, default));
+
+        Assert.NotEqual(0, bytes.Length);
+        Assert.Throws<InvalidDataException>(() => new ZipArchive(bytes, ZipArchiveMode.Read).Entries.Count);
+    }
+
+    [Theory(DisplayName = "INV-184: A file that changes while the ZIP is made never looks whole")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_that_changes_while_the_zip_is_made_never_looks_whole(bool isShorter)
+    {
+        await using var setup = new TestSetup();
+
+        // More than one read of it. Random bytes stay as long as they are in the ZIP.
+        var content = new byte[1_000_000];
+        new Random(1).NextBytes(content);
+        await setup.Library.ReceiveAsync(
+            new RecordingInfo { Name = "a.bin", CardPath = "a.bin", Size = content.Length, Crc32 = CrcOf(content) }, new MemoryStream(content), default);
+        using var bytes = new ChangingStream(() =>
+        {
+            using var file = new FileStream(setup.Library.PathOf("a.bin"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            if (isShorter)
+            {
+                file.SetLength(500_000);
+            }
+            else
+            {
+                file.Seek(-1, SeekOrigin.End);
+                file.WriteByte((byte)~content[^1]);
+            }
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() => setup.Library.WriteZipAsync(setup.Library.List(), bytes, default));
+
+        Assert.True(bytes.Length > 400_000);
+        Assert.Throws<InvalidDataException>(() => new ZipArchive(bytes, ZipArchiveMode.Read).Entries.Count);
+    }
+
+    /// <summary>Does something after the first bytes of the file are here.</summary>
+    private sealed class ChangingStream(Action change) : MemoryStream
+    {
+        private Action? _change = change;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            base.Write(buffer);
+            Change();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            base.Write(buffer, offset, count);
+            Change();
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            Change();
+        }
+
+        private void Change()
+        {
+            if (Length > 1_000)
+            {
+                Interlocked.Exchange(ref _change, null)?.Invoke();
+            }
+        }
+    }
+
+    private static async Task ReceiveAsync(RecordingLibrary library, string name, IEnumerable<uint> stamps, long? counted = null, uint ticksPerSecond = 1_000, DateTimeOffset? startedAt = null)
     {
         using var file = new MemoryStream();
         new DaqifiOutMessage { MsgTimeStamp = 77, TimestampFreq = ticksPerSecond, AnalogInPortNum = 16, AnalogInRes = 4096 }.WriteDelimitedTo(file);
@@ -235,7 +361,7 @@ public sealed class RecordingLibraryTests
             Crc32 = CrcOf(bytes),
             RateHz = 10,
             Counted = counted,
-            StartedAt = name.Contains('-', StringComparison.Ordinal) ? null : _start,
+            StartedAt = startedAt ?? (name.Contains('-', StringComparison.Ordinal) ? null : _start),
         };
         await library.ReceiveAsync(info, new MemoryStream(bytes), default);
     }

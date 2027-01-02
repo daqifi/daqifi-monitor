@@ -103,6 +103,7 @@ public static class WebApp
             {
                 station.Desk.State.Monitor,
                 Web = new { station.Desk.State.ReportedAt, station.Desk.IsSilent },
+                FreeSpace = station.Library.KnownFreeSpace(),
                 RecordingsMark = list.Mark,
                 Recordings = MonitorApp.HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health }),
                 Shares = station.Shares.List().Select(s => new { s.Id, s.Name, s.Until }),

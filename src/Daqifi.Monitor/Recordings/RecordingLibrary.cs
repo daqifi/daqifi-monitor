@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -29,6 +30,10 @@ public sealed record RecordingInfo
     /// <summary>The best that is known for the time of the first sample.</summary>
     [JsonIgnore]
     public DateTimeOffset? SamplesFrom => FirstSampleAt ?? StartedAt;
+
+    /// <summary>The month in which it began, by the clock where it was recorded: 2026-07.</summary>
+    [JsonIgnore]
+    public string Month => (StartedAt ?? DownloadedAt).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     /// <summary>The recording that this file is a part of, by the name of its first file. Null for a file that another program made.</summary>
     public string? Recording { get; init; }
@@ -181,6 +186,19 @@ public sealed partial class RecordingLibrary
 
     /// <summary>How many bytes this program can still write here.</summary>
     public long FreeSpace() => new DriveInfo(Folder).AvailableFreeSpace;
+
+    /// <summary>The free space for the page. Null: the system does not tell it.</summary>
+    public long? KnownFreeSpace()
+    {
+        try
+        {
+            return FreeSpace();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     public IReadOnlyList<RecordingInfo> List() => Look().Recordings;
 
@@ -747,6 +765,58 @@ public sealed partial class RecordingLibrary
                 ColumnHeader = (channel, unit) => source.TitleOf(channel) is { } title ? title : unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
             },
             cancellationToken: ct);
+    }
+
+    public IReadOnlyList<RecordingInfo> InMonth(string month) => List().Where(r => r.Month == month).Reverse().ToList();
+
+    /// <summary>
+    /// Writes the original files and their infos into one ZIP. It ends with the list of its files, and without that list no
+    /// program opens it. So the list comes only after every file went in whole.
+    /// </summary>
+    public async Task WriteZipAsync(IReadOnlyList<RecordingInfo> recordings, Stream target, CancellationToken ct)
+    {
+        var zip = await ZipArchive.CreateAsync(target, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, ct);
+        foreach (var info in recordings)
+        {
+            await using (var file = OpenFile(info))
+            {
+                await using var entry = await NewEntry(info.Name).OpenAsync(ct);
+
+                // Of the bytes that went in, because another program can change the file at any moment.
+                var crc = new Crc32();
+                long size = 0;
+                var buffer = new byte[1 << 16];
+                int count;
+                while ((count = await file.ReadAsync(buffer, ct)) > 0)
+                {
+                    size += count;
+                    crc.Append(buffer.AsSpan(0, count));
+                    await entry.WriteAsync(buffer.AsMemory(0, count), ct);
+                }
+
+                if (size != info.Size || crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) != info.Crc32)
+                {
+                    throw new InvalidDataException($"{info.Name} is not as it arrived.");
+                }
+            }
+
+            await using var about = await NewEntry(info.Name + InfoEnd).OpenAsync(ct);
+            await JsonSerializer.SerializeAsync(about, info, _json, ct);
+
+            ZipArchiveEntry NewEntry(string name)
+            {
+                var entry = zip.CreateEntry(name, CompressionLevel.Fastest);
+                var at = info.StartedAt ?? info.DownloadedAt;
+                if (at.Year is >= 1980 and < 2108)
+                {
+                    entry.LastWriteTime = at;
+                }
+
+                return entry;
+            }
+        }
+
+        await zip.DisposeAsync();
     }
 
     public async Task<Preview> GetPreviewAsync(RecordingInfo info, CancellationToken ct)

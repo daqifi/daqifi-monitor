@@ -173,24 +173,55 @@ test('INV-080: only a recording that was checked is called complete', async () =
   assert.equal(await page.getByText('Not checked for gaps').count(), 1);
 });
 
-test('INV-181: a list of more than a year has the year with its old dates, and opens whole', async () => {
+test('INV-181, INV-186, INV-183: earlier recordings are found by their month and their day', async () => {
+  // In Berlin it is August already when the last recording begins in Denver.
+  await page.close();
+  page = await browser.newPage({ viewport: { width: 390, height: 800 }, timezoneId: 'Europe/Berlin' });
   await change(() => {}, state => {
-    const now = new Date();
-    state.recordings = Array.from({ length: 1000 }, (_, i) => {
-      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12).toISOString();
-      return { name: `${i}.bin`, size: 1000, startedAt: at, downloadedAt: at, cardPath: `${i}.bin` };
+    // 800 days back from noon of July 31, 2026, in Denver, and the last one half an hour before August there.
+    const first = Date.UTC(2026, 6, 31, 12);
+    state.recordings = Array.from({ length: 800 }, (_, i) => {
+      const at = `${new Date(first - i * 86400e3).toISOString().slice(0, 10)}T${i ? '12:00' : '23:30'}:00-06:00`;
+      return { name: `${i}.bin`, size: 1e6, startedAt: at, downloadedAt: at, cardPath: `${i}.bin` };
     });
+    state.freeSpace = 12.3e9;
   });
   await page.goto(address);
-  await page.getByRole('button', { name: 'Show all' }).click();
-  const rows = page.locator('#recordings li strong');
-  assert.equal(await rows.count(), 1000);
-  assert.match(await rows.first().textContent(), /^Today, /);
-  const old = new Date();
-  old.setDate(old.getDate() - 999);
-  assert.ok((await rows.last().textContent()).includes(String(old.getFullYear())));
-  const thisYear = `${new Date().getFullYear()}`;
-  assert.equal(await rows.filter({ hasText: thisYear }).count(), 0);
+  const months = page.locator('#months > li');
+  await months.first().waitFor();
+  assert.equal(await page.locator('#recordings li').count(), 8);
+  assert.equal(await page.locator('#space').textContent(), '800 recordings, 800.0 MB. 12.3 GB free on this computer.');
+
+  assert.match(await months.first().textContent(), /^July 202631 recordings, 31\.0 MB/);
+  assert.match(await months.nth(1).locator('a').getAttribute('href'), /\/api\/months\/2026-06\/zip$/);
+  await months.nth(12).getByRole('button', { name: /July 2025/ }).click();
+  const rows = months.nth(12).locator('li strong');
+  assert.equal(await rows.count(), 31);
+  assert.match(await rows.first().textContent(), /2025/);
+
+  await page.locator('#day').fill('2025-07-04');
+  const ofDay = page.locator('#day-recordings li');
+  assert.equal(await ofDay.count(), 1);
+  assert.match(await ofDay.textContent(), /2025/);
+  // The last one of July is of August in Berlin. Its row says both.
+  await page.locator('#day').fill('2026-07-31');
+  await page.getByText('Jul 31, 2026, 11:30 PM where it was recorded').last().waitFor();
+  assert.equal(await ofDay.count(), 1);
+  assert.match(await ofDay.locator('strong').textContent(), /Aug 1/);
+  await page.locator('#day').fill('2020-01-01');
+  await page.getByText('No recording began on that day.').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test('INV-183, INV-184: one recording has its month, its ZIP and the free space too', async () => {
+  await change(() => {}, state => {
+    const at = new Date(new Date() - 3600e3).toISOString().replace('Z', '+00:00');
+    state.recordings = [{ name: 'a.bin', size: 1e6, startedAt: at, downloadedAt: at, cardPath: 'a.bin' }];
+    state.freeSpace = 12.3e9;
+  });
+  await page.goto(address);
+  await page.getByRole('link', { name: /^Save .* as a ZIP$/ }).waitFor();
+  assert.equal(await page.locator('#space').textContent(), '1 recording, 1.0 MB. 12.3 GB free on this computer.');
 });
 
 test('INV-040, INV-041: the list of the card comes after a warning, without the files that are here', async () => {

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -50,6 +51,27 @@ public sealed class MonitorAppTests : IAsyncLifetime
         Assert.NotEmpty(await _client.GetByteArrayAsync($"/api/recordings/{name}"));
         Assert.StartsWith("Time,AI0 (V),AI5 (V)", await _client.GetStringAsync($"/api/recordings/{name}/csv"));
         Assert.Equal(2, (await _client.GetFromJsonAsync<JsonElement>($"/api/recordings/{name}/preview")).GetProperty("series").GetArrayLength());
+    }
+
+    [Fact(DisplayName = "INV-183, INV-184: The page gets the free space, and a month as a ZIP, or nothing for a month without recordings")]
+    public async Task The_page_gets_the_free_space_and_a_month_as_a_zip()
+    {
+        _client.DefaultRequestHeaders.Add(MonitorApp.RequestHeader, "1");
+        (await _client.PostAsJsonAsync("/api/start", TestSetup.Plan() with { RateHz = 100 })).EnsureSuccessStatusCode();
+        await Task.Delay(300);
+        (await _client.PostAsync("/api/stop", null)).EnsureSuccessStatusCode();
+        JsonElement state = default;
+        await WaitUntilAsync(() => (state = _client.GetFromJsonAsync<JsonElement>("/api/state").Result).GetProperty("recordings").GetArrayLength() > 0);
+        Assert.InRange(state.GetProperty("freeSpace").GetInt64(), 1, long.MaxValue);
+        var recording = Assert.Single(state.GetProperty("recordings").EnumerateArray());
+        var (name, month) = (recording.GetProperty("name").GetString()!, recording.GetProperty("startedAt").GetString()![..7]);
+
+        var answer = await _client.GetAsync($"/api/months/{month}/zip");
+
+        Assert.Equal($"recordings-{month}.zip", answer.Content.Headers.ContentDisposition!.FileName!.Trim('"'));
+        using var zip = new ZipArchive(await answer.Content.ReadAsStreamAsync(), ZipArchiveMode.Read);
+        Assert.Equal([name, name + ".info.json"], zip.Entries.Select(e => e.FullName));
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("/api/months/2001-01/zip")).StatusCode);
     }
 
     [Fact(DisplayName = "INV-104: The computer stays awake until the last file is here")]

@@ -104,6 +104,16 @@ storyline "Record and collect" {
     ui Recording List @Owner
   }
 
+  slice "Find Recording" {
+    view Recordings By Month from "Files Collected" note "slices/find-recording.md" {
+      month derived
+      number derived
+      size derived
+      "free space" derived
+    }
+    ui Recording List @Owner
+  }
+
   slice "Stop Recording" {
     ui Stop Button @Owner
     command Stop Recording note "slices/stop-recording.md"

@@ -266,6 +266,15 @@ Corrected after this measurement:
 
 While the monitor ran, 50 of 200 recordings were deleted and 50 were moved away and back. The page followed each time, InfluxDB got the others, and nothing failed. With a board that is off, the log grows by one line a minute, about 38 MB in a year.
 
+### Recordings by month
+
+The same year of files, later on 2027-01-01. The page replaces "Show all" with a line for each month (INV-186, INV-183).
+
+- A month with 744 recordings opened in 0.05 seconds.
+- The ZIP of a month had 744 recordings with 400 MB, all of them byte for byte as in the folder. It had 325 MB and took 5 seconds, or 36 on the small computer, with 174 MB of memory.
+- With one file cut short, the download broke off, and no program opened what had arrived.
+- The tests put the files of a ZIP into an empty folder, and a new library showed the recordings with their checks and charts.
+
 ## The times in a table, in another time zone
 
 On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
