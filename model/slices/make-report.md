@@ -35,6 +35,8 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 | The owner changed the limit of an oven from 200 to 250 °C during the batch | The owner makes the report | Both limits are in the report, each with its first and last sample. |
 | The batch has 8 files, and the limit stayed the same | The owner makes the report | One line for the limit, from the first sample to the last one. |
 | The owner set the limit after the batch | The owner makes the report | It says that the files name no limit. |
+| Another recording began in the second in which this one ended, and it has an alarm in that second | The owner makes the report | The alarm is only in the report of the other recording. |
+| The list was full, and an old alarm that nobody has confirmed stayed while a newer one was removed | The owner makes a report about the time of the removed one | It says that alarms can be missing. |
 | No limit was set | The owner makes the report | It says that the list has no alarm, and not that the values were good. |
 | The owner uses the web version | The owner makes the report | It says that the server does not have the list of alarms. |
 | A recording from before this version | The owner makes the report | The board is not known. Everything else is there. |
@@ -48,6 +50,8 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 - The limits are kept in the info beside each file, and the file itself stays as it came. A file from the card gets them when the monitor has read it for alarms, a recording straight to the computer at its end.
 - If the program or the computer stops during a recording straight to the computer, that file names no limit. Its alarms are in the list.
 - The limits go to a server with the web version together with the file. A file with hundreds of changed limits goes without them, and its report there says that it names none.
+- An alarm has whole seconds. It also keeps the recordings in which it began and was seen last, so that two recordings in the same second stay apart.
+- The list has room for 2,000 alarms. It keeps the time of the newest one that it removed. At a list that an older version filled, the report warns for all times before the newest alarm.
 - The lines for a name, a signature and a date are empty. The monitor knows no users, so it can't say who looked at the report.
 
 ## Open questions

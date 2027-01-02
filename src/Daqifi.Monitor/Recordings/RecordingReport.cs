@@ -365,6 +365,8 @@ public sealed class RecordingReport
 
     private void Table((string Title, double Width)[] columns, IEnumerable<string[]> rows, XFont? font = null)
     {
+        // The names of the columns need a row below them.
+        Need(60);
         Row(columns, [.. columns.Select(c => c.Title)], _small, _quiet);
         foreach (var row in rows)
         {

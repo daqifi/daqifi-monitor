@@ -57,7 +57,8 @@ public sealed record WatchedTime(int Input, string Name, string Unit, double? Lo
 }
 
 /// <summary>Collects with which limits the samples of one file are compared.</summary>
-internal sealed class WatchedTimes
+/// <param name="recording">To which the file belongs.</param>
+internal sealed class WatchedTimes(string? recording)
 {
     private readonly List<Time> _times = [];
     private readonly Dictionary<int, Time> _last = [];
@@ -72,6 +73,8 @@ internal sealed class WatchedTimes
 
         time.To = at;
     }
+
+    public string? Recording => recording;
 
     /// <param name="first">The first sample of the file, also if no limit was for it.</param>
     public IReadOnlyList<WatchedTime> ToList(DateTimeOffset first) =>

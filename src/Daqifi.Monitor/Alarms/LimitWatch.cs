@@ -36,13 +36,13 @@ internal sealed class LimitWatch(AlarmBook book)
         {
             _inputs[sensor.Input] = input = new Input { Limit = limit, Sensor = sensor };
         }
-        else if (input.Count > 0 && input.Second != second)
+        else if (input.Count > 0 && (input.Second != second || input.Recording != times.Recording))
         {
             Judge(input, DateTimeOffset.FromUnixTimeSeconds(input.Second), sensor.ToValue(input.Sum / input.Count));
             (input.Sum, input.Count) = (0, 0);
         }
 
-        input.Second = second;
+        (input.Second, input.Recording) = (second, times.Recording);
         input.Sum += volts;
         input.Count++;
     }
@@ -90,11 +90,15 @@ internal sealed class LimitWatch(AlarmBook book)
     private void Outside(Input input, Side side, double? number, DateTimeOffset at, double? value)
     {
         side.WellSince = null;
-        side.OutsideSince ??= at;
+        if (side.OutsideSince is null)
+        {
+            (side.OutsideSince, side.OutsideIn) = (at, input.Recording);
+        }
+
         side.Worst = value is not { } v ? null : side.Name == AlarmSide.High ? Math.Max(side.Worst ?? v, v) : Math.Min(side.Worst ?? v, v);
         if (book.OpenAt(input.Sensor!.Input, side.Name, at) is { } open)
         {
-            book.See(open.Id, at, value);
+            book.See(open.Id, at, value, input.Recording);
         }
         else if ((at - side.OutsideSince.Value).TotalSeconds >= input.Limit!.AfterSeconds && !book.Has(input.Sensor.Input, side.Name, at))
         {
@@ -102,6 +106,7 @@ internal sealed class LimitWatch(AlarmBook book)
             {
                 Id = 0, Input = input.Sensor.Input, Name = input.Sensor.Name, Unit = input.Sensor.Unit, Setup = input.Sensor.Text,
                 Side = side.Name, Limit = number, Began = side.OutsideSince.Value, Last = value, LastAt = at, Worst = side.Worst,
+                BeganIn = side.OutsideIn, SeenIn = input.Recording,
             });
         }
     }
@@ -116,7 +121,7 @@ internal sealed class LimitWatch(AlarmBook book)
         }
 
         side.WellSince ??= at;
-        book.See(open.Id, at, value);
+        book.See(open.Id, at, value, input.Recording);
         if (at - side.WellSince >= _wellFor)
         {
             book.End(open.Id, side.WellSince.Value);
@@ -129,6 +134,7 @@ internal sealed class LimitWatch(AlarmBook book)
         public ValueLimit? Limit { get; init; }
         public Sensor? Sensor { get; init; }
         public long Second { get; set; }
+        public string? Recording { get; set; }
         public double Sum { get; set; }
         public int Count { get; set; }
         public DateTimeOffset JudgedAt { get; set; }
@@ -139,6 +145,7 @@ internal sealed class LimitWatch(AlarmBook book)
     {
         public string Name { get; } = name;
         public DateTimeOffset? OutsideSince { get; set; }
+        public string? OutsideIn { get; set; }
         public DateTimeOffset? WellSince { get; set; }
         public double? Worst { get; set; }
 

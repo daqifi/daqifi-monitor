@@ -620,9 +620,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>What to do with each sample that comes straight here. It uses the newest setup, also if the file began with another one.</summary>
-    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status)
+    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
     {
-        var times = _liveTimes = new WatchedTimes();
+        var times = _liveTimes = new WatchedTimes(recording);
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
         var watched = new WatchedLimits(status.InputLoad);
@@ -701,7 +701,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
                 var watched = new WatchedLimits(_status is { } status ? status.InputLoad : file.Sensors[0].InputLoad);
                 var taken = _halfRead?.Name == file.Name ? _halfRead.Samples : 0;
-                var times = _halfRead?.Name == file.Name ? _halfRead.Times : new WatchedTimes();
+                var times = _halfRead?.Name == file.Name ? _halfRead.Times : new WatchedTimes(file.Recording);
                 var place = 0L;
                 try
                 {
@@ -1527,7 +1527,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, CreateLive, ToDisk, WatchLive(plan, status), ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, CreateLive, ToDisk, WatchLive(plan, status, name), ct);
             lock (_lock)
             {
                 _live = live;
