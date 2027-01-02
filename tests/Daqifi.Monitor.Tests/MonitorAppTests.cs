@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Daqifi.Monitor.Boards;
+using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Builder;
 
 namespace Daqifi.Monitor.Tests;
@@ -27,6 +28,29 @@ public sealed class MonitorAppTests : IAsyncLifetime
         await _app.StopAsync();
         await _app.DisposeAsync();
         Directory.Delete(_folder, recursive: true);
+    }
+
+    [Theory(DisplayName = "INV-189: A second monitor on the same port ends with one sentence")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_second_monitor_on_the_same_port_ends_with_one_sentence(bool web)
+    {
+        var port = _client.BaseAddress!.Port;
+        var folder = Path.Combine(_folder, "second");
+        if (web)
+        {
+            WebApp.SetUp(new MonitorOptions { WebSetup = true, DataFolder = folder }, new StringReader("a long password\n\n"), TextWriter.Null);
+        }
+
+        var options = new MonitorOptions { Port = port, DataFolder = folder, Web = web };
+        var error = web
+            ? Assert.Throws<MonitorException>(() => { WebApp.Create(options); })
+            : await Assert.ThrowsAsync<MonitorException>(() => MonitorApp.CreateAsync(options, new ListFinder()));
+
+        Assert.StartsWith($"Another program uses port {port}. ", error.Message);
+        Assert.Contains($"http://localhost:{port}", error.Message);
+        Assert.Contains("--port", error.Message);
+        Assert.DoesNotContain("\n", error.Message);
     }
 
     [Fact(DisplayName = "INV-031: From the page, a recording starts, stops and is downloaded")]

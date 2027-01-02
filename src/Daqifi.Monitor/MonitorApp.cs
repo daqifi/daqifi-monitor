@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Daqifi.Monitor.Boards;
 using Daqifi.Monitor.Recordings;
 using Daqifi.Monitor.Simulation;
 using Daqifi.Monitor.Web;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Hosting.WindowsServices;
 
 namespace Daqifi.Monitor;
 
@@ -54,6 +56,9 @@ public static class MonitorApp
     /// <summary>A page of another site can't send this header without a permission that the monitor never gives.</summary>
     public const string RequestHeader = "X-DAQiFi-Monitor";
 
+    /// <summary>An open page sees from it that the monitor was updated.</summary>
+    internal const string VersionHeader = "X-DAQiFi-Version";
+
     /// <summary>More than the longest request of the page. Each one that takes more says so, as the files for a server do.</summary>
     private const long MaxRequest = 64 << 10;
 
@@ -69,7 +74,7 @@ public static class MonitorApp
         TimeSpan? valuesEvery = null)
     {
         var data = options.Folder;
-        var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? MonitorOptions.MonitorPort);
+        var builder = CreateBuilder(IPAddress.Loopback, options.Port ?? (options.Demo ? MonitorOptions.DemoPort : MonitorOptions.MonitorPort));
         builder.Services.AddSingleton(time ?? TimeProvider.System);
         builder.Services.AddSingleton(services => options.NoSearch
             ? new NoFinder()
@@ -163,6 +168,8 @@ public static class MonitorApp
 
     internal static WebApplicationBuilder CreateBuilder(IPAddress address, int port)
     {
+        RefuseUsedPort(address, port);
+
         // No arguments and no appsettings: nothing but MonitorOptions sets this program up.
         // .NET watches the whole content folder. Without a choice that is the folder of the start, and "/" for a service.
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
@@ -181,6 +188,28 @@ public static class MonitorApp
             k.Listen(address, port);
         });
         return builder;
+    }
+
+    /// <summary>Says in one sentence that the port is taken. The web server would show its own error, over many lines.</summary>
+    private static void RefuseUsedPort(IPAddress address, int port)
+    {
+        // A service of Windows has no terminal. The error of the web server goes to the Event Viewer there.
+        if (port == 0 || WindowsServiceHelpers.IsWindowsService())
+        {
+            return;
+        }
+
+        using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            socket.Bind(new IPEndPoint(address, port));
+            socket.Listen();
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.AddressAlreadyInUse)
+        {
+            throw new MonitorException(
+                $"Another program uses port {port}. It can be a DAQiFi Monitor that runs already: open http://localhost:{port} to see. To use another port, add --port and its number.");
+        }
     }
 
     /// <summary>The simulated board of the last demo is gone, and its recording with it.</summary>
@@ -267,7 +296,11 @@ public static class MonitorApp
     private static void MapFleet(WebApplication app)
     {
         var running = app.Lifetime.ApplicationStopping;
-        app.MapGet("/api/fleet", (Fleet fleet) => Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View()))));
+        app.MapGet("/api/fleet", (HttpContext context, Fleet fleet) =>
+        {
+            context.Response.Headers[VersionHeader] = MonitorOptions.Version;
+            return Results.Ok(fleet.Stations.Select(s => BoardLine.Of(s.Id, s.Name, s.GivenName, s.Engine.View())));
+        });
         app.MapGet("/api/boards", async (Fleet fleet) => Results.Ok(
             (await fleet.FindBoardsAsync(running)).Select(f => new { f.Board.Name, f.Board.Serial, f.Board.Host, f.Board.Port, f.HereAs })));
         app.MapGet("/api/alerts", (HttpContext context, AlertDesk alerts) => Results.Ok(new { alerts.Host, CanChange = IsFromHere(context) }));

@@ -31,13 +31,7 @@ a computer collects the files over USB or the network, and you open its page on 
 
 **[Get started](docs/getting-started.md)** has the steps for Windows, Mac, Linux and Raspberry Pi, from the download to the page on your phone. You need firmware 3.10.0 or newer and an SD card (FAT32) in the board.
 
-To try it without a board, run it from this repository. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
-
-```sh
-dotnet run --project src/Daqifi.Monitor -- --demo
-```
-
-Open <http://localhost:8787>. Without `--demo`, it looks after your own board, for as long as the terminal is open.
+No board yet? [Try it with a simulated one](docs/getting-started.md#try-it-without-a-board).
 
 ## Use a USB cable if you can
 
@@ -113,7 +107,10 @@ Read [AGENTS.md](AGENTS.md) first. [model/slices](model/slices/) has the rules o
 
 ```sh
 dotnet test
+dotnet run --project src/Daqifi.Monitor -- --demo
 ```
+
+The second command starts it with a simulated board, at <http://localhost:8790>. Without `--demo`, it looks after your own board at <http://localhost:8787>, for as long as the terminal is open. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 No test needs a board. `src/Daqifi.Monitor/Simulation/SimulatedBoard.cs` follows the rules of firmware 3.10.0. `MonitorEngine` decides what happens and when, `Boards/Board.cs` has the commands of the board, and `Recordings/RecordingLibrary.cs` keeps the files. Files are read and exported with [Daqifi.Core](https://github.com/daqifi/daqifi-core).
 

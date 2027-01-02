@@ -73,6 +73,42 @@ test('INV-008: a board that is out of reach is shown with the time of the last c
   assert.match(await page.locator('#problem').textContent(), /^No board answers .* Last contact Yesterday, /);
 });
 
+test('INV-187: without a board, the page begins with the way to connect one', async () => {
+  await change(m => {
+    m.host = m.board = m.plan = m.current = null;
+    m.online = false;
+    m.events = [];
+  }, state => { state.recordings = []; });
+  await page.goto(address);
+  const first = page.locator('main > :visible').first();
+  assert.match(await first.textContent(), /Connect your board/);
+  assert.match(await first.getByRole('button', { name: 'Find boards' }).getAttribute('class'), /primary/);
+  assert.ok(await page.locator('#host').isVisible());
+  assert.ok(await page.locator('#name').isHidden());
+  assert.ok(await page.getByText('Nothing here yet').isHidden());
+  assert.ok(await page.getByText('What happened').isHidden());
+
+  await page.unroute('**/api/state');
+  await page.getByText('Board address').waitFor();
+  await page.getByRole('heading', { name: 'Recordings', exact: true }).waitFor();
+  assert.ok(await page.locator('#name').isVisible());
+});
+
+test('INV-188: an open page says that the monitor was updated, and loads the new page when asked', async () => {
+  await page.goto(address);
+  await page.getByText('Ready').waitFor();
+  const notice = page.getByText('The monitor was updated');
+  assert.ok(await notice.isHidden());
+  await page.route('**/api/fleet', async route => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, headers: { ...answer.headers(), 'x-daqifi-version': '99.0.0' } });
+  });
+  await notice.waitFor();
+  await page.getByRole('button', { name: 'Load the new page' }).click();
+  await page.getByText('Ready').waitFor();
+  assert.ok(await notice.isHidden());
+});
+
 test('INV-008: a page without its monitor says so', async () => {
   await page.goto(address);
   await page.getByText('Board online').waitFor();

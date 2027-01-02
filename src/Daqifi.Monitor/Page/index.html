@@ -16,6 +16,7 @@
     <span id="link" class="chip" role="status"></span>
   </header>
   <p id="lost" class="notice problem" hidden>This page can't reach the monitor. Is the computer on, and is this device online?</p>
+  <p id="updated" class="notice" role="status" hidden>The monitor was updated. This page is still the one from before. <button id="reload" type="button">Load the new page</button></p>
   <form id="login" class="card" hidden>
     <h2>Log in</h2>
     <label>Password
@@ -132,7 +133,7 @@
       <p id="sensors-answer" class="notice problem" role="alert" hidden></p>
     </details>
 
-    <section class="card">
+    <section id="recordings-section" class="card">
       <h2>Recordings</h2>
       <p id="no-recordings" class="quiet">Nothing here yet. Files come from the board at each collection.</p>
       <ul id="recordings" class="recordings"></ul>
@@ -169,7 +170,7 @@
     </details>
 
     <details id="address-section" class="card">
-      <summary>Board address <span id="address-now" class="quiet"></span></summary>
+      <summary><span id="address-title">Board address</span> <span id="address-now" class="quiet"></span></summary>
       <form id="name-form" class="pair">
         <label>Name of this board
           <input id="name" maxlength="40" autocomplete="off">

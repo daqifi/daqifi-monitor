@@ -279,6 +279,17 @@ The same year of files, later on 2027-01-01. The page replaces "Show all" with a
 
 On 2027-01-01, on Linux with made-up recordings, a table got its offset from UTC from the computer that made it. With the computer set to Berlin, a table of a recording from Denver had `+01:00` in place of `-07:00`, so its times were 8 hours wrong. That also concerned a web version on a server in another zone. On the same computer, a file that began in the first of the two equal hours of autumn was one hour off. Now the offset comes from the recording (INV-027). Charts, InfluxDB and the original files were right before.
 
+## The first hour with the published 0.6.0
+
+On 2027-01-02, the published package for Debian and Ubuntu was installed in a Linux container and used with the simulated board, by its guide only. A first recording was collected, checked and opened as a chart and as a table. An installation of 0.4.0 was updated during a recording to the card. The recording went on, and the next file was complete. No installer for Windows or Mac and no real board was used in this walk.
+
+Corrected after it, in the source and not in 0.6.0:
+
+- The page without a board showed an empty list of recordings before the way to connect one (INV-187).
+- A page that was open during the update kept the old version without a word (INV-188).
+- A second monitor on a used port ended with an error over many lines (INV-189). After the correction, a restart right after 20 closed connections still got its port.
+- The guide asked for the .NET SDK to try the program without a board. The installed program has the demo, now on a port of its own.
+
 ## Not known yet
 
 - How long a real collection pauses a recording.
