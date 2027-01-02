@@ -324,7 +324,7 @@ Not tried: the start of a recording over WiFi during a check, and a stream of an
 
 ## Deleting a month
 
-Only with the simulated board and its files: the question, a month that changed since it, a running recording, files that are not checked yet, and a file that the card still has. Not tried on Windows while another program has a file open.
+Only with the simulated board and its files: the question, a month that changed since it, a file with other bytes of the same size and its old times, a check that the owner cancels, a running recording, files that are not checked yet, and a file that the card still has. Not tried on Windows while another program has a file open.
 
 ## Not known yet
 

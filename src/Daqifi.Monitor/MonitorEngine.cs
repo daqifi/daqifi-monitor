@@ -200,6 +200,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
     /// <summary>Whether the owner has heard that the last stop did not reach the board, and not yet that it stopped.</summary>
     private bool _owesStop;
+
+    /// <summary>The month that <see cref="DeleteMonth"/> may delete, once.</summary>
+    private (string Mark, DateTimeOffset At)? _checkedMonth;
     private volatile bool _isRetired;
 
     /// <summary>Ends the check of the inputs that runs or waits. Under the lock.</summary>
@@ -237,6 +240,8 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>The time between two readings while the owner checks the inputs.</summary>
+    private static readonly TimeSpan CheckedMonthCounts = TimeSpan.FromMinutes(1);
+
     internal TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>After so many readings the check ends. A forgotten page must not keep the board from other programs.</summary>
@@ -997,15 +1002,78 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
         : throw new MonitorException(found.Month.Kept == 0 ? "No recording of this month is here."
             : "The monitor still needs all files of this month. Try it again when they are copied and checked for gaps.");
 
-    /// <summary>Deletes the recordings of a month on this computer. What is on the card stays there.</summary>
+    /// <summary>
+    /// Reads every file that <see cref="DeleteMonth"/> would delete, because another program can replace one and put its old
+    /// times back. For many gigabytes this takes minutes. It changes nothing, so the owner can end it.
+    /// </summary>
     /// <param name="mark">Of the question that the owner has answered.</param>
+    /// <param name="show">Gets how much is read, in percent.</param>
+    /// <exception cref="MonitorException">A file is not what came, or can't be read.</exception>
+    public async Task CheckMonthAsync(string month, string? mark, Func<int, Task> show, CancellationToken ct)
+    {
+        var (found, files) = FindMonth(month);
+        ThrowIfChanged(found, files.Count, mark);
+        var (done, shown) = (0L, 0);
+        await show(0);
+        foreach (var (file, _) in files)
+        {
+            bool isIntact;
+            try
+            {
+                isIntact = await _library.IsIntactAsync(file, ShowMoreAsync, ct);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _log.LogWarning("{File} can't be read: {Message}", file.Name, OneLine(e.Message));
+                throw new MonitorException($"{file.Name} can't be read now, so nothing was deleted. Perhaps another program uses or changes it.");
+            }
+
+            if (!isIntact)
+            {
+                throw new MonitorException(
+                    $"{file.Name} has changed since it came, so nothing was deleted. Look at the file in the folder of the recordings.");
+            }
+        }
+
+        lock (_lock)
+        {
+            _checkedMonth = (found.Mark, _time.GetUtcNow());
+        }
+
+        async Task ShowMoreAsync(int count)
+        {
+            done += count;
+            if ((int)(100 * done / Math.Max(1, found.Size)) is var percent && percent != shown)
+            {
+                shown = percent;
+                await show(percent);
+            }
+        }
+    }
+
+    private static void ThrowIfChanged(MonthToDelete found, int count, string? mark)
+    {
+        if (count == 0 || found.Mark != mark)
+        {
+            throw new MonitorException("The recordings of this month have changed since the question, so nothing was deleted. Look at them again.");
+        }
+    }
+
+    /// <summary>Deletes the recordings of a month on this computer. What is on the card stays there.</summary>
+    /// <param name="mark">Of the question that the owner has answered, after <see cref="CheckMonthAsync"/>.</param>
     /// <returns>What happened, for the owner.</returns>
     public string DeleteMonth(string month, string? mark)
     {
         var (found, files) = FindMonth(month);
-        if (files.Count == 0 || found.Mark != mark)
+        ThrowIfChanged(found, files.Count, mark);
+        lock (_lock)
         {
-            throw new MonitorException("The recordings of this month have changed since the question, so nothing was deleted. Look at them again.");
+            var isChecked = _checkedMonth is { } last && last.Mark == mark && _time.GetUtcNow() - last.At < CheckedMonthCounts;
+            _checkedMonth = null;
+            if (!isChecked)
+            {
+                throw new MonitorException("The files were not checked just now, so nothing was deleted. Choose \"Delete\" again.");
+            }
         }
 
         var (deleted, size, failed) = (0, 0L, 0);

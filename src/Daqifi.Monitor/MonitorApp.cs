@@ -400,6 +400,8 @@ public static class MonitorApp
             MonthToDelete? found = null;
             return await Do(() => found = station.Engine.GetMonthToDelete(month)) is var answer && found is null ? answer : Results.Ok(found);
         });
+        app.MapPost("/api/months/{month}/check", (string month, Answer answer, HttpContext context, Station station) =>
+            CheckMonthAsync(month, answer.Mark, context, station, running));
         app.MapPost("/api/months/{month}/delete", async (string month, Answer answer, HttpContext context, Station station) =>
         {
             if (!IsFromHere(context))
@@ -466,14 +468,48 @@ public static class MonitorApp
         {
             try
             {
-                await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", end.Token);
-                await context.Response.Body.FlushAsync(end.Token);
+                await SendLineAsync(context, line, end.Token);
             }
             catch (Exception e) when (e is OperationCanceledException or IOException)
             {
                 // The page is closed. The board still has to be put back as it was.
             }
         }
+    }
+
+    /// <summary>One line of JSON for each percent, and at last one that says whether the month can go. When the page stops listening, it ends.</summary>
+    private static async Task CheckMonthAsync(string month, string? mark, HttpContext context, Station station, CancellationToken running)
+    {
+        if (!IsFromHere(context))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, running);
+        context.Response.ContentType = "application/x-ndjson";
+        try
+        {
+            try
+            {
+                await station.Engine.CheckMonthAsync(month, mark, percent => SendLineAsync(context, new { Percent = percent }, end.Token), end.Token);
+                await SendLineAsync(context, new { IsChecked = true }, end.Token);
+            }
+            catch (MonitorException e)
+            {
+                await SendLineAsync(context, new { e.Message }, end.Token);
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or IOException)
+        {
+            // The owner has ended it. Nothing is deleted.
+        }
+    }
+
+    private static async Task SendLineAsync(HttpContext context, object line, CancellationToken ct)
+    {
+        await context.Response.WriteAsync(JsonSerializer.Serialize(line, JsonSerializerOptions.Web) + "\n", ct);
+        await context.Response.Body.FlushAsync(ct);
     }
 
     private static string Checked(string? host, int? port) =>

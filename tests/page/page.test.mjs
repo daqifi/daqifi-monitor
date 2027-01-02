@@ -328,6 +328,12 @@ test('INV-194, INV-197: a month is deleted only after a question that names what
     answers.push(route.request().postDataJSON());
     return route.fulfill({ json: { message: '31 files of July 2026 deleted on this computer (31.0 MB).' } });
   });
+  const checks = [];
+  let lines = '{"percent":0}\n{"percent":100}\n{"isChecked":true}\n';
+  await page.route('**/api/months/2026-07/check', route => {
+    checks.push(route.request().postDataJSON());
+    return lines && route.fulfill({ contentType: 'application/x-ndjson', body: lines });
+  });
   await page.goto(address);
   const button = page.getByRole('button', { name: 'Delete July 2026' });
   let question;
@@ -349,6 +355,23 @@ test('INV-194, INV-197: a month is deleted only after a question that names what
   await button.click();
   await page.getByText('31 files of July 2026 deleted on this computer').waitFor();
   assert.deepEqual(answers, [{ mark: 'M1' }]);
+  assert.deepEqual(checks, [{ mark: 'M1' }]);
+
+  lines = '{"percent":0}\n{"message":"a.bin has changed since it came, so nothing was deleted."}\n';
+  page.once('dialog', dialog => dialog.accept());
+  await button.click();
+  await page.getByText('a.bin has changed since it came').waitFor();
+
+  lines = null; // A check that goes on.
+  page.once('dialog', dialog => dialog.accept());
+  await button.click();
+  await page.locator('#months-check').waitFor();
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await page.locator('#start').isDisabled(), false);
+  await page.locator('#months-cancel').click();
+  await page.getByText('Cancelled. Nothing was deleted.').waitFor();
+  assert.equal(await page.locator('#months-check').isVisible(), false);
+  assert.equal(answers.length, 1);
 
   canDelete = false;
   await button.waitFor({ state: 'detached' });

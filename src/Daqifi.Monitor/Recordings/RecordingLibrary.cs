@@ -421,14 +421,23 @@ public sealed partial class RecordingLibrary
     }
 
     /// <summary>
-    /// The size and the times of the file itself, which are others when somebody has replaced or changed it. To read a month
-    /// of files for their checksums would take minutes. Null: it has not the size with which it came, or it is gone.
+    /// The size and the times of the file itself, a quick look whether somebody has replaced or changed it. A program that
+    /// puts the old times back is found by <see cref="IsIntactAsync"/> only. Null: it has not the size with which it came, or it is gone.
     /// </summary>
     public string? StampOf(RecordingInfo info)
     {
         var file = new FileInfo(PathOf(info.Name));
         return file.Exists && file.Length == info.Size
             ? string.Create(CultureInfo.InvariantCulture, $"{file.Length}/{file.LastWriteTimeUtc.Ticks}/{file.CreationTimeUtc.Ticks}") : null;
+    }
+
+    /// <summary>Reads the whole file. False: its bytes are not those that came.</summary>
+    /// <param name="read">Gets the number of bytes after each piece.</param>
+    /// <exception cref="FileNotFoundException">The recording is gone, or another one has its name now.</exception>
+    public async Task<bool> IsIntactAsync(RecordingInfo info, Func<int, Task> read, CancellationToken ct)
+    {
+        await using var file = OpenFile(info);
+        return await CopyAsync(info, file, Stream.Null, ct, read);
     }
 
     /// <summary>Whether this is a file of the recording by its name on the card, also if the owner copied it alone: log_….bin, log_…-1.bin and so on.</summary>
@@ -805,7 +814,8 @@ public sealed partial class RecordingLibrary
     }
 
     /// <summary>Copies the bytes of a recording. False: they are not those that its info names.</summary>
-    private static async Task<bool> CopyAsync(RecordingInfo info, Stream source, Stream target, CancellationToken ct)
+    private static async Task<bool> CopyAsync(
+        RecordingInfo info, Stream source, Stream target, CancellationToken ct, Func<int, Task>? read = null)
     {
         var crc = new Crc32();
         long size = 0;
@@ -821,6 +831,10 @@ public sealed partial class RecordingLibrary
 
             crc.Append(buffer.AsSpan(0, count));
             await target.WriteAsync(buffer.AsMemory(0, count), ct);
+            if (read is not null)
+            {
+                await read(count);
+            }
         }
 
         return size == info.Size && crc.GetCurrentHashAsUInt32().ToString("X8", CultureInfo.InvariantCulture) == info.Crc32;

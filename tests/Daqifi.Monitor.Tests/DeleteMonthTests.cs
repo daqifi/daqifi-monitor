@@ -22,6 +22,7 @@ public sealed class DeleteMonthTests
         Assert.Equal((new DateOnly(2026, 7, 1), new DateOnly(2026, 7, 31)), (question.From, question.To));
         Assert.Equal(3, setup.Library.List().Count);
 
+        await setup.Engine.CheckMonthAsync("2026-07", question.Mark, _ => Task.CompletedTask, default);
         var said = setup.Engine.DeleteMonth("2026-07", question.Mark);
 
         Assert.Equal("2 files of July 2026 deleted on this computer (150 bytes).", said);
@@ -62,6 +63,64 @@ public sealed class DeleteMonthTests
         Assert.Equal(new byte[size], await File.ReadAllBytesAsync(path));
         Assert.True(File.Exists(setup.Library.PathOf("b.bin")));
         Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-194: Nothing is deleted when a file has other bytes, also with the same size and its old times")]
+    public async Task Nothing_is_deleted_when_a_file_has_other_bytes_and_its_old_times()
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        await AddAsync(setup, "b.bin", 7, 2, 100);
+        var question = setup.Engine.GetMonthToDelete("2026-07");
+        var path = setup.Library.PathOf("b.bin");
+        var written = File.GetLastWriteTimeUtc(path);
+        await File.WriteAllBytesAsync(path, new byte[100]);
+        File.SetLastWriteTimeUtc(path, written);
+
+        var refusal = await Assert.ThrowsAsync<MonitorException>(() => CheckAsync(setup, "2026-07", question.Mark));
+        Assert.Contains("b.bin has changed", refusal.Message);
+        Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", question.Mark));
+
+        Assert.Equal(new byte[100], await File.ReadAllBytesAsync(path));
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-194: The check says how far it is, and nothing is deleted when the owner cancels it")]
+    public async Task Nothing_is_deleted_when_the_owner_cancels_the_check()
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        await AddAsync(setup, "b.bin", 7, 2, 300);
+        var mark = setup.Engine.GetMonthToDelete("2026-07").Mark;
+        using var cancel = new CancellationTokenSource();
+        var seen = new List<int>();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => setup.Engine.CheckMonthAsync("2026-07", mark, async percent =>
+        {
+            seen.Add(percent);
+            if (percent > 0)
+            {
+                await cancel.CancelAsync();
+            }
+        }, cancel.Token));
+
+        Assert.Equal([0, 25], seen);
+        Assert.Contains("not checked", Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", mark)).Message);
+        Assert.Equal(2, setup.Library.List().Count);
+    }
+
+    [Fact(DisplayName = "INV-194: A check counts for one minute")]
+    public async Task A_check_counts_for_one_minute()
+    {
+        await using var setup = new TestSetup();
+        await AddAsync(setup, "a.bin", 7, 1, 100);
+        var mark = setup.Engine.GetMonthToDelete("2026-07").Mark;
+        await CheckAsync(setup, "2026-07", mark);
+        await setup.PassAsync(TimeSpan.FromMinutes(2));
+
+        Assert.Contains("not checked", Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth("2026-07", mark)).Message);
+
+        Assert.Single(setup.Library.List());
     }
 
     [Fact(DisplayName = "INV-194: Nothing is deleted when a file came that the monitor still needs")]
@@ -116,7 +175,7 @@ public sealed class DeleteMonthTests
 
         await setup.PassMinutesAsync(2);
         Assert.True(setup.Library.List().Count > 1);
-        setup.Engine.DeleteMonth(part.Month, setup.Engine.GetMonthToDelete(part.Month).Mark);
+        await DeleteAsync(setup, part.Month);
         await setup.PassMinutesAsync(3);
         Assert.Empty(setup.Library.List());
     }
@@ -131,7 +190,7 @@ public sealed class DeleteMonthTests
         await AddAsync(setup, "b.bin", 7, 2, 50);
         var question = setup.Engine.GetMonthToDelete("2026-07");
         Assert.Equal((1, 50L, 1), (question.Files, question.Size, question.Kept));
-        setup.Engine.DeleteMonth("2026-07", question.Mark);
+        await DeleteAsync(setup, "2026-07");
 
         Assert.Equal(["a.bin"], setup.Library.List().Select(r => r.Name));
     }
@@ -151,7 +210,7 @@ public sealed class DeleteMonthTests
 
         Assert.Contains("recording is running", Assert.Throws<MonitorException>(() => setup.Engine.GetMonthToDelete(month)).Message);
         Assert.Throws<MonitorException>(() => setup.Engine.DeleteMonth(month, "any"));
-        setup.Engine.DeleteMonth("2026-07", setup.Engine.GetMonthToDelete("2026-07").Mark);
+        await DeleteAsync(setup, "2026-07");
 
         Assert.Equal(["now.bin"], setup.Library.List().Where(r => !r.IsLive).Select(r => r.Name));
         Assert.NotNull(setup.Engine.View().Current);
@@ -169,7 +228,7 @@ public sealed class DeleteMonthTests
         var file = Assert.Single(setup.Library.List());
         Assert.NotNull(file.Health);
 
-        setup.Engine.DeleteMonth(file.Month, setup.Engine.GetMonthToDelete(file.Month).Mark);
+        await DeleteAsync(setup, file.Month);
         await setup.PassAsync(TimeSpan.FromMinutes(61));
         setup.Restart();
         await setup.PassAsync(TimeSpan.FromMinutes(61));
@@ -178,6 +237,16 @@ public sealed class DeleteMonthTests
         await setup.Engine.ListCardAsync(default);
         await setup.Engine.FetchAsync(Assert.Single(setup.Engine.View().CardFiles!).Path, default);
         Assert.Equal(file.Crc32, Assert.Single(setup.Library.List()).Crc32);
+    }
+
+    private static Task CheckAsync(TestSetup setup, string month, string mark) =>
+        setup.Engine.CheckMonthAsync(month, mark, _ => Task.CompletedTask, default);
+
+    private static async Task DeleteAsync(TestSetup setup, string month)
+    {
+        var mark = setup.Engine.GetMonthToDelete(month).Mark;
+        await CheckAsync(setup, month, mark);
+        setup.Engine.DeleteMonth(month, mark);
     }
 
     private static async Task AddAsync(TestSetup setup, string name, int month, int day, int size) => await AddAsync(setup, name, month, day, size, _complete);

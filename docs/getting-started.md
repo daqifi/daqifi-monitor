@@ -124,7 +124,7 @@ The monitor never deletes a recording by itself. One input at 10 samples per sec
 
 The page shows how much room the recordings of each month take, and how much is free.
 
-To delete a month for good, open the page on the computer of the monitor and choose "Delete" at the month. The monitor asks first, with the number of files, their days and their size. It keeps the month in which a recording is running, and files that it still needs. Files on the SD card and on your server stay.
+To delete a month for good, open the page on the computer of the monitor and choose "Delete" at the month. The monitor asks first, with the number of files, their days and their size. Then it reads all these files once, to be sure that they are still the recordings that came. For many gigabytes this takes some minutes, and you can cancel it. It keeps the month in which a recording is running, and files that it still needs. Files on the SD card and on your server stay.
 
 To keep the recordings on another disk instead:
 

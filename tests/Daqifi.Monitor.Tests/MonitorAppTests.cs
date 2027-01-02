@@ -136,9 +136,14 @@ public sealed class MonitorAppTests : IAsyncLifetime
         _client.DefaultRequestHeaders.Add("X-Forwarded-For", "100.64.0.2");
         Assert.False(State().GetProperty("canDelete").GetBoolean());
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync($"{month}/delete", answer)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync($"{month}/check", answer)).StatusCode);
         Assert.Equal(1, State().GetProperty("recordings").GetArrayLength());
 
         _client.DefaultRequestHeaders.Remove("X-Forwarded-For");
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"{month}/delete", answer)).StatusCode);
+        Assert.Contains("have changed", await (await _client.PostAsJsonAsync($"{month}/check", new { Mark = "other" })).Content.ReadAsStringAsync());
+        var check = (await (await _client.PostAsJsonAsync($"{month}/check", answer)).Content.ReadAsStringAsync()).TrimEnd().Split('\n');
+        Assert.Equal(["{\"percent\":0}", "{\"percent\":100}", "{\"isChecked\":true}"], [check[0], check[^2], check[^1]]);
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"{month}/delete", new { Mark = "other" })).StatusCode);
         var done = await _client.PostAsJsonAsync($"{month}/delete", answer);
         Assert.Contains("1 file of", (await done.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
