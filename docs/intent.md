@@ -11,7 +11,9 @@ Tailscale carries the page to the phone of the owner. Whoever does not want Tail
 
 The owner can let other programs read the state of the boards and the values: a dashboard in Grafana, a database, a home automation or the control system of a factory. That is off at first, and no program can change anything through it.
 
-Do not add outputs, alarms on measured values or firmware updates yet. Do not draw live values on the page of the monitor: that is the work of a dashboard.
+The owner can set limits for a sensor, and gets a message when its value leaves them. That is no safety device.
+
+Do not add outputs or firmware updates yet. Do not draw live values on the page of the monitor: that is the work of a dashboard.
 
 ## How we will check the result
 

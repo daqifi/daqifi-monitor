@@ -28,14 +28,18 @@ public sealed class LiveRecording
     private volatile string? _fault, _diskError;
     private readonly Func<Moment> _now;
     private readonly Action<FileStream> _toDisk;
+    private readonly Action<DateTimeOffset, IReadOnlyList<int>> _onSample;
+    private readonly uint _ticksPerSecond;
+    private uint _lastStamp;
+    private long _ticks;
     private long _rows = 1;
     private volatile Moment _lastRow;
     private volatile LastSample _last;
 
-    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, Func<Moment> now, Action<FileStream> toDisk)
+    private LiveRecording(BoardSession session, FileStream file, DaqifiOutMessage first, uint ticksPerSecond, Func<Moment> now, Action<FileStream> toDisk, Action<DateTimeOffset, IReadOnlyList<int>> onSample)
     {
         (_session, _file, _now, _lastRow) = (session, file, now, now());
-        _toDisk = toDisk;
+        (_toDisk, _onSample, _ticksPerSecond, _lastStamp) = (toDisk, onSample, ticksPerSecond, first.MsgTimeStamp);
         _last = SampleOf(first);
         FirstRow = _last.At;
         _reading = Task.Run(ReadAsync);
@@ -69,9 +73,10 @@ public sealed class LiveRecording
     public TimeSpan LastWait { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Starts the stream. The session belongs to the recording then.</summary>
+    /// <param name="onSample">Gets each sample after the first one, with its time by the clock of the board.</param>
     public static async Task<LiveRecording> StartAsync(
         BoardSession session, bool isUsb, RecordingRequest request, BoardStatus board, string path, TimeSpan lastWait, TimeSpan busyWait, Func<Moment> now,
-        Func<string, FileStream> create, Action<FileStream> toDisk, CancellationToken ct)
+        Func<string, FileStream> create, Action<FileStream> toDisk, Action<DateTimeOffset, IReadOnlyList<int>> onSample, CancellationToken ct)
     {
         FileStream? file = null;
         try
@@ -84,7 +89,7 @@ public sealed class LiveRecording
             HeaderOf(request, board).WriteDelimitedTo(file);
             await file.WriteAsync(first, ct);
             await file.FlushAsync(ct);
-            return new LiveRecording(session, file, sample, now, toDisk) { LastWait = lastWait };
+            return new LiveRecording(session, file, sample, board.Configuration.TimestampFrequencyHz, now, toDisk, onSample) { LastWait = lastWait };
         }
         catch
         {
@@ -143,6 +148,7 @@ public sealed class LiveRecording
                 Interlocked.Increment(ref _rows);
                 _lastRow = _now();
                 _last = SampleOf(sample);
+                _onSample(TimeOf(sample), sample.AnalogInData);
 
                 // So that a stop of the computer loses seconds, not hours.
                 if (Environment.TickCount64 - flushedAt > 5000)
@@ -256,6 +262,14 @@ public sealed class LiveRecording
                 return (frame, message);
             }
         }
+    }
+
+    /// <summary>Not the time at which it came: after a pause of the network, many samples come at once. The count of the board starts again after about 102 s.</summary>
+    private DateTimeOffset TimeOf(DaqifiOutMessage sample)
+    {
+        _ticks += unchecked(sample.MsgTimeStamp - _lastStamp);
+        _lastStamp = sample.MsgTimeStamp;
+        return _ticksPerSecond == 0 ? _lastRow.At : FirstRow + TimeSpan.FromSeconds((double)_ticks / _ticksPerSecond);
     }
 
     private LastSample SampleOf(DaqifiOutMessage message) => new(_lastRow.At, message.AnalogInData, message.DigitalData.Memory);
