@@ -1610,7 +1610,12 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             RateHz = plan.RateHz, Mark = Board.NewMark(), Interface = StreamTarget.Card, GoesOnAfterRestart = plan.GoesOnAfterRestart,
             Sensors = SensorsOf(_saved, plan, _status!),
         };
-        SaveFirst(s => s with { Current = file });
+        SaveFirst(s => s with
+        {
+            Current = file,
+            // The way around the card ends here. Its old time must not come back with the clock of the computer.
+            CardTrouble = s.CardTrouble is { } trouble ? trouble with { DetourUntil = null } : null,
+        });
         try
         {
             // The module disturbs the card, and nobody needs it with a cable. If it stays on, the card gets no recording.

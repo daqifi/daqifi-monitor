@@ -30,6 +30,7 @@ When the card fails again and again, the samples come straight to the computer, 
 | The board is on WiFi, and one write fails | The next look comes | Record straight to the computer. Copy the files of the card an hour later. |
 | The card is good after that hour | It took all data for 30 minutes | Report that its trouble is over. |
 | The clock of the computer goes back by days during that hour | The next look comes | Try the card then. |
+| The card got its next try | The clock of the computer goes back | Stay on the card as long as it takes the data. |
 | The connection breaks for a moment | The computer reports it | Start the next file within seconds. |
 | The cable is pulled out for a minute | The board is back | Keep the first file with a note about the gap, and start another. Say in the list of events that the recording goes on, and in which file. |
 | The connection over WiFi broke, or the monitor was killed, and the board sends its samples to the next connection | The next look comes | Stop that stream only with the proof that it is this recording. Then start another file, and say in the list of events that the recording goes on. |

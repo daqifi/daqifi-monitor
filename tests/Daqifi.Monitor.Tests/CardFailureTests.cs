@@ -370,8 +370,11 @@ public sealed class CardFailureTests
         Assert.Null(setup.Engine.View().CardTrouble);
     }
 
-    [Fact(DisplayName = "INV-074: A card gets its next try also when the clock goes back")]
-    public async Task A_card_gets_its_next_try_also_when_the_clock_goes_back()
+    // With 430 minutes, the end of the way around the card is soon less than eight hours ahead again.
+    [Theory(DisplayName = "INV-074: A card gets its next try also when the clock goes back, and keeps the recording")]
+    [InlineData(20 * 24 * 60)]
+    [InlineData(430)]
+    public async Task A_card_gets_its_next_try_also_when_the_clock_goes_back(int minutes)
     {
         await using var setup = await RecordingAsync(isUsb: true, plan: TestSetup.Plan(collectEvery: null));
         setup.Board.CardLastsFor = TimeSpan.FromSeconds(20);
@@ -379,11 +382,36 @@ public sealed class CardFailureTests
         Assert.True(setup.Engine.View().Current!.IsLive);
 
         setup.Board.CardLastsFor = null;
-        setup.Time.Off = TimeSpan.FromDays(-20);
+        setup.Time.Off = TimeSpan.FromMinutes(-minutes);
         await setup.PassMinutesAsync(1);
-        Assert.False(setup.Engine.View().Current!.IsLive);
-        Assert.Equal(2, setup.Board.Interface);
-        await setup.PassMinutesAsync(35);
+        await StaysOnCardAsync(setup);
+    }
+
+    [Fact(DisplayName = "INV-074: A card that got its next try keeps the recording when the clock goes back after it")]
+    public async Task A_card_that_got_its_next_try_keeps_the_recording_when_the_clock_goes_back()
+    {
+        await using var setup = await RecordingAsync(isUsb: true, plan: TestSetup.Plan(collectEvery: null));
+        setup.Board.CardLastsFor = TimeSpan.FromSeconds(20);
+        await setup.PassMinutesAsync(3);
+        setup.Board.CardLastsFor = null;
+        await setup.PassMinutesAsync(60);
+
+        setup.Time.Off = TimeSpan.FromMinutes(-40);
+        await StaysOnCardAsync(setup);
+    }
+
+    private static async Task StaysOnCardAsync(TestSetup setup)
+    {
+        var file = setup.Engine.View().Current!;
+        Assert.False(file.IsLive);
+        Assert.NotNull(setup.Engine.View().CardTrouble);
+        for (var i = 0; i < 7; i++)
+        {
+            await setup.PassMinutesAsync(5);
+            Assert.Equal(file.Name, setup.Engine.View().Current!.Name);
+            Assert.Equal(2, setup.Board.Interface);
+        }
+
         Assert.Null(setup.Engine.View().CardTrouble);
     }
 
