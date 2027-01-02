@@ -408,7 +408,7 @@ public static class MonitorApp
             if (!context.RequestAborted.IsCancellationRequested)
             {
                 // The browser says only that the download failed.
-                context.RequestServices.GetRequiredService<ILogger<RecordingLibrary>>().LogWarning("The ZIP of {Month} broke off. {Reason}", month, e.Message);
+                context.RequestServices.GetRequiredService<ILogger<RecordingLibrary>>().LogWarning("The ZIP of {Month} broke off. {Reason}", recordings[0].Month, e.Message);
             }
 
             context.Abort();
