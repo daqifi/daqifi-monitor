@@ -884,65 +884,23 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
 
             if (_saved.Plan is null)
             {
-                if (!status.Recording)
-                {
-                    NoteLateStop();
-                }
-
-                // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
-                if (current is not null
-                    || (!status.Recording && _saved.ToCollect.Any(_copier.IsDue)))
-                {
-                    if (current is not null && status.Recording)
-                    {
-                        await EndFileAsync(board, ct);
-                        Note(Stopped);
-                        _owesStop = false;
-                    }
-
-                    await CollectAsync(board, retryBroken: false, ct);
-                }
-                else if (!status.Recording && _space is null)
-                {
-                    await TryReadSpaceAsync(board, ct);
-                }
+                await LookWithoutPlanAsync(board, status, current, ct);
             }
             else if (IsAroundCard)
             {
                 // The samples come straight here, and the card has its rest. This look is between two files.
-                if (current is not null || _saved.ToCollect.Any(_copier.IsDue))
+                if (current is not null || HasDueCopy)
                 {
                     await CollectAsync(board, retryBroken: false, ct);
                 }
             }
+            else if (!status.Recording && current is null)
+            {
+                await CollectAndGoOnAsync(board, retryBroken: false, ct);
+            }
             else if (!status.Recording)
             {
-                if (current is null)
-                {
-                    await CollectAndGoOnAsync(board, retryBroken: false, ct);
-                }
-                else
-                {
-                    var card = status.StreamsElsewhere ? (IsOff: true, IsOurs: true) : await LookAtCardAsync(board, current, ct);
-                    if (card.IsOurs)
-                    {
-                        var reason = await TryAsync(() => board.GetCardMessageAsync(ct));
-                        await RestartAfterCardFailureAsync(
-                            board, "The board switched its SD card off" + (string.IsNullOrEmpty(reason) ? "." : $": {reason}."), ct);
-                        return;
-                    }
-
-                    Note("The board had stopped the recording by itself. The monitor starts it again.", isProblem: true);
-                    AddFault("The board stopped by itself, so the end is missing.");
-                    _endsWithCardOff = card.IsOff ? _endsWithCardOff + 1 : 0;
-                    if (_endsWithCardOff >= FailuresBeforeDetour)
-                    {
-                        // Nobody knows why, but a next file would not get further.
-                        CardFailed($"The recording ended early {FailuresBeforeDetour} times in a row, and the SD card was off after it.", isLast: true);
-                    }
-
-                    await CollectAndGoOnAsync(board, retryBroken: false, ct);
-                }
+                await GoOnAfterEndAsync(board, status, current!, ct);
             }
             else if (current is not null && await JudgeCardAsync(board, current, ct) is { } problem && CanSave())
             {
@@ -958,6 +916,56 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                 }
             }
         }, ct);
+    }
+
+    private bool HasDueCopy => _saved.ToCollect.Any(_copier.IsDue);
+
+    private async Task LookWithoutPlanAsync(Board board, BoardStatus status, StartedFile? current, CancellationToken ct)
+    {
+        if (!status.Recording)
+        {
+            NoteLateStop();
+        }
+        else if (current is not null)
+        {
+            // A recording of the monitor without a plan: the stop did not reach the board, or the start broke off.
+            await EndFileAsync(board, ct);
+            Note(Stopped);
+            _owesStop = false;
+        }
+
+        if (current is not null || (!status.Recording && HasDueCopy))
+        {
+            await CollectAsync(board, retryBroken: false, ct);
+        }
+        else if (!status.Recording && _space is null)
+        {
+            await TryReadSpaceAsync(board, ct);
+        }
+    }
+
+    /// <summary>The board has ended the recording by itself, and the plan says that it goes on.</summary>
+    private async Task GoOnAfterEndAsync(Board board, BoardStatus status, StartedFile current, CancellationToken ct)
+    {
+        var card = status.StreamsElsewhere ? (IsOff: true, IsOurs: true) : await LookAtCardAsync(board, current, ct);
+        if (card.IsOurs)
+        {
+            var reason = await TryAsync(() => board.GetCardMessageAsync(ct));
+            await RestartAfterCardFailureAsync(
+                board, "The board switched its SD card off" + (string.IsNullOrEmpty(reason) ? "." : $": {reason}."), ct);
+            return;
+        }
+
+        Note("The board had stopped the recording by itself. The monitor starts it again.", isProblem: true);
+        AddFault("The board stopped by itself, so the end is missing.");
+        _endsWithCardOff = card.IsOff ? _endsWithCardOff + 1 : 0;
+        if (_endsWithCardOff >= FailuresBeforeDetour)
+        {
+            // Nobody knows why, but a next file would not get further.
+            CardFailed($"The recording ended early {FailuresBeforeDetour} times in a row, and the SD card was off after it.", isLast: true);
+        }
+
+        await CollectAndGoOnAsync(board, retryBroken: false, ct);
     }
 
     /// <summary>
