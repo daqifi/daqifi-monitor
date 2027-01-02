@@ -511,7 +511,14 @@ public sealed class Board(BoardSession session)
         const string Question = "MEAS:VOLT:DC?";
         var answer = await session.AskAsync(Question, CancellationToken.None);
         var values = answer.Split(',', StringSplitOptions.TrimEntries);
-        return values.Length >= inputs ? [.. values.Take(inputs).Select(ToVolts)] : throw new BoardRefusedException(Question, answer);
+        if (values.Length < inputs)
+        {
+            throw new BoardRefusedException(Question, answer);
+        }
+
+        // Another program can have switched an input off, and the board then gives 0 for it.
+        var on = await GetInputsAsync();
+        return [.. values.Take(inputs).Select((value, input) => (on >> input & 1) == 0 ? null : ToVolts(value))];
     }
 
     /// <summary>Without decimals, the board gives whole millivolts. 9.91E+37 is its word for no value.</summary>

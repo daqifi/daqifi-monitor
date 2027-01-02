@@ -249,6 +249,20 @@ public sealed class CheckInputsTests
         Assert.NotNull(inputs[4].Volts);
     }
 
+    [Fact(DisplayName = "INV-193: An input that another program switches off during the check has no value")]
+    public async Task An_input_that_was_switched_off_is_not_0_volts()
+    {
+        await using var setup = await ReadyAsync();
+        await using var check = new OpenCheck(setup.Engine);
+        await check.NextAsync();
+
+        setup.Board.InputsOn = 1;
+        var inputs = await check.NewAsync();
+
+        Assert.NotNull(inputs[0].Volts);
+        Assert.All(inputs.Skip(1), i => Assert.Null(i.Volts));
+    }
+
     [Fact(DisplayName = "INV-193: A board that gives whole millivolts shows the same volts")]
     public async Task A_board_that_gives_millivolts_shows_the_same_volts()
     {

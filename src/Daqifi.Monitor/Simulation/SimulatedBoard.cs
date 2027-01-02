@@ -669,7 +669,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
     }
 
     /// <summary>
-    /// The 16 inputs, and then 8 voltages of the board itself. An input that is off gives 0. In standby the board measures none,
+    /// The 16 inputs, and then 32 voltages of the board itself. An input that is off gives 0. In standby the board measures none,
     /// and gives the SCPI number for that.
     /// </summary>
     private string Voltages()
@@ -679,7 +679,7 @@ public sealed partial class SimulatedBoard : IAsyncDisposable
             : _isInStandby || i == InputWithoutValue ? "9.91E+37"
             : GivesMillivolts ? string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5000L / 4096}")
             : string.Create(CultureInfo.InvariantCulture, $"{Signal(i, seconds) * 5 / 4096.0:0.0000}"));
-        return string.Join(',', inputs.Concat(Enumerable.Repeat("3.3000", 8))) + "\r\n";
+        return string.Join(',', inputs.Concat(Enumerable.Repeat("3.3000", 32))) + "\r\n";
     }
 
     private bool IsBusy() => BusyAnswers > 0 && BusyAnswers-- > 0;

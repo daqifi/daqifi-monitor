@@ -28,6 +28,7 @@ The owner has connected a sensor and wants to know if the wiring is right, befor
 | A check runs | The owner starts a recording | End the check, put the board back, and start the recording. |
 | A check runs | The owner opens the check on another device | End the first one and say so there. |
 | The board is on a cable, and a check runs | Another program starts a stream over WiFi | End the check. Leave the inputs and the power of the board alone. |
+| A check runs | Another program switches `AI5` off | Show "no value" for `AI5`. |
 | The board records | The owner opens the page | Offer no check. |
 
 ## What the board does
