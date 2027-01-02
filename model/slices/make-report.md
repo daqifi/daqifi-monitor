@@ -38,5 +38,5 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 
 ## Open questions
 
-- Limits, alarms and who confirmed them belong in a report too. They join when the alarms on values are approved.
+- Limits, alarms and who confirmed them belong in a report too. They join in a later version.
 - Would a customer need a report by itself, at the end of each batch?
