@@ -26,6 +26,9 @@ public sealed record Confirmation(long Id, string? Name);
 
 public sealed record InputNumber(int Input);
 
+/// <param name="Mark">Of the recordings that the question named.</param>
+public sealed record Answer(string? Mark);
+
 /// <summary>A sensor to save, and the one that the page knows on this input, or null.</summary>
 public sealed record SensorSetup(Sensor? Sensor, Sensor? Before);
 
@@ -379,6 +382,7 @@ public static class MonitorApp
             {
                 Monitor = station.Engine.View(),
                 FreeSpace = station.Library.KnownFreeSpace(),
+                CanDelete = IsFromHere(context),
                 RecordingsMark = list.Mark,
                 Recordings = HasList(context, list) ? null : list.Recordings.Select(r => new { r.Name, r.Size, r.Label, r.StartedAt, r.DownloadedAt, r.CardPath, r.IsLive, r.Health, ToCheck = r.Recording is not null && r.Health is null }),
             });
@@ -389,6 +393,22 @@ public static class MonitorApp
         app.MapPost("/api/stop", (Station station) => DoAsync(() => station.Engine.StopAsync(running)));
         app.MapPost("/api/stop-anyway", (Station station) => DoAsync(() => station.Engine.StopAsync(running, isCertain: true)));
         app.MapPost("/api/collect", (Station station) => DoAsync(() => station.Engine.CollectNowAsync(running)));
+        app.MapGet("/api/months/{month}/to-delete", async (string month, Station station) =>
+        {
+            MonthToDelete? found = null;
+            return await Do(() => found = station.Engine.GetMonthToDelete(month)) is var answer && found is null ? answer : Results.Ok(found);
+        });
+        app.MapPost("/api/months/{month}/delete", async (string month, Answer answer, HttpContext context, Station station) =>
+        {
+            if (!IsFromHere(context))
+            {
+                return Results.Json(
+                    new { Message = "Recordings can be deleted only on the computer of the monitor." }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            string? message = null;
+            return await Do(() => message = station.Engine.DeleteMonth(month, answer.Mark)) is var result && message is null ? result : Results.Ok(new { Message = message });
+        });
         app.MapPost("/api/inputs", (HttpContext context, Station station) => SendInputsAsync(context, station, running));
         app.MapPost("/api/card", (Station station) => DoAsync(() => station.Engine.ListCardAsync(running)));
         app.MapPost("/api/fetch", (CardPath file, Station station) => DoAsync(() => station.Engine.FetchAsync(file.Path ?? "", running)));

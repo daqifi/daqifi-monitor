@@ -581,6 +581,7 @@ function list(id, items, key, build) {
 // By the clock where it was recorded, which is in the text of the time. The browser can be in another zone.
 const beganAt = r => r.startedAt ?? r.downloadedAt;
 const monthName = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const calendarDay = new Intl.DateTimeFormat([], { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 const wallClock = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 // The time on that clock, if the one of the browser shows another.
 const timeThere = at => {
@@ -613,7 +614,7 @@ function renderRecordings() {
     }
     months = { of: all, all: [...byMonth].sort(([a], [b]) => a < b ? 1 : -1) };
   }
-  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings)], ([month, recordings]) => {
+  list('months', months.all, ([month, recordings]) => [at(month), recordings.length, sizeOf(recordings), state.canDelete], ([month, recordings]) => {
     const item = make('li');
     const row = make('div', null, { class: 'month' });
     const name = monthName.format(new Date(`${month}-01T00:00:00Z`));
@@ -625,11 +626,35 @@ function renderRecordings() {
       renderRecordings();
     });
     row.append(toggle, make('a', 'Save as ZIP', { class: 'button', href: at(`api/months/${month}/zip`), download: '', 'aria-label': `Save ${name} as a ZIP` }));
+    if (state.canDelete) {
+      const remove = make('button', 'Delete', { type: 'button', 'aria-label': `Delete ${name}` });
+      remove.addEventListener('click', () => deleteMonth(month, name));
+      row.append(remove);
+    }
     item.append(row, make('ul', null, { id: `month-${month}`, class: 'recordings' }));
     return item;
   });
   for (const [month, recordings] of months.all) listRecordings(`month-${month}`, openMonths.has(month) ? recordings : []);
 }
+
+// The question names what the monitor would delete, and the answer goes back with the mark of exactly that.
+const deleteMonth = (month, name) => act('months-answer', async () => {
+  say('months-done', null);
+  const path = at(`api/months/${month}`);
+  const answer = await fetch(`${path}/to-delete`);
+  const found = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(found.message ?? 'The monitor could not do that.');
+  const files = n => `${n.toLocaleString()} ${n === 1 ? 'file' : 'files'}`;
+  const day = text => calendarDay.format(new Date(`${text}T00:00:00Z`));
+  const days = found.from === found.to ? `on ${day(found.from)}` : `from ${day(found.from)} to ${day(found.to)}`;
+  const question = [
+    `Delete ${files(found.files)} of ${name} from this computer?`,
+    `They were recorded ${days} and take ${bytes(found.size)}.`,
+    found.kept ? `${files(found.kept)} of this month will stay, because the monitor still needs ${found.kept === 1 ? 'it' : 'them'}.` : '',
+    'You can\'t undo this. Nothing is deleted from the SD card.',
+  ].filter(Boolean).join('\n\n');
+  if (window.confirm(question)) say('months-done', (await ask(`${path}/delete`, { mark: found.mark })).message);
+});
 
 // The same recording can be in several lists. Each one has a picture of its own.
 function listRecordings(id, recordings) {

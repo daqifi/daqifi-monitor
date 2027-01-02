@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO.Ports;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Boards;
@@ -988,6 +990,80 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
         },
         ct);
+
+    /// <summary>What a question to the owner has to name before <see cref="DeleteMonth"/>.</summary>
+    public MonthToDelete GetMonthToDelete(string month) => FindMonth(month) is var found && found.Files.Count > 0
+        ? found.Month
+        : throw new MonitorException(found.Month.Kept == 0 ? "No recording of this month is here."
+            : "The monitor still needs all files of this month. Try it again when they are copied and checked for gaps.");
+
+    /// <summary>Deletes the recordings of a month on this computer. What is on the card stays there.</summary>
+    /// <param name="mark">Of the question that the owner has answered.</param>
+    /// <returns>What happened, for the owner.</returns>
+    public string DeleteMonth(string month, string? mark)
+    {
+        var (found, files) = FindMonth(month);
+        if (files.Count == 0 || found.Mark != mark)
+        {
+            throw new MonitorException("The recordings of this month have changed since the question, so nothing was deleted. Look at them again.");
+        }
+
+        var (deleted, size, failed) = (0, 0L, 0);
+        foreach (var file in files)
+        {
+            try
+            {
+                if (_library.Delete(file))
+                {
+                    deleted++;
+                    size += file.Size;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+                _log.LogWarning("{File} can't be deleted: {Message}", file.Name, OneLine(e.Message));
+            }
+        }
+
+        var name = DateOnly.ParseExact(found.Month, "yyyy-MM", CultureInfo.InvariantCulture).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        var text = $"{Files(deleted)} of {name} deleted on this computer ({Bytes(size)}).";
+        if (failed > 0)
+        {
+            text += $" {Files(failed)} can't be deleted. Perhaps another program uses them.";
+        }
+
+        Note(text, isProblem: failed > 0);
+        return text;
+
+        static string Files(int count) => string.Create(CultureInfo.InvariantCulture, $"{count:N0} {(count == 1 ? "file" : "files")}");
+    }
+
+    private (MonthToDelete Month, IReadOnlyList<RecordingInfo> Files) FindMonth(string month)
+    {
+        SavedState saved;
+        lock (_lock)
+        {
+            saved = _saved;
+        }
+
+        // A recording can go on for a year. What it wrote in the months before can go, the month in which it is now can't.
+        if (saved.Plan is not null && (month == MonthOf(_time.GetLocalNow()) || (saved.Current is { } current && month == MonthOf(current.StartedAt))))
+        {
+            throw new MonitorException("A recording is running in this month, so the month can't be deleted now.");
+        }
+
+        // The monitor looks for the files of these to know what it has to copy. Without them, it would copy them again.
+        var needed = saved.ToCollect.Select(f => f.Name).Append(saved.Current?.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var all = _library.InMonth(month);
+        var files = all.Where(r => !needed.Contains(r.Name) && (r.Recording is null || (r.Health is not null && !needed.Contains(r.Recording)))).ToList();
+        var days = files.Select(r => DateOnly.FromDateTime((r.StartedAt ?? r.DownloadedAt).DateTime)).Order().ToList();
+        var mark = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            string.Join('\n', files.Select(f => string.Create(CultureInfo.InvariantCulture, $"{f.Name}/{f.Size}/{f.Crc32}")).Order(StringComparer.Ordinal)))));
+        return (new MonthToDelete(month, mark, files.Count, files.Sum(f => f.Size), days.Count > 0 ? days[0] : null, days.Count > 0 ? days[^1] : null, all.Count - files.Count), files);
+
+        static string MonthOf(DateTimeOffset at) => at.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
     /// Shows what the inputs of an idle board measure, until something else needs the board. It keeps the connection all the

@@ -77,7 +77,7 @@ h3 { font-size: 1rem; margin: 0; }
 #day-recordings:not(:empty) { margin-top: 16px; }
 #months { margin-top: 12px; }
 .month { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
-.month .toggle { border: 0; padding: 8px 0; text-align: left; justify-content: flex-start; flex: 1; flex-wrap: wrap; gap: 0 10px; }
+.month .toggle { border: 0; padding: 8px 0; text-align: left; justify-content: flex-start; flex: 1 1 160px; flex-wrap: wrap; gap: 0 10px; }
 .month .toggle::before { content: '▸'; color: var(--quiet); }
 .month .toggle[aria-expanded=true]::before { content: '▾'; }
 .month + ul:not(:empty) { margin: 8px 0 0 14px; }

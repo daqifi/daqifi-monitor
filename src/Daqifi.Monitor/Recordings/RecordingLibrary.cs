@@ -389,6 +389,28 @@ public sealed partial class RecordingLibrary
         }
     }
 
+    /// <summary>
+    /// Deletes exactly this recording, and nothing if another one has its name now. The samples go first: if the program
+    /// stops in between, no large file is left that the page does not show.
+    /// </summary>
+    /// <returns>False: it was not here any more.</returns>
+    public bool Delete(RecordingInfo info)
+    {
+        lock (_pairs)
+        {
+            if (Find(info.Name) is not { } now || !now.IsSameFileAs(info))
+            {
+                return false;
+            }
+
+            File.Delete(PathOf(now.Name));
+            File.Delete(PreviewPathOf(now));
+            File.Delete(InfoPathOf(now.Name));
+            Interlocked.Increment(ref _saves);
+            return true;
+        }
+    }
+
     /// <summary>Opens the file of exactly this recording. If another one takes its name later, the open file stays what it was.</summary>
     /// <exception cref="FileNotFoundException">The recording is gone, or another one has its name now.</exception>
     private FileStream OpenFile(RecordingInfo info)

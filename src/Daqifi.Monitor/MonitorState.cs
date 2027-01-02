@@ -91,6 +91,12 @@ public sealed record StartedFile(string Name, DateTimeOffset StartedAt, string? 
     public IReadOnlyList<Sensor> Sensors { get; init; } = [];
 }
 
+/// <summary>The recordings of a month that can be deleted, as the question to the owner names them.</summary>
+/// <param name="Mark">Other recordings have another mark. Only what the owner saw in the question is deleted.</param>
+/// <param name="From">The day of the first one, by the clock where it was recorded.</param>
+/// <param name="Kept">How many of this month the monitor still needs.</param>
+public sealed record MonthToDelete(string Month, string Mark, int Files, long Size, DateOnly? From, DateOnly? To, int Kept);
+
 /// <summary>What an input measures now, before a recording.</summary>
 /// <param name="Volts">Null: the board has no value for it.</param>
 /// <param name="Value">What its sensor makes of the volts. Null without a sensor, and for a voltage that the sensor can't give.</param>

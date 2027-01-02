@@ -283,7 +283,7 @@ test('INV-181, INV-186, INV-183: earlier recordings are found by their month and
 
   assert.match(await months.first().textContent(), /^July 202631 recordings, 31\.0 MB/);
   assert.match(await months.nth(1).locator('a').getAttribute('href'), /\/api\/months\/2026-06\/zip$/);
-  await months.nth(12).getByRole('button', { name: /July 2025/ }).click();
+  await months.nth(12).getByRole('button', { name: /July 2025/, expanded: false }).click();
   const rows = months.nth(12).locator('li strong');
   assert.equal(await rows.count(), 31);
   assert.match(await rows.first().textContent(), /2025/);
@@ -311,6 +311,48 @@ test('INV-183, INV-184: one recording has its month, its ZIP and the free space 
   await page.goto(address);
   await page.getByRole('link', { name: /^Save .* as a ZIP$/ }).waitFor();
   assert.equal(await page.locator('#space').textContent(), '1 recording, 1.0 MB. 12.3 GB free on this computer.');
+});
+
+test('INV-194, INV-197: a month is deleted only after a question that names what goes', async () => {
+  const at = '2026-07-04T12:00:00-06:00';
+  let canDelete = true;
+  await change(() => {}, state => {
+    state.recordings = [{ name: 'a.bin', size: 1e6, startedAt: at, downloadedAt: at, cardPath: 'a.bin' }];
+    state.canDelete = canDelete;
+  });
+  await page.route('**/api/months/2026-07/to-delete', route => route.fulfill({
+    json: { month: '2026-07', mark: 'M1', files: 31, size: 31e6, from: '2026-07-01', to: '2026-07-31', kept: 2 },
+  }));
+  const answers = [];
+  await page.route('**/api/months/2026-07/delete', route => {
+    answers.push(route.request().postDataJSON());
+    return route.fulfill({ json: { message: '31 files of July 2026 deleted on this computer (31.0 MB).' } });
+  });
+  await page.goto(address);
+  const button = page.getByRole('button', { name: 'Delete July 2026' });
+  let question;
+  page.once('dialog', dialog => {
+    question = dialog.message();
+    dialog.dismiss();
+  });
+  await button.click();
+  await page.waitForFunction(() => !document.querySelector('#months button[aria-label]')?.disabled);
+  assert.equal(question, [
+    'Delete 31 files of July 2026 from this computer?',
+    'They were recorded from July 1, 2026 to July 31, 2026 and take 31.0 MB.',
+    '2 files of this month will stay, because the monitor still needs them.',
+    "You can't undo this. Nothing is deleted from the SD card.",
+  ].join('\n\n'));
+  assert.deepEqual(answers, []);
+
+  page.once('dialog', dialog => dialog.accept());
+  await button.click();
+  await page.getByText('31 files of July 2026 deleted on this computer').waitFor();
+  assert.deepEqual(answers, [{ mark: 'M1' }]);
+
+  canDelete = false;
+  await button.waitFor({ state: 'detached' });
+  await page.getByRole('link', { name: 'Save July 2026 as a ZIP' }).waitFor();
 });
 
 test('INV-040, INV-041: the list of the card comes after a warning, without the files that are here', async () => {

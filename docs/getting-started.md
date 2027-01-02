@@ -118,15 +118,19 @@ The recordings of the first board are in the folder `recordings` there, and thos
 
 ## Make room on the disk
 
-The monitor never deletes a recording. One input at 10 samples per second needs about 4 GB a year, and 8 inputs at 1,000 samples per second need about 2 GB a day. The form for a new recording shows the number for your choice. The monitor tells you when the room is enough for less than a day.
+The monitor never deletes a recording by itself. One input at 10 samples per second needs about 4 GB a year, and 8 inputs at 1,000 samples per second need about 2 GB a day. The form for a new recording shows the number for your choice. The monitor tells you when the room is enough for less than a day.
 
-The page shows how much room the recordings of each month take, and how much is free. To make room:
+The page shows how much room the recordings of each month take, and how much is free.
+
+To delete a month for good, open the page on the computer of the monitor and choose "Delete" at the month. The monitor asks first, with the number of files, their days and their size. It keeps the month in which a recording is running, and files that it still needs. Files on the SD card and on your server stay.
+
+To keep the recordings on another disk instead:
 
 1. Connect another disk, and make a folder for the month there.
 2. Open the folder `recordings`. The name of a file has the date and time of its start: `log_20260131_140000.bin` began on January 31, 2026, at 14:00. So the files of that month begin with `log_202601`.
 3. Move them to the other disk, also those that end in `.info.json` and `.preview.json`. Leave the files of the current recording.
 
-Move the files, and don't delete them because you have a ZIP of their month. "Save as ZIP" makes a copy for a backup or for somebody else. A recording that came from the board later is not in it.
+Don't delete a month only because you have a ZIP of it. "Save as ZIP" makes a copy for a backup or for somebody else. A recording that came from the board later is not in it.
 
 You don't have to stop the monitor. The page shows the change within seconds.
 
