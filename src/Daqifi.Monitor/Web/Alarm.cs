@@ -70,12 +70,19 @@ public sealed class Alarm(
 
         // The first of several troubles counts, because one often follows from the other.
         var first = state.Since is { } known && known < trouble.Since ? known : trouble.Since;
+        var now = time.GetUtcNow();
+        if (first > now)
+        {
+            // The clock went back. By it, the trouble would last long enough only after days.
+            first = now;
+        }
+
         if (state.Since != first)
         {
             save(state = state with { Since = first });
         }
 
-        if (state.Alerted is null && time.GetUtcNow() - first >= trouble.Wait)
+        if (state.Alerted is null && now - first >= trouble.Wait)
         {
             await alerts.SendAsync(Sender + trouble.Text, ct);
 

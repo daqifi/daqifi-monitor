@@ -27,6 +27,7 @@ The board can't send a file while it records. A collection stops the recording, 
 | Given | When | Then |
 | --- | --- | --- |
 | An hour is over | The clock is due | Copy the file. Start the next one with the same settings. |
+| The clock of the computer goes back by days, as after a power cut on a Raspberry Pi without internet | The next look comes | Copy the file and start the next one, whose hour counts by the new clock. Ignore a correction of up to a minute. |
 | The connection ends in the middle of the file | The next look comes | Copy the file again from its start. Then start the next file. |
 | Three downloads broke off | The next look comes | Start the next file. Try the old one again at a later collection. |
 | One file ends the connection each time, and the files of the next hours come | A day passes | Lose a look of recording at each try of this file, and try it less and less often. |
