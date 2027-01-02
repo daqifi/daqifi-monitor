@@ -340,7 +340,9 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
         }
 
-        var digital = plan.Digital ? last.Digital.ToArray().SelectMany(b => Enumerable.Range(0, 8).Select(bit => (b >> bit & 1) == 1)).ToList() : [];
+        // The bytes can have more bits than the board has inputs.
+        var digital = plan.Digital
+            ? last.Digital.ToArray().SelectMany(b => Enumerable.Range(0, 8).Select(bit => (b >> bit & 1) == 1)).Take(scaling.DigitalPorts).ToList() : [];
         return new InputValues(volts, digital)
         {
             Sensors = (_saved.Current?.Sensors ?? []).Where(s => volts.ContainsKey(s.Input)).Select(s => (s, s.ToValue(volts[s.Input]))).ToList(),

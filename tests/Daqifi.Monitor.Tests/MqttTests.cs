@@ -139,16 +139,22 @@ public sealed class MqttTests : IAsyncLifetime
         await TestSetup.Eventually(() => !Component("ai5_sensor").TryGetProperty("name", out _));
     }
 
-    [Fact(DisplayName = "INV-198, INV-142: Home Assistant has all 32 inputs of a larger board")]
-    public async Task Home_assistant_has_all_inputs_of_a_larger_board()
+    [Theory(DisplayName = "INV-198, INV-142: Home Assistant has all inputs of another board, and no more")]
+    [InlineData(32)]
+    [InlineData(20)]
+    [InlineData(0)]
+    public async Task Home_assistant_has_all_inputs_of_another_board(int digital)
     {
         await ConnectAsync();
-        await using var large = new SimulatedBoard { SerialNumber = 99, Model = OtherBoardsTests.Many };
+        await using var large = new SimulatedBoard { SerialNumber = 99, Model = OtherBoardsTests.Many with { Digital = digital } };
         var station = await Fleet.AddAsync("127.0.0.1", large.Port, "Large", default);
 
         await station.Engine.StartAsync(TestSetup.Plan() with { WithoutCard = true, Channels = [0, 31], Digital = true }, default);
 
-        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(station.Id)) is { } text && IsThere(text, "ai31") && IsThere(text, "dio31"));
+        await TestSetup.Eventually(() => Kept(Settings.DiscoveryTopic(station.Id)) is { } text && IsThere(text, "ai31") && (digital == 0 || IsThere(text, "dio0")));
+        var description = Kept(Settings.DiscoveryTopic(station.Id))!;
+        Assert.Equal(digital, Enumerable.Range(0, 32).Count(i => IsThere(description, $"dio{i}")));
+        Assert.True(digital == 0 || IsThere(description, $"dio{digital - 1}"));
         bool IsThere(string text, string key) =>
             JsonDocument.Parse(text).RootElement.GetProperty("components").TryGetProperty(key, out var input) && input.TryGetProperty("name", out _);
     }

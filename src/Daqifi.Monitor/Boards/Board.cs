@@ -802,6 +802,9 @@ public sealed class Board(BoardSession session)
         }
     }
 
+    /// <summary>Analog inputs, and as many digital ones. Each has one bit in a number of 32 bits.</summary>
+    private const int MostInputs = 32;
+
     private async Task<DaqifiOutMessage> GetInfoAsync(CancellationToken ct)
     {
         await session.SendAsync("SYST:SYSInfoPB?", ct);
@@ -847,9 +850,10 @@ public sealed class Board(BoardSession session)
         try
         {
             var info = DaqifiOutMessage.Parser.ParseFrom(bytes);
-            return info.AnalogInPortNum > 0
-                ? info
-                : throw new BoardUnreachableException("The board sent a state without its inputs.");
+            return info.AnalogInPortNum == 0 ? throw new BoardUnreachableException("The board sent a state without its inputs.")
+                : info.AnalogInPortNum > MostInputs || info.DigitalPortNum > MostInputs
+                    ? throw new BoardUnreachableException($"The board says that it has more than {MostInputs} inputs of one kind. The monitor can't use it.")
+                : info;
         }
         catch (Google.Protobuf.InvalidProtocolBufferException e)
         {

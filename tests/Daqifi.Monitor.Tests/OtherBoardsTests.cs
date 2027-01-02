@@ -58,7 +58,7 @@ public sealed class OtherBoardsTests
             await TestSetup.Eventually(() => setup.Engine.View().Values is not null);
             var now = setup.Engine.View().Values!;
             Assert.Equal(inputs, now.Volts.Keys.Order());
-            Assert.Equal(model.Digital > 16 ? 32 : 16, now.Digital.Count);
+            Assert.Equal(model.Digital, now.Digital.Count);
             Assert.All(now.Volts, v => Assert.Equal(VoltsOn(model, v.Key), v.Value, model.Range / 10_000));
         }
 
@@ -86,6 +86,27 @@ public sealed class OtherBoardsTests
         Assert.Equal(inputs, summary.Channels.Select(c => c.Input));
         Assert.All(summary.Channels, c => Assert.Equal(VoltsOn(model, c.Input), c.Mean!.Value, model.Range / 10_000));
         Assert.NotEmpty(RecordingReport.Write(summary, setup.Time.LocalTimeZone, setup.Time.GetUtcNow()));
+    }
+
+    [Theory(DisplayName = "INV-198: A board can have 32 inputs of each kind, and no address has a board that says more")]
+    [InlineData(32, 32, true)]
+    [InlineData(33, 32, false)]
+    [InlineData(32, 33, false)]
+    public async Task A_board_can_have_32_inputs_of_each_kind(int analog, int digital, bool isTaken)
+    {
+        await using var setup = new TestSetup(model: Many with { Analog = analog, Digital = digital });
+
+        if (isTaken)
+        {
+            await setup.ConnectAsync();
+            Assert.Equal(analog, setup.Engine.View().Board!.AnalogChannels);
+        }
+        else
+        {
+            var refusal = await Assert.ThrowsAnyAsync<Exception>(setup.ConnectAsync);
+            Assert.Contains("32", refusal.Message);
+            Assert.Null(setup.Engine.View().Board);
+        }
     }
 
     [Fact(DisplayName = "INV-198: The page counts the bytes of a value by the resolution of the board")]

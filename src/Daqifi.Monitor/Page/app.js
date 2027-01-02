@@ -559,7 +559,7 @@ function renderEstimate() {
     $('estimate').textContent = 'Choose at least one input.';
     return;
   }
-  const perSecond = rowSize(state?.board, inputs, $('digital').checked) * Number($('rate').value);
+  const perSecond = rowSize(state?.monitor?.board, inputs, $('digital').checked) * Number($('rate').value);
   const every = Number($('every').value);
   // About 290 KB per second, measured by the firmware tests, and some seconds to stop and start.
   const withoutCard = $('target').value === 'computer';
