@@ -14,6 +14,10 @@ public sealed record ReportScope(string? Name, DateTimeOffset? From = null, Date
 /// <param name="Problem">What the reader has to know about it, or null.</param>
 public sealed record SummaryFile(RecordingInfo Info, string? Sha256, string? Problem)
 {
+    /// <summary>The first and the last sample that the report takes from it. Null: none.</summary>
+    public DateTimeOffset? From { get; init; }
+    public DateTimeOffset? To { get; init; }
+
     public bool IsComplete => Problem is null && Info.Health is { State: HealthState.Complete };
 }
 
@@ -124,6 +128,7 @@ public sealed class RecordingSummary
     private async Task<SummaryFile> TakeAsync(RecordingLibrary library, RecordingInfo part, CancellationToken ct)
     {
         string? sha256 = null, problem = null;
+        DateTimeOffset? first = null, last = null;
         try
         {
             (sha256, var crc) = await HashAsync(library, part, ct);
@@ -138,6 +143,7 @@ public sealed class RecordingSummary
                 if (Scope.From is null || sample.At >= Scope.From)
                 {
                     Take(sample, part);
+                    (first, last) = (first ?? sample.At, sample.At);
                 }
             }
         }
@@ -146,7 +152,7 @@ public sealed class RecordingSummary
             problem = $"{problem} It can't be read to its end. {e.Message}".Trim();
         }
 
-        return new SummaryFile(part, sha256, problem);
+        return new SummaryFile(part, sha256, problem) { From = first, To = last };
     }
 
     private static async Task<(string Sha256, string Crc32)> HashAsync(RecordingLibrary library, RecordingInfo part, CancellationToken ct)

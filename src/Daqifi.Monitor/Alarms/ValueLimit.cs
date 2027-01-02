@@ -79,6 +79,15 @@ public sealed record ValueAlarm
     /// <summary>Why it ended, if the value did not come back: for example, the recording was stopped.</summary>
     public string? EndedBecause { get; init; }
 
+    /// <summary>All recordings in which samples were compared for it, one on each line. Null: an older version found it, and nobody knows.</summary>
+    public string? SeenIn { get; init; }
+
+    public bool IsSeenIn(string? recording) => recording is not null && SeenIn?.Split('\n').Contains(recording) == true;
+
+    /// <summary>The same list with one more, if it is not in it.</summary>
+    internal ValueAlarm AlsoIn(string? recording) =>
+        recording is null || SeenIn is null || IsSeenIn(recording) ? this : this with { SeenIn = $"{SeenIn}\n{recording}" };
+
     internal const string ClockWentBack = "the clock of the computer went back";
 
     /// <summary>Its times are from before the clock of the computer went back. Later alarms can have the same times.</summary>

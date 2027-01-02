@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using Daqifi.Monitor.Alarms;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
@@ -11,6 +12,9 @@ public sealed class RecordingReport
 {
     private const double Left = 48, Right = 564, Top = 48, Bottom = 738;
     private const double Width = Right - Left;
+
+    /// <summary>So many alarms have their own line: the first ones. The report counts the others.</summary>
+    private const int ListedAlarms = 100;
     private const string Family = "Noto Sans";
 
     private static readonly XFont _text, _bold, _small, _title, _head;
@@ -20,6 +24,7 @@ public sealed class RecordingReport
     private readonly PdfDocument _document = new();
     private readonly RecordingSummary _recording;
     private readonly TimeZoneInfo _zone;
+    private readonly ReportAlarms? _alarms;
     private readonly List<XGraphics> _pages = [];
     private double _y;
 
@@ -30,14 +35,15 @@ public sealed class RecordingReport
         (_bold, _head, _title) = (new XFont(Family, 9, XFontStyleEx.Bold), new XFont(Family, 11.5, XFontStyleEx.Bold), new XFont(Family, 18, XFontStyleEx.Bold));
     }
 
-    private RecordingReport(RecordingSummary recording, TimeZoneInfo zone) => (_recording, _zone) = (recording, zone);
+    private RecordingReport(RecordingSummary recording, TimeZoneInfo zone, ReportAlarms? alarms) => (_recording, _zone, _alarms) = (recording, zone, alarms);
 
     private XGraphics Page => _pages[^1];
 
     /// <param name="zone">That of the computer. Each time has its distance from UTC, so a reader elsewhere can't take it wrongly.</param>
-    public static byte[] Write(RecordingSummary recording, TimeZoneInfo zone, DateTimeOffset now)
+    /// <param name="alarms">Null: this computer does not have the list, for example a server with the web version.</param>
+    public static byte[] Write(RecordingSummary recording, TimeZoneInfo zone, DateTimeOffset now, ReportAlarms? alarms)
     {
-        var report = new RecordingReport(recording, zone);
+        var report = new RecordingReport(recording, zone, alarms);
         report.Compose(now);
         using var stream = new MemoryStream();
         report._document.Save(stream, closeStream: false);
@@ -58,6 +64,7 @@ public sealed class RecordingReport
         ComposeFacts();
         ComposeSensors();
         ComposeCharts();
+        ComposeAlarms();
         ComposeGaps();
         ComposeFiles();
         ComposeReview();
@@ -208,6 +215,50 @@ public sealed class RecordingReport
         }
     }
 
+    /// <summary>Never says that all values were good: nobody knows for which time the owner had set a limit.</summary>
+    private void ComposeAlarms()
+    {
+        Head("Alarms");
+        if (_alarms is null)
+        {
+            Write("This computer does not have the list of alarms. A report made by the monitor that recorded has it.", _text, _ink);
+            return;
+        }
+
+        Write(_alarms.Alarms.Count > 0 ? "Each time at which a sensor was outside its limits. “Confirmed by” is the name that this person wrote."
+            : "The list of the monitor has no alarm from this time. It has alarms only from times in which a limit was set.", _alarms.Alarms.Count > 0 ? _small : _text, _alarms.Alarms.Count > 0 ? _quiet : _ink);
+        if (_alarms.Unread > 0)
+        {
+            Write(Text($"{_alarms.Unread:N0} {(_alarms.Unread == 1 ? "file was" : "files were")} not read for alarms yet, so some can be missing here."), _text, _alert);
+        }
+
+        if (_alarms.IsCut)
+        {
+            Write("The list does not reach back to the first sample, so older alarms can be missing here.", _text, _alert);
+        }
+
+        if (_alarms.Alarms.Count == 0)
+        {
+            return;
+        }
+
+        Table([("Sensor", 92), ("Outside", 104), ("From", 102), ("To", 102), ("Confirmed by", 116)],
+            _alarms.Alarms.Take(ListedAlarms).Select(a => new[]
+            {
+                Text($"{a.Name} (AI{a.Input})"),
+                a.Side is AlarmSide.High or AlarmSide.Low
+                    ? $"{(a.Side == AlarmSide.High ? "Above" : "Below")} {ValueAlarm.Exact(a.Limit ?? 0)} {a.Unit}{(a.Worst is { } worst ? $", {(a.Side == AlarmSide.High ? "highest" : "lowest")} {ValueAlarm.Rounded(worst)}" : "")}"
+                    : "No value",
+                At(a.Began),
+                a.Ended is { } end ? At(end) + (a.EndedBecause is { } because ? $", {because}" : "") : "Still open",
+                a is { ConfirmedBy: { } name, ConfirmedAt: { } at } ? $"{name}, {At(at)}" : "Nobody",
+            }));
+        if (_alarms.Alarms.Count > ListedAlarms)
+        {
+            Write(Text($"These are the first {ListedAlarms}. {_alarms.Alarms.Count - ListedAlarms:N0} later ones are not in this table. “Save all alarms as CSV” on the page has them."), _text, _alert);
+        }
+    }
+
     private void ComposeGaps()
     {
         if (_recording.GapCount == 0)
@@ -291,6 +342,8 @@ public sealed class RecordingReport
 
     private void Table((string Title, double Width)[] columns, IEnumerable<string[]> rows, XFont? font = null)
     {
+        // The names of the columns need a row below them.
+        Need(60);
         Row(columns, [.. columns.Select(c => c.Title)], _small, _quiet);
         foreach (var row in rows)
         {
@@ -407,8 +460,8 @@ public sealed class RecordingReport
     /// <summary>1, 2 or 5 times a power of ten.</summary>
     private static double Nice(double step, double value)
     {
-        // A value that stays the same needs a scale too.
-        step = Math.Max(step, Math.Max(Math.Abs(value) * 1e-6, 1e-9));
+        // A value that stays the same needs a scale too, with numbers that differ in the digits that are shown.
+        step = Math.Max(step, Math.Max(Math.Abs(value) * 1e-4, 1e-9));
         var power = Math.Pow(10, Math.Floor(Math.Log10(step)));
         return power * ((step / power) switch { <= 1 => 1, <= 2 => 2, <= 5 => 5, _ => 10 });
     }
