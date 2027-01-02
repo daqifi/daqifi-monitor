@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Daqifi.Monitor.Alarms;
 using Daqifi.Monitor.Recordings;
+using Daqifi.Monitor.Web;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.IO;
@@ -93,7 +94,9 @@ public sealed class ReportTests
     {
         await using var setup = await RecordHotAsync(withoutCard);
         Assert.Contains("Nobody", TextOf(setup, await SummaryAsync(setup)));
-        setup.Engine.Alarms.Confirm(setup.Engine.View().ValueAlarms[0].Id, "Ana Ruiz");
+        var alarm = setup.Engine.View().ValueAlarms[0];
+        Assert.Contains(setup.Library.List(), r => r.Recording == alarm.BeganIn && r.Recording == alarm.SeenIn);
+        setup.Engine.Alarms.Confirm(alarm.Id, "Ana Ruiz");
 
         var text = TextOf(setup, await SummaryAsync(setup)).Replace('\n', ' ');
 
@@ -129,6 +132,67 @@ public sealed class ReportTests
 
         Assert.Empty(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, Label: "A"))).Alarms);
         Assert.Single(setup.Engine.AlarmsOf(await SummaryAsync(setup, new ReportScope(null, Label: "B"))).Alarms);
+    }
+
+    [Fact(DisplayName = "INV-198: When one recording begins in the second in which another one ends, each report has its own alarms")]
+    public async Task Each_report_has_its_own_alarms_at_the_border_of_two_recordings()
+    {
+        await using var setup = await RecordAsync(minutes: 10);
+        var file = Assert.Single(setup.Library.List());
+        var bytes = await File.ReadAllBytesAsync(setup.Library.PathOf(file.Name));
+        File.Delete(setup.Library.PathOf(file.Name));
+
+        // The last sample of A is at 12:09:59.95 and the first one of B at 12:10:00.15, or both are in one second.
+        foreach (var moved in new[] { 0.05, 0.5 })
+        {
+            foreach (var (name, at) in new[] { ("a.bin", _start.AddSeconds(moved)), ("b.bin", _start.AddMinutes(10).AddSeconds(moved + 0.1)) })
+            {
+                await setup.Library.ReceiveAsync(file with { Name = name, CardPath = name, Recording = name, StartedAt = at, FirstSampleAt = at }, new MemoryStream(bytes), default);
+            }
+
+            var end = _start.AddMinutes(10);
+            var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "border.json");
+            ValueAlarm Alarm(int id, double began, double ended, string? recording) => new()
+            {
+                Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = end.AddSeconds(began), Ended = end.AddSeconds(ended), BeganIn = recording, SeenIn = recording,
+            };
+            PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, -60, 0, "a.bin"), Alarm(2, 0, 60, "b.bin"), Alarm(3, 1, 60, null), Alarm(4, -60, -1, null)] });
+            var book = new AlarmBook(path, setup.Time);
+            async Task<long[]> In(string name) => [.. ReportAlarms.Of(await SummaryAsync(setup, new ReportScope(name)), book, _ => false).Alarms.Select(a => a.Id).Order()];
+
+            var (ofA, ofB) = (await In("a.bin"), await In("b.bin"));
+            Assert.Equal([1, 4], ofA);
+            Assert.Equal([2, 3], ofB);
+        }
+    }
+
+    [Fact(DisplayName = "INV-199: A report says that alarms can be missing when the full list has removed one of its time, also after a restart")]
+    public async Task A_report_says_when_the_full_list_has_removed_an_alarm()
+    {
+        await using var setup = await RecordAsync(minutes: 10);
+        var summary = await SummaryAsync(setup);
+        var path = Path.Combine(Path.GetDirectoryName(setup.StatePath)!, "full.json");
+        ValueAlarm Alarm(int id, double minute, bool isConfirmed) => new()
+        {
+            Id = id, Input = 5, Name = "Oven", Unit = "°C", Setup = "", Side = AlarmSide.High, Limit = 200, Began = _start.AddMinutes(minute), Ended = _start.AddMinutes(minute + 0.5), ConfirmedAt = isConfirmed ? _start.AddMinutes(20) : null,
+        };
+        // The oldest one stays, because nobody has confirmed it. So its time says nothing about what is missing.
+        PrivateFile.Write(path, new SavedAlarms { Alarms = [Alarm(1, -60, false), Alarm(2, 5, true), .. Enumerable.Range(3, AlarmBook.Kept - 3).Select(i => Alarm(i, 60, false))] });
+        var book = new AlarmBook(path, setup.Time);
+        ReportAlarms Of(AlarmBook list) => ReportAlarms.Of(summary, list, _ => false);
+        Assert.Equal((1, false), (Of(book).Alarms.Count, Of(book).IsCut));
+
+        book.Begin(Alarm(0, 70, false));
+        Assert.Single(Of(book).Alarms);
+        book.Begin(Alarm(0, 80, false));
+
+        Assert.Empty(Of(book).Alarms);
+        Assert.True(Of(book).IsCut);
+        Assert.True(Of(new AlarmBook(path, setup.Time)).IsCut);
+
+        // An older version did not write down that it had removed one.
+        PrivateFile.Write(path, PrivateFile.Read<SavedAlarms>(path)! with { RemovedUntil = null });
+        Assert.True(Of(new AlarmBook(path, setup.Time)).IsCut);
     }
 
     [Fact(DisplayName = "INV-199: Without an alarm in the list, a report does not say that the values were good, and says if alarms can be missing")]

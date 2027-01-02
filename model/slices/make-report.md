@@ -31,6 +31,8 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 | Somebody changed a file after it came | The owner makes the report | The report names the file. |
 | A file before the chosen time has changed, and nothing in it is from that time | The owner makes the report | The report names the file. It may have had samples from that time. |
 | An alarm came during the batch, and Ana confirmed it | The owner makes the report | The table of alarms has the limit, the times, the farthest value, and Ana with the time. |
+| Another recording began in the second in which this one ended, and it has an alarm in that second | The owner makes the report | The alarm is only in the report of the other recording. |
+| The list was full, and an old alarm that nobody has confirmed stayed while a newer one was removed | The owner makes a report about the time of the removed one | It says that alarms can be missing. |
 | No limit was set | The owner makes the report | It says that the list has no alarm, and not that the values were good. |
 | The owner uses the web version | The owner makes the report | It says that the server does not have the list of alarms. |
 | A recording from before this version | The owner makes the report | The board is not known. Everything else is there. |
@@ -41,6 +43,8 @@ Answer one question: what can the owner hand to somebody who asks for proof? The
 - The CSV table has every sample. The report does not repeat it.
 - The name beside a confirmation is what somebody wrote on the page. The report says that.
 - The report shows the first 100 alarms. The CSV of the page has all.
+- An alarm has whole seconds. It also keeps the recordings in which it began and was seen last, so that two recordings in the same second stay apart.
+- The list has room for 2,000 alarms. It keeps the time of the newest one that it removed. At a list that an older version filled, the report warns for all times before the newest alarm.
 - The report does not show which limit was set at which time, because the monitor keeps only the limits of now and those of each alarm.
 - The lines for a name, a signature and a date are empty. The monitor knows no users, so it can't say who looked at the report.
 

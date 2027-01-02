@@ -79,6 +79,10 @@ public sealed record ValueAlarm
     /// <summary>Why it ended, if the value did not come back: for example, the recording was stopped.</summary>
     public string? EndedBecause { get; init; }
 
+    /// <summary>The recording in which it began, and the newest one in which a sample was compared. Null: an older version found it.</summary>
+    public string? BeganIn { get; init; }
+    public string? SeenIn { get; init; }
+
     public DateTimeOffset? ConfirmedAt { get; init; }
 
     /// <summary>The name that this person wrote.</summary>

@@ -617,7 +617,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
     }
 
     /// <summary>What to do with each sample that comes straight here. It uses the newest setup, also if the file began with another one.</summary>
-    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status)
+    private Action<DateTimeOffset, IReadOnlyList<int>> WatchLive(RecordingPlan plan, BoardStatus status, string recording)
     {
         var inputs = plan.Channels.Order().ToList();
         var scaling = BoardScaling.From(status.Configuration);
@@ -631,7 +631,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                     // When an input is missing in a sample, nobody can tell which.
                     if (inputs.IndexOf(sensor.Input) is >= 0 and var place && analog.Count == inputs.Count && scaling.ToVolts(sensor.Input, analog[place]) is { } volts)
                     {
-                        _liveWatch.Take(at, volts, sensor, limit);
+                        _liveWatch.Take(at, volts, sensor, limit, recording);
                     }
                 }
             }
@@ -707,7 +707,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
                                 {
                                     if (input == sensor.Input)
                                     {
-                                        _fileWatch.Take(sample.At, volts, sensor, limit);
+                                        _fileWatch.Take(sample.At, volts, sensor, limit, file.Recording);
                                     }
                                 }
                             }
@@ -1511,7 +1511,7 @@ public sealed class MonitorEngine : ICopyHost, IDisposable
             }
 
             var live = await LiveRecording.StartAsync(
-                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, CreateLive, ToDisk, WatchLive(plan, status), ct);
+                session, IsUsb, new RecordingRequest(plan.Channels, plan.Digital, plan.RateHz, name) { Mark = file.Mark.Value }, status, path, LastWait, RetryDelay, Now, CreateLive, ToDisk, WatchLive(plan, status, name), ct);
             lock (_lock)
             {
                 _live = live;

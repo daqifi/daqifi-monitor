@@ -17,6 +17,9 @@ public sealed record SavedAlarms
 
     /// <summary>All files that came until then were read, or nobody has to read them.</summary>
     public DateTimeOffset ReadUntil { get; init; }
+
+    /// <summary>The latest end of an alarm that made room for a newer one. Null: the list has all.</summary>
+    public DateTimeOffset? RemovedUntil { get; init; }
 }
 
 /// <summary>The alarms on values of one board: the open ones, and the list of the old ones with who confirmed them.</summary>
@@ -49,6 +52,11 @@ public sealed class AlarmBook
         }
 
         _alarms = [.. _saved.Alarms];
+        if (_alarms.Count >= Kept && _saved.RemovedUntil is null)
+        {
+            // An older version did not write down what it removed. It was older than the newest one here.
+            _saved = _saved with { RemovedUntil = _alarms[^1].Began };
+        }
     }
 
     /// <summary>The list was there and could not be read. It is kept beside the new one.</summary>
@@ -56,6 +64,18 @@ public sealed class AlarmBook
 
     /// <summary>Alarms until then can be in an older list that could not be read. Null: there is none.</summary>
     public DateTimeOffset? LostUntil => File.Exists(_path + ".unreadable") ? File.GetLastWriteTimeUtc(_path + ".unreadable") : null;
+
+    /// <summary>Alarms until then can be missing, because the list was full. Null: none is.</summary>
+    public DateTimeOffset? RemovedUntil
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _saved.RemovedUntil;
+            }
+        }
+    }
 
     /// <summary>For the list of events. It is never called with the lock held, because the engine has one of its own.</summary>
     internal Action<string, bool> Note { get; set; } = (_, _) => { };
@@ -102,7 +122,10 @@ public sealed class AlarmBook
             alarm = alarm with { Id = _alarms.Count == 0 ? 1 : _alarms.Max(a => a.Id) + 1 };
             if (_alarms.Count >= Kept)
             {
-                _alarms.RemoveAt(Math.Max(0, _alarms.FindIndex(a => !a.NeedsSomebody)));
+                var place = Math.Max(0, _alarms.FindIndex(a => !a.NeedsSomebody));
+                var end = _alarms[place].Ended ?? alarm.Began;
+                _saved = _saved with { RemovedUntil = _saved.RemovedUntil > end ? _saved.RemovedUntil : end };
+                _alarms.RemoveAt(place);
             }
 
             _alarms.Add(alarm);
@@ -115,8 +138,9 @@ public sealed class AlarmBook
     }
 
     /// <summary>A new value of an open alarm. It is on the disk after the next look.</summary>
-    internal void See(long id, DateTimeOffset at, double? value) => Change(id, a => a with
+    internal void See(long id, DateTimeOffset at, double? value, string? recording) => Change(id, a => a with
     {
+        SeenIn = recording,
         Last = value,
         LastAt = at,
         Worst = value is not { } v ? a.Worst : a.Side == AlarmSide.High ? Math.Max(a.Worst ?? v, v) : a.Side == AlarmSide.Low ? Math.Min(a.Worst ?? v, v) : null,
